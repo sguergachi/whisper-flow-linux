@@ -8,6 +8,17 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+  schedule:
+    # A build of master with nothing changed, every morning. Two things move
+    # under a green suite on their own: the dependencies, which float in from
+    # PyPI on each run (pytest itself, unless pinned), and the runner image,
+    # whose distro and interpreter change when ubuntu-latest does. That is how
+    # a suite that passed on 30 Oct failed on 31 Oct with no test edited in
+    # between, and stayed red for a month because nobody was pushing. Daily,
+    # it costs one build and shows up as one red run rather than as a surprise
+    # on the next unrelated push. It publishes nothing: release is gated to
+    # push and workflow_dispatch.
+    - cron: "17 5 * * *"
 
 # A tag build publishes a release; everything else just uploads artifacts.
 permissions:
@@ -143,7 +154,12 @@ jobs:
           pyd_ver=$(pacman -Q mingw-w64-ucrt-x86_64-python-pydantic | awk '{print $2}' | cut -d- -f1)
           core_ver=$(pacman -Q mingw-w64-ucrt-x86_64-python-pydantic-core | awk '{print $2}' | cut -d- -f1)
           printf "pydantic==%s\npydantic-core==%s\n" "$pyd_ver" "$core_ver" > /tmp/c.txt
-          pip install -c /tmp/c.txt -e . pytest
+          # pytest is pinned to the version the dev extra pins, and for the
+          # same reason: this job installs it fresh from PyPI on every run, so
+          # "the newest pytest" is not a stable thing to test against. The
+          # extra itself cannot be installed here (its linters do not build
+          # under MSYS2), so the pin is repeated rather than inherited.
+          pip install -c /tmp/c.txt -e . "pytest==9.2.0"
 
       - name: Test
         # The whole suite, plus test_windows_native.py, which only does

@@ -84,11 +84,18 @@ def test_a_wayland_socket_is_found_without_systemd(daemon, monkeypatch, tmp_path
     assert os.environ["WAYLAND_DISPLAY"] == "wayland-0"
 
 
-def test_the_window_opens_on_a_linux_desktop(daemon, monkeypatch):
+def test_the_window_opens_on_a_linux_desktop(daemon, monkeypatch, tmp_path):
     """Linux laptops open the same window; install() works there now."""
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(sys, "frozen", False, raising=False)
+    # A socket that really exists in the session's runtime directory. This
+    # used to name one and rely on an ambient DISPLAY to pass, which meant it
+    # passed under CI's xvfb and failed anywhere without one - and never
+    # actually exercised the Wayland claim it was named for.
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    (tmp_path / "wayland-0").touch()
     with patch("whisper_flow.daemon.subprocess.Popen") as popen:
         popen.return_value.poll.return_value = None
         assert daemon._open_settings_window() is True

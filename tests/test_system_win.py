@@ -24,12 +24,23 @@ def system_win():
     original = getattr(ctypes, "WinDLL", None)
     ctypes.WinDLL = Mock()              # resolved at import on Windows only
     try:
-        return importlib.import_module("whisper_flow.system_win")
+        module = importlib.import_module("whisper_flow.system_win")
     finally:
         if original is None:
             del ctypes.WinDLL
         else:
             ctypes.WinDLL = original
+
+    # The stub has to answer the call the module makes of it, as user32
+    # does. pytest 9.2 remembers a monkeypatch by writing the old value into
+    # the target's __dict__ and undoing it with delattr, and a Mock keeps a
+    # generated child attribute out of that dict: the undo then deletes a
+    # name that was never there, and Mock marks it permanently missing, so
+    # every later test patching it gets "has no attribute". Setting it here
+    # puts it in the __dict__ where the patch and its undo both expect it.
+    if isinstance(module._user32, Mock):        # the loader was stubbed
+        module._user32.GetAsyncKeyState = Mock(return_value=0)
+    return module
 
 
 # ------------------------------------------------------------ powershell quoting

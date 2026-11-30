@@ -380,6 +380,10 @@ class _FakePortalListener:
 
 def test_manager_prefers_portal_then_falls_back_on_fast_failure(
         monkeypatch):
+    # The fallback is the Linux evdev observer, and patching it by name
+    # imports its module. Without evdev (Windows) there is no such backend to
+    # test - and no portal either.
+    pytest.importorskip("evdev")
     _wayland(monkeypatch)
     from whisper_flow.hotkey_manager import HotkeyManager, HotkeyMode
 
@@ -425,6 +429,8 @@ def test_manager_prefers_portal_then_falls_back_on_fast_failure(
 
 
 def test_manager_falls_back_once_after_async_denial(monkeypatch):
+    # Same evdev-only fallback as the test above.
+    pytest.importorskip("evdev")
     _wayland(monkeypatch)
     from whisper_flow.hotkey_manager import HotkeyManager, HotkeyMode
 

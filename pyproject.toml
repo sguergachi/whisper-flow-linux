@@ -43,11 +43,19 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=7.0.0",
+    # Pinned, not floated. CI installs these fresh on every run, and a
+    # floating pytest changed how monkeypatch restores an attribute (9.2
+    # takes the old value from the instance __dict__ and undoes it with
+    # delattr), which turned a green suite red on a push that touched none
+    # of the tests involved. A bump belongs in its own change, where both CI
+    # jobs run and any test it breaks is that change's to fix.
+    # The Windows job cannot install this extra (its linters do not build
+    # under MSYS2) and pins pytest to the same version in build.yml.
+    "pytest==9.2.0",
     "black>=23.0.0",
     "isort>=5.12.0",
     "mypy>=1.0.0",
-    "ruff>=0.1.0",
+    "ruff==0.16.4",
 ]
 
 [project.gui-scripts]
@@ -102,5 +110,7 @@ markers = [
 
 [dependency-groups]
 dev = [
-    "pytest>=8.4.1",
+    # Same pin as the dev extra above; uv sync resolves this group and must
+    # not install a different pytest than CI does.
+    "pytest==9.2.0",
 ]

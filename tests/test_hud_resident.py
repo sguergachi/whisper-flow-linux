@@ -397,6 +397,17 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib
 from whisper_flow import hud_app
 
+def _stop_reader(win):
+    # Windows refuses to unlink a file that still has an open handle. The
+    # level reader polls every 20ms and opens the file on each pass, so
+    # unlinking straight after the assertion was a race: it passed on Linux
+    # (where unlink of an open file is fine) and failed intermittently on
+    # the Windows job with WinError 32. Stop the thread and join it first;
+    # the join also waits for whatever read is in flight.
+    win._levels_done.set()
+    win._levels_thread.join(timeout=5)
+
+
 Gtk.init()
 win = hud_app.HudWindow("", None, resident=True)
 win.realize()
@@ -444,6 +455,7 @@ elif scenario == "stop_request":
     win.level_file = path
     win._request_stop()
     assert os.path.exists(path + hud_app.STOP_SUFFIX)
+    _stop_reader(win)
     os.unlink(path)
     os.unlink(path + hud_app.STOP_SUFFIX)
 elif scenario == "close_aborts":
@@ -461,6 +473,7 @@ elif scenario == "close_aborts":
     win._on_drag_end(None, 0, 0)
     assert os.path.exists(path + hud_app.STOP_SUFFIX), (
         "closing the HUD must request a stop so transcription aborts")
+    _stop_reader(win)
     os.unlink(path)
     os.unlink(path + hud_app.STOP_SUFFIX)
 print("OK")

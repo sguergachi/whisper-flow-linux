@@ -30,3 +30,50 @@ the app itself uses.
 Two things do not run on an Ubuntu machine and skip by design: the overlay
 tests, which need a `Gtk4LayerShell` typelib Ubuntu does not package, and the
 Windows-native tests.
+
+### The toolchain is pinned, and a bump is a change of its own
+
+CI installs its test tools fresh on every run, so the versions in
+`pyproject.toml` (`pytest==9.2.0`, `ruff==0.16.4`) are the contract, and the
+Windows job repeats the pytest pin in `build.yml` because it cannot install
+the dev extra. Bump a pin deliberately, in a change that runs both CI jobs and
+fixes whatever the new version breaks. pytest 9.2 changed how `monkeypatch`
+restores an attribute, a suite that had passed the day before went red on a
+push that touched none of those tests, and master stayed red for a month.
+
+`uv.lock` predates this and is stale (it still records version 0.1.0 of the
+project). Do not treat it as the source of truth until it has been
+regenerated.
+
+### Tests must be able to say where they cannot run
+
+A test that cannot run on a platform skips by **platform**, not by capability.
+The Windows job has GTK and cairo installed, so `pytest.importorskip("gi")`
+does not stand a Wayland test down - it fails on `hud_app.enable_blur_rows`,
+which only the Linux overlay defines. Same for anything reaching evdev.
+
+A test must not pass because of an ambient display either. Name the
+`WAYLAND_DISPLAY` socket and create it, or unset `DISPLAY` and prove the
+fallback; a suite that only passes because xvfb exported one is testing xvfb.
+
+Neither does a green Linux run prove the Windows job. File handles are the
+other platform gate: Linux unlinks an open file, Windows raises WinError 32.
+A child that deletes a temp file under a polling reader must stop and join
+the reader first, or the same test passes here and fails there by luck.
+
+### Do not monkeypatch an attribute of a Mock
+
+pytest 9.2 saves the old value from the target's instance `__dict__` and undoes
+the patch with `delattr`. On a Mock, a generated child lives outside that
+dict, so the undo deletes a name that was never there and Mock marks it
+permanently missing - every later test patching it gets "has no attribute".
+Replace the stub (`monkeypatch.setattr(module, "_user32", fresh_stub)`) or
+give the stub its calls where it is built.
+
+### When CI is red and local is green
+
+Read the versions in the CI job header first - pytest and Python are printed
+there before any test runs - then install that exact pytest into a throwaway
+venv and run the failing file. That is what turned this month-long failure
+into a one-line fix. And a red master is stop-the-line: it is fixed before
+anything else starts.

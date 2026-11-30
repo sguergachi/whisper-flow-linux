@@ -56,6 +56,11 @@ A test must not pass because of an ambient display either. Name the
 `WAYLAND_DISPLAY` socket and create it, or unset `DISPLAY` and prove the
 fallback; a suite that only passes because xvfb exported one is testing xvfb.
 
+Neither does a green Linux run prove the Windows job. File handles are the
+other platform gate: Linux unlinks an open file, Windows raises WinError 32.
+A child that deletes a temp file under a polling reader must stop and join
+the reader first, or the same test passes here and fails there by luck.
+
 ### Do not monkeypatch an attribute of a Mock
 
 pytest 9.2 saves the old value from the target's instance `__dict__` and undoes

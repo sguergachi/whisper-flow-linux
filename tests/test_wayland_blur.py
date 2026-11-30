@@ -17,6 +17,15 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+# The gate below is the Linux overlay's: on Windows the HUD never loads the
+# Wayland module at all, so ``enable_blur_rows`` and its siblings do not exist
+# there and these tests would fail on a module that never runs. GTK and cairo
+# are installed in the Windows job too, so the importorskip above does not
+# stand them down on its own.
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux",
+    reason="the Wayland blur gate only exists in the Linux overlay")
+
 cairo = pytest.importorskip("cairo")
 gi = pytest.importorskip("gi")
 

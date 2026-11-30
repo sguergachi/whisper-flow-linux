@@ -150,6 +150,7 @@ def _service_posting(monkeypatch, config):
     def fake_post(url, files=None, data=None, timeout=None):
         posted["url"] = url
         posted["data"] = data
+        posted["timeout"] = timeout
         response = Mock()
         response.json.return_value = {"text": "hello"}
         return response
@@ -169,6 +170,50 @@ def test_a_long_recording_sends_no_window_at_all(tmp_path, monkeypatch):
     service, posted = _service_posting(monkeypatch, FakeConfig())
     service.transcribe_audio(_wav(tmp_path / "a.wav", 40.0))
     assert "audio_ctx" not in posted["data"]
+
+
+# ------------------------------------------------------- closing-pass time
+def test_the_closing_timeout_grows_with_the_recording():
+    """A five-minute recording on a slower-than-realtime machine spent
+    the whole flat timeout on the audio and failed at the finish line."""
+    from whisper_flow.transcription import final_timeout
+
+    assert final_timeout(0.0) == 300.0
+    assert final_timeout(10.0) == 300.0      # short dictation unchanged
+    assert final_timeout(300.0) == 1260.0    # the configured maximum
+    assert final_timeout(10_000.0) == 3600.0  # capped, never unbounded
+
+
+def test_the_closing_pass_is_given_the_scaled_timeout(
+        tmp_path, monkeypatch):
+    service, posted = _service_posting(monkeypatch, FakeConfig())
+    service.transcribe_audio(_wav(tmp_path / "a.wav", 300.0))
+    assert posted["timeout"] == 1260.0
+
+
+def test_a_live_pass_keeps_its_short_timeout_on_long_audio(
+        tmp_path, monkeypatch):
+    """Live passes name their timeout so a slow one cannot hold the
+    closing pass hostage; scaling must not leak into them."""
+    from whisper_flow.transcription import LIVE_TIMEOUT
+
+    service, posted = _service_posting(monkeypatch, FakeConfig())
+    service.transcribe_audio(
+        _wav(tmp_path / "a.wav", 300.0), max_retries=1, timeout=LIVE_TIMEOUT)
+    assert posted["timeout"] == LIVE_TIMEOUT
+
+
+def test_a_long_unlooped_transcript_survives_collapse_intact():
+    """Ordinary long speech has no loop in it; the check itself must not
+    eat it (or take seconds over it - it runs on every pass)."""
+    import random
+
+    rng = random.Random(7)
+    words = [f"word{rng.randrange(5000)}" for _ in range(2000)]
+    text = " ".join(words)
+    assert collapse_repetition(text) == text
+    looped = text + " " + " ".join(["said once more"] * 3)
+    assert collapse_repetition(looped) == text + " said once more"
 
 
 def test_turning_the_setting_off_sends_no_audio_ctx(

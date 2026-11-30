@@ -32,6 +32,22 @@ HOLD_BACK_WORDS = 1
 # transcribing the same audio continuously.
 MIN_PASS_INTERVAL = 0.35
 
+# A live pass slower than this is not live any more: the words it settles
+# arrive this long after they were spoken, and each pass re-decodes the
+# whole utterance so far, so the next one is slower still. Past this
+# budget live typing gives up for the rest of the dictation instead of
+# queueing ever-longer passes in front of the closing one - which, on the
+# resident worker, also protects the closing pass: a live pass issued
+# anyway would run into its timeout, and a timed-out exchange invalidates
+# that worker. Recording continues; the closing pass still delivers
+# everything, it just arrives at the end rather than word by word.
+LIVE_PASS_BUDGET = 20.0
+
+# Failed live passes in a row before giving up for the same reason. One
+# failure can be a hiccup; two, over audio that only gets longer, is a
+# backend that cannot keep up with this dictation.
+LIVE_MAX_CONSECUTIVE_FAILURES = 2
+
 
 def _common_prefix(a: list[str], b: list[str]) -> int:
     """Number of leading words the two hypotheses agree on."""
@@ -87,6 +103,20 @@ class LiveTranscriber:
         self._emit_lock = threading.Lock()
         self._closed = False
 
+        # Long-form pacing state. Every pass re-decodes the whole utterance
+        # so far, so its cost grows with the recording: a backend that
+        # transcribes at half real time settles words seconds behind speech
+        # at half a minute and half a minute behind at five minutes, until
+        # a pass crosses its timeout and fails outright - and then every
+        # later pass fails the same way, longer. Rather than ride that
+        # curve to the end, live typing suspends once passes stop being
+        # live (see LIVE_PASS_BUDGET) and leaves the closing pass - one
+        # decode, given a duration-scaled timeout - to deliver the rest.
+        self._suspended = False
+        self._last_pass_failed = False
+        self._consecutive_failures = 0
+        self._pass_ratio: float | None = None  # seconds of pass per second of audio
+
     def start(self):
         self._running = True
         self._thread = threading.Thread(
@@ -111,11 +141,48 @@ class LiveTranscriber:
                 frames, self._pending = self._pending, None
             if not frames:
                 continue
+            if self._suspended:
+                continue  # dropped, not queued: a backlog helps no one
+
+            audio_seconds = (
+                sum(len(frame) for frame in frames) / (2 * self._sample_rate)
+                if self._sample_rate else 0.0)
+            # Only past one whisper window does pass cost grow with the
+            # audio at all: below thirty seconds every clip is padded to
+            # the same window and costs roughly the same however long it
+            # is, so a per-second ratio measured there would condemn
+            # dictations the backend is handling easily.
+            if (self._pass_ratio is not None and audio_seconds >= 30.0
+                    and self._pass_ratio * audio_seconds > LIVE_PASS_BUDGET):
+                self._suspend(
+                    f"a pass over {audio_seconds:.0f}s of audio is expected "
+                    f"to take {self._pass_ratio * audio_seconds:.0f}s")
+                continue
 
             started = time.monotonic()
             text = self._run_pass(frames)
+            elapsed_pass = time.monotonic() - started
+            if audio_seconds > 0 and elapsed_pass > 0:
+                ratio = elapsed_pass / audio_seconds
+                self._pass_ratio = ratio if self._pass_ratio is None else (
+                    0.5 * self._pass_ratio + 0.5 * ratio)
             if text is not None:
                 self._commit(text)
+            if getattr(self, "_last_pass_failed", False):
+                self._consecutive_failures += 1
+                if (self._consecutive_failures
+                        >= LIVE_MAX_CONSECUTIVE_FAILURES):
+                    self._suspend("live passes are failing")
+                    continue
+            else:
+                # A pass that ran - even one that heard only silence - is
+                # proof the backend is keeping up.
+                self._consecutive_failures = 0
+            if elapsed_pass > LIVE_PASS_BUDGET:
+                self._suspend(
+                    f"a live pass took {elapsed_pass:.0f}s; the words it "
+                    f"settles are that far behind the speech")
+                continue
 
             # Pace to the machine rather than to a fixed number. A word is
             # only typed once two passes agree on it, so latency is about
@@ -136,6 +203,7 @@ class LiveTranscriber:
 
     def _run_pass(self, frames: list) -> str | None:
         path = None
+        self._last_pass_failed = False
         try:
             if self._prepare:
                 try:
@@ -151,6 +219,9 @@ class LiveTranscriber:
                 wf.writeframes(b"".join(frames))
             return self._transcribe(path)
         except Exception as e:
+            # A failed pass, as opposed to a quiet one that simply heard
+            # nothing: transcribe returning None is a success with no words.
+            self._last_pass_failed = True
             log(f"[LIVE] pass failed: {e}")
             return None
         finally:
@@ -230,6 +301,25 @@ class LiveTranscriber:
         self._emitted_any = True
         self._delivered_any = True
         return True
+
+    def _suspend(self, reason: str) -> None:
+        """Stop issuing live passes for the rest of this dictation.
+
+        The recording and the closing pass are untouched: finalize() still
+        types everything that was not committed live. Logged once - this is
+        the line that explains why words stopped appearing mid-dictation
+        but the whole thing still arrived at the end.
+        """
+        if not self._suspended:
+            self._suspended = True
+            log(f"[LIVE] live typing paused for this dictation ({reason}); "
+                f"recording continues and the closing pass will deliver "
+                f"the rest")
+
+    @property
+    def suspended(self) -> bool:
+        """True once live passes have given up on this dictation."""
+        return self._suspended
 
     def quiesce(self, timeout: float = 1.0) -> None:
         """Stop starting new passes, before the closing one is issued.

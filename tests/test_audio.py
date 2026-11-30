@@ -446,3 +446,39 @@ def test_refresh_recovers_when_audio_was_down():
     with patch.object(audio_module, "pyaudio", fake_pyaudio):
         assert recorder.refresh_devices() is True
     assert recorder.pa is probe
+
+
+# ------------------------------------------------------------- long-form
+def test_live_conditioning_goes_light_on_long_audio():
+    """Re-conditioning the whole prefix on every live pass measured
+    seconds per pass by a minute in, on the CPU the decode needs. Past
+    the threshold only the cheap silence trim runs live; the closing
+    pass conditions the finished clip once."""
+    recorder = _recorder()
+    recorder.config.trim_silence = True
+    recorder.config.smart_voice_amplification = True
+    trimmed = [b"\x01\x00" * 480]
+    recorder.trim_frames = lambda frames: trimmed
+    # 31 seconds of audio in one frame-sized-per-30ms list.
+    frames = [b"\x00\x00" * 480 for _ in range(1034)]
+    assert recorder.prepare_frames(frames) is trimmed
+
+
+def test_push_to_talk_stops_at_the_max_duration():
+    """A held key must not record past the configured maximum into
+    lengths the transcription worker refuses, losing the whole take."""
+    import threading
+
+    recorder = _live_recorder()
+    recorder.config.max_recording_duration = 300.0
+    stream = Mock()
+    stream.is_active.return_value = True
+    loud = (np.zeros(1440, dtype=np.int16) + 2000).tobytes()
+    stream.read.side_effect = lambda n, *a, **k: loud
+    recorder.pa.open.return_value = stream
+    try:
+        path = recorder.record_push_to_talk(
+            "super+alt", stop_event=threading.Event(), max_duration=0.2)
+    finally:
+        _cancel_warm_timer(recorder)
+    assert path is not None

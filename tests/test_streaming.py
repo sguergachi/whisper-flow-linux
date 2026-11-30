@@ -321,6 +321,126 @@ def test_quiesce_stops_further_passes_but_still_allows_the_tail():
         f"the tail was not typed after quiesce: {typed}")
 
 
+# ------------------------------------------------- long-form degradation
+def _wait_for(predicate, seconds=3.0):
+    for _ in range(int(seconds / 0.005)):
+        if predicate():
+            return True
+        time.sleep(0.005)
+    return predicate()
+
+
+def test_failing_live_passes_suspend_instead_of_failing_forever():
+    """Every pass re-decodes the whole utterance, so a pass that times out
+    at two minutes is followed by longer ones at three. Issuing them anyway
+    also invalidates the resident worker ahead of the closing pass."""
+    calls = []
+
+    def transcribe(path):
+        calls.append(path)
+        raise RuntimeError("timed out")
+
+    lt = LiveTranscriber(
+        transcribe=transcribe, emit=lambda text: None, sample_rate=16000,
+        interval=0.01,
+    )
+    lt.start()
+    try:
+        for _ in range(100):
+            lt.offer([b"\0\0" * 160])
+            if lt.suspended:
+                break
+            time.sleep(0.02)
+        assert lt.suspended
+        assert len(calls) == 2, f"kept issuing doomed passes: {len(calls)}"
+        typed = []
+        lt._emit = typed.append
+        lt.finalize("the closing pass still delivers this")
+        assert "".join(typed) == "the closing pass still delivers this"
+    finally:
+        lt.stop()
+
+
+def test_quiet_passes_do_not_count_as_failures():
+    """A pass that heard only silence returns nothing and proves the
+    backend is keeping up; two of those must not suspend live typing."""
+    calls = []
+
+    def transcribe(path):
+        calls.append(path)
+        return None
+
+    lt = LiveTranscriber(
+        transcribe=transcribe, emit=lambda text: None, sample_rate=16000,
+        interval=0.01,
+    )
+    lt.start()
+    try:
+        for _ in range(100):
+            lt.offer([b"\0\0" * 160])
+            if len(calls) >= 3:
+                break
+            time.sleep(0.02)
+        assert len(calls) >= 3
+        assert not lt.suspended
+    finally:
+        lt.stop()
+
+
+def test_a_pass_predicted_to_overrun_the_budget_is_never_issued():
+    """Once the measured cost per second of audio says the next pass
+    cannot finish while it is still live, it is not sent at all."""
+    calls = []
+
+    def transcribe(path):
+        calls.append(path)
+        return "one two three"
+
+    lt = LiveTranscriber(
+        transcribe=transcribe, emit=lambda text: None, sample_rate=16000,
+        interval=0.01,
+    )
+    lt._pass_ratio = 10.0  # ten seconds of pass per second of audio
+    lt.start()
+    try:
+        lt.offer([b"\0\0" * 16000 * 60])  # a minute of audio
+        assert _wait_for(lambda: lt.suspended)
+        assert calls == []
+    finally:
+        lt.stop()
+
+
+def test_a_slow_pass_suspends_live_typing(monkeypatch):
+    """A pass that took longer than the budget settles words that far
+    behind the speech; the next one, over more audio, is slower."""
+    from whisper_flow import streaming
+
+    monkeypatch.setattr(streaming, "LIVE_PASS_BUDGET", 0.05)
+    calls = []
+
+    def transcribe(path):
+        calls.append(path)
+        time.sleep(0.2)
+        return "one two three"
+
+    typed = []
+    lt = LiveTranscriber(
+        transcribe=transcribe, emit=typed.append, sample_rate=16000,
+        interval=0.01,
+    )
+    lt.start()
+    try:
+        for _ in range(100):
+            lt.offer([b"\0\0" * 160])
+            if lt.suspended:
+                break
+            time.sleep(0.02)
+        assert lt.suspended
+        assert len(calls) == 1
+    finally:
+        lt.stop()
+
+
 def test_quiesce_before_a_pass_has_ever_run_is_harmless():
     lt = LiveTranscriber(
         transcribe=lambda path: None, emit=lambda text: None,

@@ -60,6 +60,17 @@ MIC_KEEP_WARM_SECONDS = 90.0
 # flush against it clips the opening consonant.
 TRIM_PAD_MS = 150
 
+# Past this much audio a live pass stops re-conditioning the whole prefix.
+# Conditioning is linear in the audio with a large constant - profiling,
+# gating and spectral work over the full history on every pass measured
+# seconds per pass by a minute in, growing with the recording, on the same
+# CPU the decode itself needs - so past thirty seconds it became a second
+# transcription running alongside the first. The light path keeps the
+# cheap, length-critical part (silence trim, so whisper is not handed
+# growing stretches of room tone to encode) and leaves conditioning to
+# the closing pass, which runs it once over the finished clip.
+LIVE_PREPARE_FULL_SECONDS = 30.0
+
 # The HUD's level file is a stream of packed int32s, so it has to be opened as
 # bytes. os.open on Windows defaults to text mode, where the CRT puts a \r in
 # front of every \n it is handed - and one byte of a packed level is 0x0A about
@@ -940,6 +951,7 @@ class AudioRecorder:
         on_tick=None,
         tick_seconds: float = 1.0,
         on_ready=None,
+        max_duration: float | None = None,
     ) -> str | None:
         """Record audio with push-to-talk functionality.
 
@@ -956,6 +968,10 @@ class AudioRecorder:
                 user treats it as "speak now" - and opening a capture stream
                 on Windows takes long enough that words spoken against the
                 old, earlier overlay were simply not recorded.
+            max_duration: Hard cap in seconds; defaults to the configured
+                maximum recording duration. The recording stops there and
+                is transcribed, rather than running on into lengths the
+                transcription worker refuses outright.
 
         Returns:
             Path to the recorded audio file, or None if cancelled
@@ -990,11 +1006,31 @@ class AudioRecorder:
 
             tick_frames = max(1, int(tick_seconds * 1000 / self.config.frame_ms))
             frame_count = 0
+            # Push-to-talk had no ceiling of its own: the daemon's watchdog
+            # force-stops at the configured maximum, but a recording driven
+            # any other way ran until the key came up - past the resident
+            # worker's ten-minute limit, where the whole utterance is
+            # refused and lost. Stop at the same configured maximum here
+            # so whatever was said is transcribed, not discarded.
+            if max_duration is None:
+                try:
+                    max_duration = float(
+                        getattr(self.config, "max_recording_duration", 300.0)
+                        or 300.0)
+                except (TypeError, ValueError):
+                    max_duration = 300.0
+            started_at = time.monotonic()
             try:
                 while not stop_flag["stop"]:
                     # Check if stop event is set (for daemon control)
                     if stop_event and stop_event.is_set():
                         log(f"[AUDIO] stop_event set after {frame_count} frames")
+                        stop_flag["stop"] = True
+                        break
+
+                    if time.monotonic() - started_at > max_duration:
+                        log(f"[AUDIO] push-to-talk hit max duration "
+                            f"({max_duration:g}s); transcribing what was said")
                         stop_flag["stop"] = True
                         break
 
@@ -1254,6 +1290,7 @@ class AudioRecorder:
         """Clear mid-dictation rescue state at the start of each recording."""
         self._rescue_latched = False
         self._latched_floor = None
+        self._live_prepare_light_logged = False
 
     def _room_tone_from_frames(self, frames: list):
         """Adaptive floor + quiet-frame noise ref from a capture prefix.
@@ -1292,6 +1329,15 @@ class AudioRecorder:
         frames = self._skip_cold_open_silence(frames)
         if not frames:
             return frames
+        duration = sum(len(frame) for frame in frames) / (
+            2 * self.config.sample_rate) if self.config.sample_rate else 0.0
+        if duration > LIVE_PREPARE_FULL_SECONDS:
+            if not getattr(self, "_live_prepare_light_logged", False):
+                self._live_prepare_light_logged = True
+                log(f"[AUDIO] live conditioning light past "
+                    f"{LIVE_PREPARE_FULL_SECONDS:.0f}s of audio; full "
+                    f"conditioning runs once on the closing pass")
+            return self.trim_frames(frames)
         floor = None
         noise_ref = None
         rescue = False

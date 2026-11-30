@@ -90,6 +90,15 @@ def _collapse_word_loop(words: list[str]) -> list[str]:
             thresh = _repeat_threshold(unit_len)
             if remaining < unit_len * thresh:
                 continue
+            # A repeated unit starts with the same word again. Checking
+            # that one word first keeps the common case - ordinary speech
+            # with no loop in it - from slicing a candidate unit out of
+            # the transcript for every length at every position, which
+            # made this cubic in the transcript length: a five-minute
+            # dictation paid seconds of pure Python per pass, on top of
+            # the decode, in both the live and the closing path.
+            if keys[i + unit_len] != keys[i]:
+                continue
             unit = keys[i:i + unit_len]
             if not any(unit):
                 continue
@@ -158,6 +167,32 @@ def is_hallucination(text: str | None) -> bool:
 # A recording can run to the configured maximum, and a CPU-only machine
 # transcribes it slower than real time, so the closing pass gets room.
 FINAL_TIMEOUT = 300.0
+
+# How much closing-pass time each second of audio is allowed, and the most
+# any single closing pass may take. The flat FINAL_TIMEOUT above was the
+# whole story when dictation was a sentence: at the configured maximum
+# recording of five minutes, a machine transcribing at exactly real time
+# - a large model on a CPU, a small one on a thin laptop - spent its
+# entire timeout on the audio and failed at the finish line, after which
+# three retries repeated the same five minutes three more times before
+# giving up. The timeout has to grow with the recording or the longest
+# dictations are precisely the ones guaranteed to fail.
+_FINAL_SECONDS_PER_AUDIO_SECOND = 4.0
+FINAL_TIMEOUT_MAX = 3600.0
+
+
+def final_timeout(duration: float, base: float = FINAL_TIMEOUT) -> float:
+    """The closing-pass timeout for a recording of `duration` seconds.
+
+    Never below `base` (short dictation keeps the long-standing room),
+    then four seconds per second of audio - enough for a machine running
+    several times slower than real time - capped so a pathological file
+    cannot hold a request open for hours.
+    """
+    if duration <= 0:
+        return base
+    return min(FINAL_TIMEOUT_MAX,
+               max(base, duration * _FINAL_SECONDS_PER_AUDIO_SECOND + 60.0))
 
 # A live pass is best-effort and superseded by the next one a second later,
 # so it must never be the reason dictation appears to hang. At five minutes
@@ -256,6 +291,13 @@ class TranscriptionService:
         audio_file = Path(audio_path)
         if not audio_file.exists():
             raise FileNotFoundError(f"Audio file not found: {audio_path}")
+
+        # Only the closing pass scales: it is the one handed the whole
+        # recording, and callers ask for it with the FINAL_TIMEOUT default.
+        # A live pass names its own short timeout precisely so that it
+        # cannot grow into this.
+        if timeout == FINAL_TIMEOUT:
+            timeout = final_timeout(wav_duration(audio_path), timeout)
 
         for attempt in range(max_retries):
             try:

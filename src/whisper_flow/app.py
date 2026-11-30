@@ -14,6 +14,7 @@ from .transcription import (
     LIVE_TIMEOUT,
     TranscriptionService,
     is_hallucination,
+    wav_duration,
 )
 
 # The music-under-speech re-decode. A continuous music bed keeps the room
@@ -30,6 +31,14 @@ MUSIC_STEER_PROMPT = (
     "Transcribe only the speech spoken by the user, "
     "ignoring any background music or singing."
 )
+
+# Past this, a blank closing transcript gets one boosted retry, not the
+# full cascade. Every retry below is a complete re-decode, so on a
+# five-minute recording the cascade is five full transcriptions in a row
+# - the wait reads as a hang and the dictation is effectively lost
+# however it ends. One boosted pass is the retry that recovers quiet
+# speech; the later escalations are for clips measured in seconds.
+LONG_CLIP_SECONDS = 120.0
 
 
 class WhisperFlow:
@@ -94,6 +103,12 @@ class WhisperFlow:
         if boosted:
             self._finalize_audio_debug(transcript=text, boost_transcript=boosted)
             return boosted
+
+        if wav_duration(audio_file) > LONG_CLIP_SECONDS:
+            log("[BOOST] long recording: skipping the remaining "
+                "full-length retries after the boosted pass")
+            self._finalize_audio_debug(transcript=text)
+            return None
 
         # Quiet-whisper in a genuinely silent room: gate room → amplify voiced
         # frames before raw boost.

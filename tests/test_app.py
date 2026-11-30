@@ -735,3 +735,36 @@ def test_a_silent_recording_is_not_retried(tmp_path):
     flow.transcription_service = Service()
     assert flow._transcribe_allowing_for_a_whisper(str(dead)) is None
     assert len(attempts) == 1
+
+
+def test_a_long_blank_recording_gets_one_retry_not_the_cascade(tmp_path):
+    """Every retry is a full re-decode: five of them over a five-minute
+    recording is a hang, not a recovery. Past two minutes the boosted
+    pass is the only extra decode a blank transcript buys."""
+    import wave
+
+    from whisper_flow import app as app_module
+
+    path = tmp_path / "long.wav"
+    with wave.open(str(path), "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(16000)
+        f.writeframes(b"\0\0" * 16000 * 121)
+
+    class Service:
+        def transcribe_audio(self, path, **kw):
+            return None
+
+    calls = []
+    flow = app_module.WhisperFlow.__new__(app_module.WhisperFlow)
+    flow.transcription_service = Service()
+    flow.config = Mock()
+    flow.config.config_dir = tmp_path
+    flow._retry_boost_raw = lambda p: calls.append("boost") or None
+    flow._retry_whisper_lift = lambda p: calls.append("lift") or "lifted"
+    flow._retry_cafe_rescue = lambda p: calls.append("cafe") or "rescued"
+    flow._finalize_audio_debug = lambda **kw: None
+
+    assert flow._transcribe_allowing_for_a_whisper(str(path)) is None
+    assert calls == ["boost"]

@@ -246,3 +246,14 @@ def test_hints_stay_short():
     for field in settings_def.FIELDS:
         assert len(field.help) <= 40, (field.key, field.help)
         assert len(field.label) <= 24, (field.key, field.label)
+
+
+def test_model_rows_say_download_and_memory_apart():
+    """'350MB' alone did not say whether that was disk or memory."""
+    row = {"size_mb": 264, "memory_mb": 545, "memory": "RAM"}
+    assert settings_def.model_sizes(row) == "264 MB download · 545 MB RAM"
+    row = {"size_mb": 1624, "memory_mb": 1950, "memory": "VRAM"}
+    assert settings_def.model_sizes(row) == "1.6 GB download · 1.9 GB VRAM"
+    # A model outside the catalogue has no measured memory; none is invented.
+    row = {"size_mb": 82, "memory_mb": None, "memory": "RAM"}
+    assert settings_def.model_sizes(row) == "82 MB download"

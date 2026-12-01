@@ -1547,8 +1547,7 @@ class SettingsWindow(Adw.ApplicationWindow):
                 pill.set_valign(Gtk.Align.CENTER)
                 line.append(pill)
             names.append(line)
-            subtitle = Gtk.Label(
-                label=f"{item['size_mb']} MB · {item['wants']}", xalign=0.0)
+            subtitle = Gtk.Label(label=settings_def.model_sizes(item), xalign=0.0)
             subtitle.add_css_class("dim-label")
             subtitle.add_css_class("model-subtitle")
             names.append(subtitle)

@@ -105,3 +105,13 @@ def test_repeat_decoding_follows_the_setting(mode, live, expected):
     service = TranscriptionService.__new__(TranscriptionService)
     service.config = SimpleNamespace(repeat_decode=mode)
     assert service.temperature_inc(live=live) == expected
+
+
+def test_memory_is_named_ram_or_vram_per_model(linux_backend, tmp_path, monkeypatch):
+    _worker(tmp_path, monkeypatch)
+    monkeypatch.setattr(linux_backend, "engine_is_gpu", lambda: True)
+    rows = {row["name"]: row for row in linux_backend.model_inventory()}
+    assert rows["ggml-small.en-q8_0"]["memory"] == "VRAM"
+    # The Linux worker is a CPU build: Parakeet uses RAM even on a GPU machine.
+    assert rows[PARAKEET_MODEL]["memory"] == "RAM"
+    assert all(row["memory_mb"] > row["size_mb"] for row in rows.values())

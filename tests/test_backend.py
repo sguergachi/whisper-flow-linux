@@ -38,9 +38,54 @@ def _install_engine(backend, config):
 
 
 # --------------------------------------------------------------- model choice
-def _machine(monkeypatch, cores, ram):
+def _machine(monkeypatch, cores, ram, free=None, vram=8.0):
     monkeypatch.setattr(backend_module, "usable_cores", lambda: cores)
     monkeypatch.setattr(backend_module, "total_ram_gb", lambda: ram)
+    # Free memory defaults to the total: these tests size the machine, and
+    # must not depend on how busy the one running them happens to be.
+    monkeypatch.setattr(backend_module, "available_ram_gb",
+                        lambda: ram if free is None else free)
+    monkeypatch.setattr(backend_module, "gpu_vram_gb", lambda: vram)
+
+
+def test_a_gpu_too_small_for_turbo_is_sized_as_a_cpu(monkeypatch):
+    """2GB of video memory cannot hold turbo beside the desktop."""
+    _machine(monkeypatch, 8, 32, vram=2.0)
+    assert recommended_model("cuda12") == "ggml-small.en-q8_0"
+    _machine(monkeypatch, 8, 32, vram=4.0)      # the A1000 laptop
+    assert recommended_model("cuda12") == "ggml-large-v3-turbo"
+    _machine(monkeypatch, 8, 32, vram=0.0)      # nvidia-smi would not say
+    assert recommended_model("cuda12") == "ggml-large-v3-turbo"
+
+
+def test_parakeet_is_recommended_on_a_cpu_where_the_worker_is(monkeypatch):
+    p = backend_module.PARAKEET_MODEL
+    _machine(monkeypatch, 4, 16)
+    assert recommended_model("cpu", parakeet=True) == p
+    assert recommended_model("cpu") == "ggml-base.en-q8_0"   # no worker
+    _machine(monkeypatch, 8, 32, vram=2.0)
+    assert recommended_model("cuda12", parakeet=True) == p
+    # A capable GPU keeps turbo, the tier above it.
+    _machine(monkeypatch, 8, 32, vram=8.0)
+    assert recommended_model("cuda12", parakeet=True) == "ggml-large-v3-turbo"
+    # Too little free memory right now, or too few cores: the Whisper tiers.
+    _machine(monkeypatch, 8, 16, free=1.2)
+    assert recommended_model("cpu", parakeet=True) == "ggml-small.en-q8_0"
+    _machine(monkeypatch, 2, 16)
+    assert recommended_model("cpu", parakeet=True) == "ggml-tiny.en-q8_0"
+
+
+def test_a_busy_machine_steps_down_to_what_fits_in_free_memory(monkeypatch):
+    _machine(monkeypatch, 8, 32, free=0.6)      # small needs ~0.8GB free
+    assert recommended_model("cpu") == "ggml-base.en-q8_0"
+    _machine(monkeypatch, 8, 32, free=0.2)
+    assert recommended_model("cpu") == "ggml-tiny.en-q8_0"
+
+
+def test_the_models_are_listed_in_tier_order():
+    assert list(MODELS)[:3] == ["ggml-large-v3-turbo",
+                                backend_module.PARAKEET_MODEL,
+                                "ggml-medium.en-q8_0"]
 
 
 def test_a_cuda_machine_gets_the_large_model(monkeypatch):
@@ -767,7 +812,7 @@ def test_inventory_marks_installed_current_and_recommended(
         config, local_backend, monkeypatch):
     _install_engine(local_backend, config)   # writes ggml-small.en (the fixture model)
     monkeypatch.setattr(backend_module, "recommended_model",
-                        lambda accelerator: "ggml-base.en-q8_0")
+                        lambda accelerator, **_: "ggml-base.en-q8_0")
     monkeypatch.setattr(backend_module, "detect_accelerator", lambda: "cpu")
 
     rows = {row["name"]: row for row in local_backend.model_inventory()}
@@ -794,7 +839,7 @@ def test_a_model_in_use_that_is_not_in_the_catalogue_still_gets_a_row(
     config.model_name = "ggml-small.en"          # no q8_0: not in MODELS
     _install_engine(local_backend, config)
     monkeypatch.setattr(backend_module, "recommended_model",
-                        lambda accelerator: "ggml-base.en-q8_0")
+                        lambda accelerator, **_: "ggml-base.en-q8_0")
     monkeypatch.setattr(backend_module, "detect_accelerator", lambda: "cpu")
 
     rows = local_backend.model_inventory()

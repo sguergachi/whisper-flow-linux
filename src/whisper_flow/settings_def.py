@@ -338,3 +338,15 @@ def validate(values: dict) -> str | None:
                     return (f"{field.label}: needs a key beyond the "
                             f"modifiers (try {raw}+space)")
     return None
+
+
+def _mb(mb: int) -> str:
+    return f"{mb} MB" if mb < 1000 else f"{mb / 1000:.1f} GB"
+
+
+def model_sizes(item: dict) -> str:
+    """'264 MB download · 545 MB RAM': disk and memory, never confused."""
+    text = f"{_mb(item['size_mb'])} download"
+    if item.get("memory_mb"):
+        text += f" · {_mb(item['memory_mb'])} {item['memory']}"
+    return text

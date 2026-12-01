@@ -47,8 +47,6 @@ SOURCE_URL = (
 MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
 PARAKEET_MODEL = "ggml-parakeet-tdt-0.6b-v3-q8_0"
 
-# name -> (approximate download size MB, VRAM/RAM it wants)
-#
 # The CPU tiers are 8-bit quantised. Measured on a six-core desktop, q8_0
 # transcribes 20-25% faster than the same model in f16 and downloads at less
 # than half the size, for no difference in the transcript. The 5-bit formats
@@ -57,19 +55,22 @@ PARAKEET_MODEL = "ggml-parakeet-tdt-0.6b-v3-q8_0"
 #
 # large-v3-turbo stays f16 because it is the GPU tier, where the arithmetic
 # is free and the quantisation would only add unpacking work.
+#
+# name -> (download MB, memory MB while transcribing)
+#
+# Memory is the worker's peak resident set over a 48s clip, measured on
+# Linux: the weights plus 150-320MB of working buffers. large-v3-turbo is the
+# f16 file plus the overhead measured on its q8_0 build (1191MB for 874MB).
+# On a GPU the same amount sits in video memory instead.
 MODELS = {
-    "ggml-large-v3-turbo": (1624, "~2GB VRAM"),
-    "ggml-medium.en-q8_0": (785, "~950MB"),
-    "ggml-small.en-q8_0": (252, "~350MB"),
-    "ggml-base.en-q8_0": (78, "~150MB"),
-    "ggml-tiny.en-q8_0": (42, "~80MB"),
-    # NVIDIA Parakeet TDT, not Whisper: 25 European languages, detected on its
-    # own, punctuated and capitalised. Measured in our worker on a 12-thread
-    # CPU, 48s of speech took 3.9s against 21.9s for large-v3-turbo (both
-    # q8_0), with the same transcript, and the model loads in 0.2s against 12s.
-    # It runs only in the resident worker: whisper-server and whisper-cli
-    # cannot load it.
-    PARAKEET_MODEL: (669, "~1GB · fastest"),
+    "ggml-large-v3-turbo": (1624, 1950),
+    # Between large-v3-turbo and medium: more accurate than the English tiers
+    # below it and far quicker than turbo on a CPU (see PARAKEET_MODELS).
+    PARAKEET_MODEL: (669, 980),
+    "ggml-medium.en-q8_0": (823, 1235),
+    "ggml-small.en-q8_0": (264, 545),
+    "ggml-base.en-q8_0": (82, 270),
+    "ggml-tiny.en-q8_0": (44, 200),
 }
 
 # Downloads that do not live in the whisper.cpp model repository.
@@ -77,6 +78,13 @@ MODEL_URLS = {
     PARAKEET_MODEL: ("https://huggingface.co/ggml-org/parakeet-GGUF/resolve/main/"
                      f"{PARAKEET_MODEL}.bin"),
 }
+
+# NVIDIA Parakeet TDT, not Whisper: 25 European languages, detected on its
+# own, punctuated and capitalised. Measured in our worker on a 12-thread
+# CPU, 48s of speech took 3.9s against 21.9s for large-v3-turbo (both
+# q8_0), with the same transcript, and the model loads in 0.2s against 12s.
+# It runs only in the resident worker: whisper-server and whisper-cli
+# cannot load it.
 PARAKEET_MODELS = frozenset({PARAKEET_MODEL})
 
 
@@ -282,7 +290,7 @@ def _verify_model_file(model: str, path: Path) -> bool:
                     log(f"[BACKEND] model {model} file appears empty/corrupted (zero header)")
                     return False
             return True
-        expected_mb, _ = MODELS.get(model, (0, ""))
+        expected_mb, _ = MODELS.get(model, (0, 0))
         if expected_mb:
             expected = expected_mb * 1_000_000
             if size < expected * 0.5:
@@ -640,41 +648,126 @@ def machine_facts() -> str:
             f"nvidia_drv={drv}")
 
 
-def recommended_model(accelerator: str) -> str:
-    """The largest model this machine can run without falling behind speech.
+# A GPU with less video memory than this is no use for large-v3-turbo, which
+# holds ~1.9GB, beside whatever the desktop and browser already keep there.
+GPU_MIN_VRAM_GB = 3.5
 
-    Sizing matters far more on a CPU than on a GPU. large-v3-turbo on an
-    NVIDIA card transcribes faster than anyone talks; the same model on a
-    laptop CPU takes minutes per sentence, which is not a slower feature but
-    a broken one. So the CPU tiers are set by what keeps up in real time:
+# The model in use is resident for as long as the app runs, so it must fit in
+# what is free now with room to spare, not merely in what is installed.
+MEMORY_HEADROOM = 1.5
 
-      small.en   a full desktop or workstation CPU
-      base.en    a typical laptop - clearly the common case
-      tiny.en    a thin, old or memory-starved machine
+_vram_gb: float | None = None
 
-    A too-small model is merely less accurate. A too-large one is unusable,
-    so every boundary here rounds down.
+
+def gpu_vram_gb() -> float:
+    """Video memory on the largest NVIDIA GPU, in GB; 0.0 if it will not say."""
+    global _vram_gb
+    if _vram_gb is not None:
+        return _vram_gb
+    _vram_gb = 0.0
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=10,
+            creationflags=no_console_flags())
+        if out.returncode == 0:
+            mib = [float(line) for line in out.stdout.split() if line.strip()]
+            _vram_gb = max(mib) / 1024 if mib else 0.0
+    except Exception:
+        pass
+    return _vram_gb
+
+
+def available_ram_gb() -> float:
+    """Memory free for a new model right now, in GB; 0.0 if it will not say."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as meminfo:
+            for line in meminfo:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / (1024 ** 2)
+    except (OSError, ValueError):
+        pass
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            import ctypes.wintypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.wintypes.DWORD),
+                    ("dwMemoryLoad", ctypes.wintypes.DWORD),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            status = Status()
+            status.dwLength = ctypes.sizeof(Status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return status.ullAvailPhys / (1024 ** 3)
+        except Exception:
+            pass
+    return 0.0
+
+
+def _fits_now(model: str, available_gb: float) -> bool:
+    if not available_gb:
+        return True             # will not say: do not punish it for that
+    return MODELS[model][1] / 1000 * MEMORY_HEADROOM <= available_gb
+
+
+def recommended_model(accelerator: str, parakeet: bool = False) -> str:
+    """The best model this machine can run now without falling behind speech.
+
+    In order:
+      large-v3-turbo  an NVIDIA GPU with GPU_MIN_VRAM_GB of video memory
+      Parakeet        where our worker is installed (`parakeet`): 4+ cores,
+                      8GB, and room for it in free memory
+      small.en        a full desktop or workstation CPU
+      base.en         a typical laptop - clearly the common case
+      tiny.en         a thin, old or memory-starved machine
+
+    Each must also fit in the memory free right now, with MEMORY_HEADROOM;
+    one that does not steps down a tier. A too-small model is merely less
+    accurate. A too-large one is unusable, so every boundary rounds down.
     """
     if accelerator.startswith("cuda"):
-        return "ggml-large-v3-turbo"
+        vram = gpu_vram_gb()
+        if not vram or vram >= GPU_MIN_VRAM_GB:
+            return "ggml-large-v3-turbo"
+        # A small card: no better than the CPU for turbo; size as a CPU.
 
     cores = usable_cores()
     ram = total_ram_gb()
-    if ram and ram < 4:
-        return "ggml-tiny.en-q8_0"
-    # small.en holds ~350MB of weights resident for as long as the daemon
-    # runs, which is a lot to ask of an 8GB machine that is also running a
-    # browser. base.en asks ~150MB and is the safe middle.
+    free = available_ram_gb()
+    if (parakeet and cores >= 4 and (not ram or ram >= 8)
+            and _fits_now(PARAKEET_MODEL, free)):
+        return PARAKEET_MODEL
+    # small.en is resident for as long as the daemon runs, which is a lot to
+    # ask of an 8GB machine that is also running a browser.
     #
     # The thresholds are seven and four physical cores, which is the same
     # hardware these tiers have always meant. usable_cores() used to hold a
     # core back and so reported one fewer than it does now; sizing the model
     # off the new number without moving the thresholds would have quietly
     # promoted every six-core desktop to a model it was never offered.
-    if cores >= 7 and (not ram or ram >= 8):
-        return "ggml-small.en-q8_0"
-    if cores >= 4:
-        return "ggml-base.en-q8_0"
+    if ram and ram < 4:
+        tier = "ggml-tiny.en-q8_0"
+    elif cores >= 7 and (not ram or ram >= 8):
+        tier = "ggml-small.en-q8_0"
+    elif cores >= 4:
+        tier = "ggml-base.en-q8_0"
+    else:
+        tier = "ggml-tiny.en-q8_0"
+    ladder = ["ggml-small.en-q8_0", "ggml-base.en-q8_0", "ggml-tiny.en-q8_0"]
+    for model in ladder[ladder.index(tier):]:
+        if _fits_now(model, free):
+            return model
     return "ggml-tiny.en-q8_0"
 
 
@@ -1954,14 +2047,24 @@ class LocalBackend:
         bundled), whether it is the one in use, and whether it is the one
         this machine would be recommended.
         """
-        recommended = recommended_model(detect_accelerator())
+        recommended = recommended_model(
+            detect_accelerator(), parakeet=self.worker_exe() is not None)
         current = self.working_model()
         on_gpu = self.engine_is_gpu()
+
+        def memory(name):
+            # Where the model's memory goes: video memory on a GPU engine,
+            # except Parakeet off Windows, whose worker is a CPU build.
+            gpu = on_gpu and not (model_kind(name) == "parakeet"
+                                  and sys.platform != "win32")
+            return "VRAM" if gpu else "RAM"
+
         rows = [
             {
                 "name": name,
                 "size_mb": size_mb,
-                "wants": wants,
+                "memory_mb": memory_mb,
+                "memory": memory(name),
                 "installed": self.model_path(name).exists(),
                 "current": name == current,
                 "recommended": name == recommended,
@@ -1971,7 +2074,7 @@ class LocalBackend:
                 "gpu_only": name in GPU_MODELS,
                 "accelerated": on_gpu,
             }
-            for name, (size_mb, wants) in MODELS.items()
+            for name, (size_mb, memory_mb) in MODELS.items()
             # Parakeet needs our worker; offering it without one would be a
             # download that can never be used.
             if model_kind(name) == "whisper" or self.worker_exe() is not None
@@ -1989,7 +2092,8 @@ class LocalBackend:
             rows.insert(0, {
                 "name": current,
                 "size_mb": size_mb,
-                "wants": "already on this machine",
+                "memory_mb": None,          # not measured: not in the catalogue
+                "memory": memory(current),
                 "installed": True,
                 "current": True,
                 "recommended": current == recommended,
@@ -2055,7 +2159,7 @@ class LocalBackend:
             if self.config.model_name in fetched:
                 return self.config.model_name
             # Otherwise the largest one that was fetched.
-            return max(fetched, key=lambda name: MODELS.get(name, (0, ""))[0])
+            return max(fetched, key=lambda name: MODELS.get(name, (0, 0))[0])
         if self.model_path(self.config.model_name).exists():
             return self.config.model_name
         return self.bundled_model()
@@ -2190,7 +2294,8 @@ class LocalBackend:
                         lock_path=None) -> bool:
         """install() with the cross-process download mutex already held."""
         accelerator = detect_accelerator()
-        model = model or recommended_model(accelerator)
+        model = model or recommended_model(
+            accelerator, parakeet=self.worker_exe() is not None)
         log(f"[BACKEND] accelerator={accelerator} model={model}")
 
         wanted = self.installed_engine() if self.resident_available() else wanted_engine(accelerator)

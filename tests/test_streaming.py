@@ -718,3 +718,26 @@ def test_a_tail_that_was_delivered_is_not_reported_as_a_failure():
     lt._commit("a b c d")
     lt.finalize("a b c d e")
     assert not lt.delivery_failed
+
+
+# ------------------------------------------------ the closing tail's own emitter
+def test_the_closing_tail_uses_its_own_emitter_when_given_one():
+    """Locked on, the tail may bring the field's window up once; live words may
+    not."""
+    live, final = [], []
+    lt = LiveTranscriber(lambda p: None, live.append, 16000, interval=0.05,
+                         emit_final=final.append)
+    lt._commit("one two three")
+    lt._commit("one two three four")
+    lt.finalize("one two three four five six")
+    assert "".join(live).startswith("one two three")
+    assert "".join(final).strip() == "four five six"     # what was never typed
+
+
+def test_without_a_final_emitter_the_tail_goes_the_same_way():
+    typed = []
+    lt = _transcriber(typed)
+    lt._commit("a b c")
+    lt._commit("a b c d")
+    lt.finalize("a b c d e")
+    assert "".join(typed).endswith("e")

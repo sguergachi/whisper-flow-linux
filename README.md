@@ -10,6 +10,20 @@ Hold a key, talk, and the words appear in whatever you were typing into.
 > compositor blur, GPU transcription through whisper.cpp, and a Windows 11
 > build. Bugs in any of that belong here, not upstream.
 
+## What's new in 0.5
+
+- **Lock on to the first field** (Settings -> Dictation -> Where it goes,
+  Windows, off by default). Your words go to the field that had focus when you
+  started, wherever you click next. A native text box gets them directly with
+  nothing moving; for anything else they are held while you work elsewhere and
+  pasted in one go when you finish, with focus handed straight back to where
+  you were.
+- A hot microphone (Settings -> Dictation -> Microphone), so a press starts
+  recording at once, and the recording indicator appears the moment you press.
+- Live typing no longer types junk from the first second of audio, finds the
+  words it has typed by what they say, and uses the same audio conditioning as
+  the final transcript.
+
 ## Features
 
 - 🎤 **Voice Transcription**: Real-time speech-to-text, entirely on your

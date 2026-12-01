@@ -16,8 +16,8 @@ from . import __version__
 def build_version() -> str:
     """Which build this is, not which release it was branched from.
 
-    __version__ is 0.4.0 in every build ever made from this commit series,
-    so every log said 0.4.0 whether it was build 155 or build 170 - and a
+    __version__ is the same in every build made from one series (0.5.0 now),
+    so every log said so whether it was build 155 or build 170 - and a
     log that cannot say which build it came from cannot say whether a fix is
     in it. Three builds failed and published nothing while that was true,
     and the answer to "none of the fixes worked" turned out to be that none

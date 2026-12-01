@@ -865,3 +865,108 @@ def test_a_paste_message_to_a_browser_is_not_a_paste(system_win, monkeypatch):
     monkeypatch.setattr(system_win, "_is_edit_control", lambda hwnd: False)
     assert system_win._paste_via_message() is False
     stub.SendMessageW.assert_not_called()
+
+
+# ================================================== delivering to a locked field
+@pytest.fixture
+def locked(system_win, monkeypatch):
+    """system_win with the Win32 edges stubbed; records what delivery did."""
+    from unittest.mock import Mock
+
+    state = {"foreground": 100, "focused": 0, "alive": {100, 200, 300},
+             "edit": {200}, "typed": [], "replaced": [], "focus_calls": [],
+             "focus_ok": True}
+    stub = Mock()
+    stub.IsWindow = lambda hwnd: 1 if int(getattr(hwnd, "value", hwnd)) in state["alive"] else 0
+    monkeypatch.setattr(system_win, "_user32", stub)
+    monkeypatch.setattr(system_win, "foreground_window", lambda: state["foreground"])
+    monkeypatch.setattr(system_win, "focused_control", lambda: state["focused"])
+    monkeypatch.setattr(system_win, "_is_edit_control", lambda h: h in state["edit"])
+    monkeypatch.setattr(system_win, "_insert_via_replace_sel",
+                        lambda h, t: state["replaced"].append((h, t)) or True)
+    monkeypatch.setattr(system_win, "type_text",
+                        lambda t: state["typed"].append((t, state["foreground"])) or True)
+
+    def focus(hwnd):
+        state["focus_calls"].append(hwnd)
+        if state["focus_ok"]:
+            state["foreground"] = hwnd
+        return state["focus_ok"]
+
+    monkeypatch.setattr(system_win, "focus_window", focus)
+    monkeypatch.setattr(system_win.time, "sleep", lambda s: None)
+    return state
+
+
+def test_a_vanished_window_has_nowhere_to_deliver(system_win, locked):
+    assert system_win.deliver_to_target("hi", (999, 999)) is False
+    assert locked["typed"] == [] and locked["replaced"] == []
+
+
+def test_the_window_still_in_front_is_typed_into_as_normal(system_win, locked):
+    locked["foreground"] = 100
+    assert system_win.deliver_to_target("hi", (100, 100)) is True
+    assert locked["typed"] == [("hi", 100)]
+
+
+def test_a_native_field_gets_its_text_without_anything_moving(
+        system_win, locked):
+    """The user is working in another window; nothing is raised, no focus is
+    taken, and the words arrive where they were started."""
+    locked["foreground"] = 300           # somewhere else entirely
+    assert system_win.deliver_to_target("hi", (100, 200), hop=False) is True
+    assert locked["replaced"] == [(200, "hi")]
+    assert locked["focus_calls"] == []
+
+
+def test_focus_moved_to_another_field_in_the_same_window_still_reaches_the_first(
+        system_win, locked):
+    locked["foreground"] = 100
+    locked["focused"] = 555              # a different control now has focus
+    assert system_win.deliver_to_target("hi", (100, 200)) is True
+    assert locked["replaced"] == [(200, "hi")]
+
+
+def test_a_live_word_for_a_web_field_is_held_rather_than_hopping(
+        system_win, locked):
+    locked["foreground"] = 300
+    assert system_win.deliver_to_target("hi", (100, 100), hop=False) is False
+    assert locked["focus_calls"] == [] and locked["typed"] == []
+
+
+def test_the_final_paste_hops_to_the_window_and_hands_focus_straight_back(
+        system_win, locked):
+    locked["foreground"] = 300
+    assert system_win.deliver_to_target("hi", (100, 100), hop=True) is True
+    assert locked["typed"] == [("hi", 100)]          # typed while it was up
+    assert locked["focus_calls"] == [100, 300]       # and back to where they were
+    assert locked["foreground"] == 300
+
+
+def test_focus_is_handed_back_even_when_the_paste_fails(system_win, locked, monkeypatch):
+    locked["foreground"] = 300
+
+    def explode(text):
+        raise OSError("typing refused")
+
+    monkeypatch.setattr(system_win, "type_text", explode)
+    with pytest.raises(OSError):
+        system_win.deliver_to_target("hi", (100, 100), hop=True)
+    assert locked["focus_calls"] == [100, 300]
+
+
+def test_a_window_that_will_not_come_forward_holds_the_text(system_win, locked):
+    locked["foreground"] = 300
+    locked["focus_ok"] = False
+    assert system_win.deliver_to_target("hi", (100, 100), hop=True) is False
+    assert locked["typed"] == []
+
+
+def test_capturing_the_target_names_the_window_and_the_field(system_win, locked):
+    locked["foreground"] = 100
+    locked["focused"] = 200
+    assert system_win.capture_target() == (100, 200)
+    locked["focused"] = 0
+    assert system_win.capture_target() == (100, 100)    # a browser: the window
+    locked["foreground"] = 0
+    assert system_win.capture_target() is None

@@ -581,6 +581,9 @@ class WhisperFlow:
             # the dictation across two windows.
             emit=lambda text: self.system_manager.type_text(
                 text, only_where_it_started=True),
+            # The closing tail, locked on, may hop to the field once.
+            emit_final=lambda text: self.system_manager.type_text(
+                text, only_where_it_started=True, final=True),
             sample_rate=self.config.sample_rate,
             interval=self.config.live_interval,
             # Trim + light denoise (HPF, pre-roll gate, peak normalise).

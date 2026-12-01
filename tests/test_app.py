@@ -347,7 +347,7 @@ def test_the_live_flow_really_does_shorten_its_passes(monkeypatch):
 
     class FakeLive:
         def __init__(self, transcribe, emit, sample_rate, interval,
-                     prepare=None):
+                     prepare=None, emit_final=None):
             captured["transcribe"] = transcribe
 
         def start(self): pass

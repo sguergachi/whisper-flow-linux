@@ -242,6 +242,17 @@ class Config(BaseSettings):
         description="Keep the microphone initialised so dictation starts at once",
         env="WHISPER_FLOW_KEEP_MIC_HOT",
     )
+    lock_on_target: bool = Field(
+        # Where dictation lands used to follow whatever was in front: the live
+        # words were typed into the foreground window, or, if the user had
+        # clicked away, the app dragged focus back to the window it started in
+        # on every phrase. Locked on, the field focused when the dictation
+        # began is the one it is delivered to, wherever the user goes next, and
+        # without pulling focus around while they work somewhere else.
+        default=False,
+        description="Deliver dictation to the field it was started in, even if you click away",
+        env="WHISPER_FLOW_LOCK_ON_TARGET",
+    )
     live_interval: float = Field(
         default=0.9,
         description="Seconds between live transcription passes",

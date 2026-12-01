@@ -54,6 +54,10 @@ GROUP_HELP = {
         "What is recorded.",
     ("Dictation", "While you speak"):
         "As you talk, or at the end.",
+    ("Dictation", "Where it goes"):
+        "The words are typed into the field you started in. Locked on, they "
+        "stay there if you move to another window: held until you finish "
+        "speaking, then pasted in one go and focus handed straight back.",
     ("Dictation", "Stopping"):
         "For Auto-transcribe only: how long quiet must last before it ends, "
         "and the hard cap so a silent room cannot hang forever.",
@@ -153,6 +157,11 @@ FIELDS = (
     Field("live_transcription", "WHISPER_FLOW_LIVE_TRANSCRIPTION",
           "Live typing", "Dictation", "bool",
           group="While you speak"),
+    Field("lock_on_target", "WHISPER_FLOW_LOCK_ON_TARGET",
+          "Lock on to the first field", "Dictation", "bool",
+          help="Keep dictating into the field you started in, even if you "
+               "click elsewhere (Windows)",
+          group="Where it goes"),
     Field("live_interval", "WHISPER_FLOW_LIVE_INTERVAL",
           "Pass interval (s)", "Dictation", "float", 0.3, 5.0,
           group="While you speak"),

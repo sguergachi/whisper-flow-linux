@@ -282,3 +282,106 @@ def test_a_live_pass_will_not_type_into_the_wrong_window(windows_manager,
 
     assert manager.type_text("hello", only_where_it_started=True) is False
     assert fake.typed == [], "it typed into the window it could not reach"
+
+
+# ================================================================ locking on
+class _LockFake(_FakeWin):
+    """system_win with the delivery calls the locked mode uses."""
+
+    def __init__(self, foreground=100):
+        super().__init__(foreground)
+        self.captured = None
+        self.delivered = []
+        self.deliver_result = True
+
+    def capture_target(self):
+        return self.captured
+
+    def deliver_to_target(self, text, target, hop=True):
+        self.delivered.append((text, target, hop))
+        return self.deliver_result
+
+
+@pytest.fixture
+def locked_manager(monkeypatch, mock_config):
+    monkeypatch.setattr(system_module, "IS_WINDOWS", True)
+    fake = _LockFake()
+    monkeypatch.setattr(system_module, "system_win", fake, raising=False)
+    mock_config.lock_on_target = True
+    return system_module.SystemManager(mock_config), fake
+
+
+def test_locking_on_remembers_the_field_not_just_the_window(locked_manager):
+    manager, fake = locked_manager
+    fake.foreground = 4321
+    fake.captured = (4321, 777)
+    manager.save_active_window()
+    assert manager._locked_target == (4321, 777)
+
+
+def test_without_the_option_no_field_is_tracked(monkeypatch, mock_config):
+    monkeypatch.setattr(system_module, "IS_WINDOWS", True)
+    fake = _LockFake()
+    fake.captured = (4321, 777)
+    monkeypatch.setattr(system_module, "system_win", fake, raising=False)
+    mock_config.lock_on_target = False
+    manager = system_module.SystemManager(mock_config)
+    manager.save_active_window()
+    assert manager._locked_target is None
+
+
+def test_a_config_that_is_not_real_never_locks_on(monkeypatch):
+    """A stand-in config answers every attribute with something truthy."""
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(system_module, "IS_WINDOWS", True)
+    monkeypatch.setattr(system_module, "system_win", _LockFake(), raising=False)
+    assert system_module.SystemManager(Mock())._lock_on() is False
+
+
+def test_live_words_are_delivered_to_the_locked_field_without_a_hop(
+        locked_manager):
+    manager, fake = locked_manager
+    fake.captured = (4321, 777)
+    manager.save_active_window()
+    fake.foreground = 9999               # the user clicked elsewhere
+    assert manager.type_text("hello", only_where_it_started=True) is True
+    assert fake.delivered == [("hello", (4321, 777), False)]
+    assert fake.focused == []            # focus was not dragged back
+
+
+def test_a_live_word_that_cannot_be_delivered_is_held_not_typed_elsewhere(
+        locked_manager):
+    """Refused, so the live transcriber offers it again on the next pass."""
+    manager, fake = locked_manager
+    fake.captured = (4321, 777)
+    manager.save_active_window()
+    fake.deliver_result = False
+    assert manager.type_text("hello", only_where_it_started=True) is False
+    assert fake.typed == []
+
+
+def test_the_closing_tail_may_hop_to_the_field_once(locked_manager):
+    manager, fake = locked_manager
+    fake.captured = (4321, 777)
+    manager.save_active_window()
+    manager.type_text("and the rest", only_where_it_started=True, final=True)
+    assert fake.delivered[-1] == ("and the rest", (4321, 777), True)
+
+
+def test_a_locked_paste_goes_to_the_field_with_a_hop(locked_manager):
+    manager, fake = locked_manager
+    fake.captured = (4321, 777)
+    manager.save_active_window()
+    fake.foreground = 9999
+    assert manager.paste_text("the whole thing") is True
+    assert fake.delivered == [("the whole thing", (4321, 777), True)]
+
+
+def test_without_the_option_typing_is_as_it_was(windows_manager):
+    manager, fake = windows_manager
+    fake.foreground = 4321
+    manager.save_active_window()
+    fake.foreground = 9999
+    manager.type_text("hello")
+    assert fake.focused == [4321]        # the old behaviour: drag focus back

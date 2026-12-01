@@ -131,7 +131,7 @@ class LiveTranscriber:
     """Runs transcription passes alongside recording and emits stable text."""
 
     def __init__(self, transcribe, emit, sample_rate: int, interval: float = 0.9,
-                 prepare=None):
+                 prepare=None, emit_final=None):
         """Initialize the live transcriber.
 
         Args:
@@ -148,6 +148,9 @@ class LiveTranscriber:
         """
         self._transcribe = transcribe
         self._emit = emit
+        # The closing tail may be allowed to do more than a live word: bring a
+        # window up for a moment, say. None means the same emitter as the rest.
+        self._emit_final = emit_final
         self._sample_rate = sample_rate
         self._interval = interval
         self._prepare = prepare
@@ -360,7 +363,7 @@ class LiveTranscriber:
         if new and self._send(new):
             self._typed.extend(new)
 
-    def _send(self, words: list[str]) -> bool:
+    def _send(self, words: list[str], final: bool = False) -> bool:
         """Type words, reporting whether they arrived.
 
         Caller must hold _emit_lock.
@@ -375,7 +378,9 @@ class LiveTranscriber:
             # Ignoring it produced the worst failure this has had: the
             # recording works, the overlay animates, and nothing is typed,
             # with nothing logged to say so.
-            if self._emit(chunk) is False:
+            emitter = (self._emit_final if final and self._emit_final
+                       else self._emit)
+            if emitter(chunk) is False:
                 self._delivery_failures += 1
                 log(f"[LIVE] emit reported failure for {len(chunk)} chars")
                 return False
@@ -459,7 +464,7 @@ class LiveTranscriber:
             self._check_divergence(words)
             tail = words[_aligned_end(self._typed, words):]
             if tail:
-                if self._send(tail):
+                if self._send(tail, final=True):
                     self._typed.extend(tail)
                 else:
                     # Refused (focus moved, the target went away). Not counted

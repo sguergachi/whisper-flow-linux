@@ -511,6 +511,80 @@ def _spoil_events() -> list:
     ]
 
 
+def capture_target() -> tuple[int, int] | None:
+    """The window and the field a dictation starts in: (window, control).
+
+    The control is what has the keyboard focus inside the window, which for a
+    native edit box is its own HWND and is what a message can be sent to
+    without bringing anything to the front. For a browser or Electron page it
+    is the page's single HWND, and the field inside it is whatever the page
+    keeps focused when its window is raised again - which is why the window is
+    what is restored for those.
+    """
+    window = foreground_window()
+    if not window:
+        return None
+    return window, focused_control() or window
+
+
+def target_alive(target) -> bool:
+    try:
+        return bool(target and _user32.IsWindow(wintypes.HWND(target[0])))
+    except Exception:
+        return False
+
+
+def deliver_to_target(text: str, target, *, hop: bool = True) -> bool:
+    """Put text into the field a dictation started in, wherever focus is now.
+
+    In order of how little they disturb the user:
+
+    - The window is still in front: type as normal, unless focus has moved to
+      another native field inside it, in which case the message goes to the
+      field that was chosen.
+    - The field is a native edit control: send it the text directly. It does
+      not need the foreground, so nothing moves.
+    - Anything else needs its window raised for a moment. Only when `hop`
+      allows it (the end of a dictation, one paste), and the window the user
+      was in is put straight back afterwards.
+
+    False when there was nowhere to deliver it - the window is gone, or a hop
+    was needed and not allowed - so the caller can hold the words and try again.
+    """
+    if not target_alive(target):
+        return False
+    window, control = target
+    current = foreground_window()
+    native = bool(
+        control and control != window
+        and _user32.IsWindow(wintypes.HWND(control))
+        and _is_edit_control(control))
+    if current == window:
+        if native and focused_control() != control:
+            if _insert_via_replace_sel(control, text):
+                _note(f"inserted {len(text)} character(s) into the locked field")
+                return True
+        return type_text(text)
+    if native and _insert_via_replace_sel(control, text):
+        _note(f"inserted {len(text)} character(s) into the locked field "
+              f"without taking focus")
+        return True
+    if not hop:
+        return False
+    if not focus_window(window):
+        log("[WIN] the locked window would not come to the front; holding "
+            "the text")
+        return False
+    try:
+        return type_text(text)
+    finally:
+        # Let the paste be taken before the foreground changes again, then hand
+        # focus straight back to where the user was working.
+        time.sleep(0.06)
+        if current and _user32.IsWindow(wintypes.HWND(current)):
+            focus_window(current)
+
+
 def spoil_start_menu() -> None:
     """Stop the Start menu opening when the user lets go of the Windows key.
 

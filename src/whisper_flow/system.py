@@ -32,6 +32,8 @@ class SystemManager:
         self._wayland = os.environ.get("WAYLAND_DISPLAY", "") != ""
         self._xdg_session = os.environ.get("XDG_SESSION_TYPE", "")
         self._saved_window = None
+        # (window, control) of the field the dictation began in, when locked on.
+        self._locked_target = None
         self._last_notified: dict[str, float] = {}
         # Optional provider answering whether the active hotkey backend's
         # shortcuts are consumed by the compositor (portal global shortcuts
@@ -286,8 +288,26 @@ class SystemManager:
         """
         if IS_WINDOWS:
             self._saved_window = system_win.foreground_window() or None
+            # The field as well as the window, when locking on: that is what
+            # the words are delivered to if the user clicks away.
+            self._locked_target = (system_win.capture_target()
+                                   if self._lock_on() else None)
             return
         self._saved_window = self._get_active_window()
+
+    def _lock_on(self) -> bool:
+        """Whether dictation is to stay with the field it started in.
+
+        `is True`: a config that is not a real one answers every attribute with
+        something truthy.
+        """
+        return getattr(self.config, "lock_on_target", False) is True
+
+    def _locked_delivery(self, text: str, hop: bool):
+        """Deliver to the locked field. None when this is not a locked dictation."""
+        if not (IS_WINDOWS and self._lock_on() and self._locked_target):
+            return None
+        return system_win.deliver_to_target(text, self._locked_target, hop=hop)
 
     def release_stuck_modifiers(self) -> None:
         """Let go of any modifier this app is holding down.
@@ -477,6 +497,9 @@ class SystemManager:
 
             if IS_WINDOWS:
                 sanitized = text.replace("\n", " ")
+                locked = self._locked_delivery(sanitized, hop=True)
+                if locked:
+                    return True
                 # Not refused when the window will not come back: this is the
                 # closing transcript and there is no next pass to hold it for.
                 self._restore_saved_focus()
@@ -534,7 +557,8 @@ class SystemManager:
             log(f"Error pasting text: {e}")
             return False
 
-    def type_text(self, text: str, only_where_it_started: bool = False) -> bool:
+    def type_text(self, text: str, only_where_it_started: bool = False,
+                  final: bool = False) -> bool:
         """Type text into the window this dictation was started in.
 
         `only_where_it_started` refuses rather than typing somewhere else.
@@ -561,6 +585,13 @@ class SystemManager:
             return True
         sanitized = text.replace("\n", " ")
         if IS_WINDOWS:
+            # Locked on: the field the dictation began in, not whatever is in
+            # front. Live words go to a native field wherever focus is and are
+            # otherwise held; `final` (the closing tail) may bring the window
+            # up for the moment it takes to paste, and hand focus straight back.
+            locked = self._locked_delivery(sanitized, hop=final)
+            if locked is not None:
+                return locked
             if not self._restore_saved_focus() and only_where_it_started:
                 return False
             return system_win.type_text(sanitized)

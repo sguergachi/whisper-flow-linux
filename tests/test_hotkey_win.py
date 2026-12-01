@@ -622,3 +622,20 @@ def test_the_hold_survives_the_windows_key_leaving_and_ends_on_alt(
         cb()
     assert "press" in kinds and "release" in kinds
     assert not listener._synthetic_down
+
+
+# ------------------------------------------------ a chord is all or nothing
+def test_an_unknown_key_binds_nothing_rather_than_the_modifier_alone(listener):
+    """"ctrl+home" used to become "ctrl", and every Ctrl press dictated."""
+    parse = listener._module.WinHotkeyListener.parse_keys
+    assert parse("ctrl+nosuchkey") == frozenset()
+    assert parse("nosuchkey") == frozenset()
+
+
+def test_an_unbindable_shortcut_is_not_registered(listener):
+    listener.register_hotkey("transcribe", "ctrl+nosuchkey", lambda: None)
+    assert "transcribe" not in listener._bindings
+
+
+def test_a_known_chord_still_parses(listener):
+    assert len(listener._module.WinHotkeyListener.parse_keys("ctrl+alt")) == 2

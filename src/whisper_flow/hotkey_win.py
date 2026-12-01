@@ -192,16 +192,30 @@ class WinHotkeyListener:
 
     @staticmethod
     def parse_keys(key_string: str) -> frozenset:
+        """The virtual-key codes of a chord, or none at all if any is unknown.
+
+        All or nothing. A name that does not resolve used to be skipped, so
+        "ctrl+home" - or any key this table lacks - quietly became the chord
+        "ctrl", and every press of Ctrl started a dictation.
+        """
         codes = set()
         for part in (p.strip().lower() for p in key_string.split("+")):
+            if not part:
+                continue
             vk = NAME_TO_VK.get(part)
-            if vk:
-                codes.add(vk)
+            if not vk:
+                log.warning("unknown key %r in %r; that shortcut is not bound",
+                            part, key_string)
+                return frozenset()
+            codes.add(vk)
         return frozenset(codes)
 
     def register_hotkey(self, name, key_string, callback_press, callback_release=None):
+        keys = self.parse_keys(key_string)
+        if not keys:
+            return                  # nothing to bind, and nothing to fire on
         self._bindings[name] = (
-            self.parse_keys(key_string), callback_press, callback_release,
+            keys, callback_press, callback_release,
         )
 
     def is_alive(self):

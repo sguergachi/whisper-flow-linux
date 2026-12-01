@@ -55,6 +55,25 @@ MIN_RECORDING_SECONDS = 0.35
 # that the in-use indicator does not simply stay lit.
 MIC_KEEP_WARM_SECONDS = 90.0
 
+# Consecutive failed reads before a recording gives up on its stream. A read
+# that raises is not retried in a tight loop: the endpoint has usually been
+# invalidated (sleep and resume, a driver reset), and spinning on it burned a
+# core and filled the log until the key came up. About half a second.
+MAX_READ_ERRORS = 25
+
+# Frames (30ms each) kept ahead of the first signal when the cold-open silence
+# is cut. See _skip_cold_open_silence.
+COLD_OPEN_LEAD_FRAMES = 3
+# Mean amplitude a frame needs to count as room tone rather than the device's
+# digital silence or warm-up ramp.
+ROOM_TONE_MIN_LEVEL = 4.0
+READ_ERROR_PAUSE_S = 0.02
+
+# The longest single recording, whatever the configured ceiling says. The
+# resident speech worker refuses more than ten minutes of audio outright, and
+# a deterministic refusal is retried and then loses the whole utterance.
+MAX_UTTERANCE_SECONDS = 590.0
+
 # Kept either side of the speech when silence is trimmed. A voice detector
 # marks the frame a word becomes audible, not the frame it began, so cutting
 # flush against it clips the opening consonant.
@@ -599,6 +618,10 @@ class AudioRecorder:
             log(f"[AUDIO] {name} (index {device}) delivered "
                 f"{duration_s:.1f}s of digital silence — avoiding it for "
                 f"now, next recording uses the default input")
+            # And not held ready either. A warm stream is reused without
+            # choosing a device again, so with the microphone hot the one that
+            # just proved dead would be handed to every later press.
+            self.drop_warm_stream()
         except Exception as e:
             log(f"[AUDIO] silence check failed: {e}")
 
@@ -758,6 +781,7 @@ class AudioRecorder:
         # recording's device behind to take the blame for this one's
         # silence. The warm-reuse path below restores its own.
         self._last_open_device = None
+        self._read_failed = False
         with self._stream_lock:
             warm = self._warm_stream
             if warm is not None and self._warm_chunk == chunk:
@@ -859,16 +883,21 @@ class AudioRecorder:
         started = time.monotonic()
         try:
             chunk = int(self.config.sample_rate * self.config.frame_ms / 1000)
+            previous = None
             with self._stream_lock:
                 if self._warm_stream is not None:
                     return          # a recording got there first
                 stream = self._open_fresh_stream(chunk, start=False)
-            if self._mic_hot():
-                # Kept, initialised and stopped: the first press then only
-                # has to start it.
-                self._store_warm(stream, chunk)
-            else:
-                self._close_stream(stream)
+                if self._mic_hot():
+                    # Kept, initialised and stopped: the first press then only
+                    # has to start it. Stored before the lock is let go: a
+                    # press waiting on it would otherwise find the slot empty
+                    # in the gap and open a second, cold, stream itself.
+                    previous = self._store_warm_locked(
+                        stream, chunk, getattr(self, "_last_open_device", None))
+                    stream = None
+            self._close_stream(previous)
+            self._close_stream(stream)      # not hot: opened only to warm up
             log(f"[AUDIO] primed the capture path in "
                 f"{(time.monotonic() - started) * 1000:.0f}ms"
                 f"{' and holding it ready' if self._mic_hot() else ''}")
@@ -878,6 +907,13 @@ class AudioRecorder:
     def _keep_stream_warm(self, stream, chunk: int) -> None:
         """Hold a finished stream open briefly, then let the microphone go."""
         if stream is None:
+            return
+        if getattr(self, "_read_failed", False):
+            # It could not be read from. Holding it would hand the same
+            # broken stream to every later press.
+            self._read_failed = False
+            log("[AUDIO] the capture stream failed; not keeping it")
+            self._close_stream(stream)
             return
         try:
             stream.stop_stream()
@@ -889,19 +925,26 @@ class AudioRecorder:
     def _store_warm(self, stream, chunk: int) -> None:
         """Hold an initialised, stopped stream for the next recording."""
         with self._stream_lock:
-            previous, self._warm_stream = self._warm_stream, stream
-            self._warm_chunk = chunk
-            # Bound to the device it was opened on: reusing it later must
-            # record from the same microphone, and a device switch must
-            # know what to throw away.
-            self._warm_device = getattr(self, "_last_open_device", None)
-            if self._warm_timer is not None:
-                self._warm_timer.cancel()
-                self._warm_timer = None
-            # Hot: no timer, held until it is dropped for a device change.
-            if not self._mic_hot():
-                self._arm_release_timer(stream)
+            previous = self._store_warm_locked(
+                stream, chunk, getattr(self, "_last_open_device", None))
         self._close_stream(previous)
+
+    def _store_warm_locked(self, stream, chunk: int, device):
+        """Store the warm stream; the caller holds _stream_lock and closes
+        what this returns, the stream it replaced."""
+        previous, self._warm_stream = self._warm_stream, stream
+        self._warm_chunk = chunk
+        # Bound to the device it was opened on: reusing it later must
+        # record from the same microphone, and a device switch must
+        # know what to throw away.
+        self._warm_device = device
+        if self._warm_timer is not None:
+            self._warm_timer.cancel()
+            self._warm_timer = None
+        # Hot: no timer, held until it is dropped for a device change.
+        if not self._mic_hot():
+            self._arm_release_timer(stream)
+        return previous
 
     def _arm_release_timer(self, stream) -> None:
         """Let go of the microphone after MIC_KEEP_WARM_SECONDS idle.
@@ -957,6 +1000,10 @@ class AudioRecorder:
                                exception_on_overflow=False)
         except Exception as e:
             log(f"Audio read error: {e}")
+            # Remembered, so a stream that failed to read is closed instead of
+            # being put back as the warm one - and, held hot with no idle
+            # timer, reused by every later press.
+            self._read_failed = True
             return None
         try:
             return self._resample(data, capture_rate, chunk)
@@ -1090,7 +1137,9 @@ class AudioRecorder:
                         or 300.0)
                 except (TypeError, ValueError):
                     max_duration = 300.0
+                max_duration = min(max_duration, MAX_UTTERANCE_SECONDS)
             started_at = time.monotonic()
+            read_errors = 0
             try:
                 while not stop_flag["stop"]:
                     # Check if stop event is set (for daemon control)
@@ -1108,9 +1157,17 @@ class AudioRecorder:
                     # Read audio with timeout to prevent blocking
                     buf = self._read_audio_with_timeout(stream, chunk)
                     if buf is None:
-                        # Audio read failed, try to continue but log warning
-                        log("Warning: Audio read error, continuing...")
+                        # A read that raises is not retried flat out: see
+                        # MAX_READ_ERRORS.
+                        read_errors += 1
+                        if read_errors >= MAX_READ_ERRORS:
+                            log(f"[AUDIO] {read_errors} failed reads in a row; "
+                                f"ending this recording with what it has")
+                            stop_flag["stop"] = True
+                            break
+                        time.sleep(READ_ERROR_PAUSE_S)
                         continue
+                    read_errors = 0
 
                     frames.append(buf)
                     self._write_level(level_file, buf)
@@ -1209,8 +1266,10 @@ class AudioRecorder:
         # Fall back to the configured ceiling so a missing max never means
         # "wait forever".
         if max_duration is None:
-            max_duration = float(getattr(self.config, "max_recording_duration", 120.0)
-                                 or 120.0)
+            max_duration = min(
+                float(getattr(self.config, "max_recording_duration", 120.0)
+                      or 120.0),
+                MAX_UTTERANCE_SECONDS)
 
         try:
             stream = self._open_input_stream(chunk)
@@ -1228,6 +1287,7 @@ class AudioRecorder:
             last_voice_time = started_at
             stop_flag = {"stop": False}
             recording_started = False
+            read_errors = 0
 
             try:
                 while not stop_flag["stop"]:
@@ -1245,9 +1305,17 @@ class AudioRecorder:
                     # Read audio with timeout to prevent blocking
                     buf = self._read_audio_with_timeout(stream, chunk)
                     if buf is None:
-                        # Audio read failed, try to continue but log warning
-                        log("Warning: Audio read error, continuing...")
+                        # A read that raises is not retried flat out: see
+                        # MAX_READ_ERRORS.
+                        read_errors += 1
+                        if read_errors >= MAX_READ_ERRORS:
+                            log(f"[AUDIO] {read_errors} failed reads in a row; "
+                                f"ending this recording with what it has")
+                            stop_flag["stop"] = True
+                            break
+                        time.sleep(READ_ERROR_PAUSE_S)
                         continue
+                    read_errors = 0
 
                     frames.append(buf)
                     self._write_level(level_file, buf)
@@ -1338,22 +1406,40 @@ class AudioRecorder:
         floor read as a dead-silent room (``floor_rms: 0.0`` in every failed
         capture, ``> 0`` in every successful one). Cut to where the signal
         actually starts; the VAD trim's own pad restores any needed lead-in.
+
+        A few frames of real room tone just ahead of that point are kept. On
+        a stream that was already open - the microphone is held hot - there is
+        no warm-up, only the room, and a soft opening consonant below the
+        threshold sits right against it: cutting flush to the first loud frame
+        took the start of the word too. Digital silence and the faint warm-up
+        ramp are not room tone and still go.
         """
         try:
             import numpy as np
             frame = max(1, int(self.config.sample_rate * self.config.frame_ms / 1000))
             frame_bytes = frame * 2
+
+            def level(buf):
+                if len(buf) < frame_bytes:
+                    return None
+                samples = np.frombuffer(buf[:frame_bytes], dtype=np.int16)
+                return abs(samples.astype(np.float64)).mean()
+
             start = None
             for index, buf in enumerate(frames):
-                if len(buf) < frame_bytes:
-                    continue
-                samples = np.frombuffer(buf[:frame_bytes], dtype=np.int16)
-                if abs(samples.astype(np.float64)).mean() > 30.0:
+                loudness = level(buf)
+                if loudness is not None and loudness > 30.0:
                     start = index
                     break
             if start is None:
                 return frames
-            return frames[start:]
+            lead = 0
+            while lead < COLD_OPEN_LEAD_FRAMES and start - lead - 1 >= 0:
+                loudness = level(frames[start - lead - 1])
+                if loudness is None or loudness < ROOM_TONE_MIN_LEVEL:
+                    break
+                lead += 1
+            return frames[start - lead:]
         except Exception:
             return frames
 

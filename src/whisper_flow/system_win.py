@@ -21,6 +21,7 @@ combination. See strip_super.
 import contextlib
 import ctypes
 import ctypes.wintypes as wintypes
+import re
 import subprocess
 import threading
 import time
@@ -56,6 +57,8 @@ WIN_KEYS = (VK_LWIN, VK_RWIN)
 
 # Window messages used to put text in without synthesizing keystrokes.
 EM_REPLACESEL = 0x00C2
+# What a refused cross-integrity message leaves in GetLastError.
+ERROR_ACCESS_DENIED = 5
 WM_CHAR = 0x0102
 WM_PASTE = 0x0302
 
@@ -766,6 +769,18 @@ def _is_edit_control(hwnd: int) -> bool:
     return cls in EDIT_CLASSES or cls.startswith("richedit")
 
 
+def _clear_last_error() -> None:
+    """Zero this thread's Win32 last-error, so a later read is this call's."""
+    setter = getattr(ctypes, "set_last_error", None)     # Windows-only
+    if setter:
+        setter(0)
+
+
+def _last_error() -> int:
+    getter = getattr(ctypes, "get_last_error", None)     # Windows-only
+    return int(getter()) if getter else 0
+
+
 def _send_message(hwnd: int, msg: int, wparam: int, lparam) -> int:
     """SendMessageW with an LPARAM that may be an int or a Unicode string."""
     if isinstance(lparam, str):
@@ -793,7 +808,14 @@ def _insert_via_replace_sel(hwnd: int, text: str) -> bool:
         if not _user32.IsWindow(wintypes.HWND(hwnd)):
             return False
         # wParam TRUE: the insertion can be undone by the target app.
+        _clear_last_error()
         _send_message(hwnd, EM_REPLACESEL, 1, text)
+        if _last_error() == ERROR_ACCESS_DENIED:
+            # An elevated editor or terminal: UIPI refuses the message, and
+            # EM_REPLACESEL returns nothing to say so. Reporting success here
+            # lost the text without a trace.
+            log("[WIN] EM_REPLACESEL refused (the target runs elevated)")
+            return False
         return True
     except Exception as e:
         log(f"[WIN] EM_REPLACESEL failed: {e}")
@@ -815,6 +837,9 @@ def _insert_via_messages(text: str) -> bool:
         return False
     _note(f"inserted {len(text)} character(s) via EM_REPLACESEL")
     return True
+
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
 
 
 def _unicode_events(text: str) -> list:
@@ -876,7 +901,15 @@ def _paste_via_message() -> bool:
         hwnd = focused_control()
         if not hwnd or not _user32.IsWindow(wintypes.HWND(hwnd)):
             return False
+        # Only a control known to honour it. WM_PASTE to a browser or Electron
+        # window succeeds as a message and does nothing, and claiming the
+        # paste happened skipped the Ctrl+V that would have worked.
+        if not _is_edit_control(hwnd):
+            return False
+        _clear_last_error()
         _send_message(hwnd, WM_PASTE, 0, 0)
+        if _last_error() == ERROR_ACCESS_DENIED:
+            return False        # a higher integrity level; the message was refused
         return True
     except Exception as e:
         log(f"[WIN] WM_PASTE failed: {e}")
@@ -930,6 +963,10 @@ def type_text(text: str) -> bool:
     """
     if not text:
         return True
+    # A tab or carriage return typed as a Unicode character is Tab or Enter to
+    # the application: it moves focus or submits a chat box. Dictation has no
+    # business sending either.
+    text = _CONTROL_CHARS.sub(" ", text)
     # The Start menu holds the foreground against ordinary typing; close it
     # before either path so the words land where the user was speaking.
     if start_menu_in_front():
@@ -946,7 +983,9 @@ def type_text(text: str) -> bool:
 
 def _utf16_units(ch: str):
     """UTF-16 code units for a character; astral chars need a surrogate pair."""
-    encoded = ch.encode("utf-16-le")
+    # replace, not raise: a lone surrogate from a mangled transcript is not
+    # worth an exception in the middle of typing someone's dictation.
+    encoded = ch.encode("utf-16-le", errors="replace")
     return [int.from_bytes(encoded[i:i + 2], "little")
             for i in range(0, len(encoded), 2)]
 

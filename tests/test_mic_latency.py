@@ -241,6 +241,56 @@ def test_priming_again_after_a_drop_makes_it_hot_again(hot):
     assert hot._warm_stream is not None and hot._warm_stream is not first
 
 
+def test_a_stream_that_failed_to_read_is_not_kept(hot):
+    """Held hot with no idle timer, a broken stream would be handed to every
+    later press."""
+    stream = Mock()
+    stream.read.side_effect = OSError("endpoint invalidated")
+    hot._capture_rate = 16000
+    hot.config.sample_rate = 16000
+    assert hot._read_audio_with_timeout(stream, 480) is None
+    hot._keep_stream_warm(stream, 480)
+    assert hot._warm_stream is None
+    stream.close.assert_called_once()
+
+
+def test_a_fresh_open_clears_the_failure_of_the_last_one(hot):
+    hot._read_failed = True
+    hot.pa.open.return_value = Mock()
+    hot._open_input_stream(480)
+    assert hot._read_failed is False
+
+
+def test_a_device_that_delivered_only_silence_is_not_held_ready(hot):
+    """A warm stream is reused without choosing a device again, so the one
+    that just proved dead would be handed to every later press."""
+    stream = Mock()
+    hot._warm_stream = stream
+    hot._warm_device = (7, "Dead Mic")
+    hot._last_open_device = (7, "Dead Mic")
+    hot._avoid_device = None
+    hot._loudness = lambda frames: (0, 0)
+    hot._note_capture_result([b"\x00\x00" * 480], duration_s=3.0)
+    assert hot._avoid_device == 7
+    assert hot._warm_stream is None
+
+
+def test_priming_stores_the_stream_before_letting_the_lock_go(hot):
+    """A press waiting on the lock must find the stream, not an empty slot to
+    open a second cold one in."""
+    seen = []
+    original = hot._store_warm_locked
+
+    def spy(stream, chunk, device):
+        seen.append(hot._stream_lock.locked())
+        return original(stream, chunk, device)
+
+    hot._store_warm_locked = spy
+    hot.pa.open.return_value = Mock()
+    hot.prime()
+    assert seen == [True]
+
+
 # -------------------------------------------------------------- warm stream
 def test_a_warm_stream_is_reused_instead_of_reopened(recorder):
     warm = Mock()

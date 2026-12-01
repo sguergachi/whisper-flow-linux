@@ -806,3 +806,62 @@ def test_an_integer_lparam_is_passed_through_unchanged(system_win, monkeypatch):
     monkeypatch.setattr(system_win, "_user32", stub)
     assert system_win._send_message(1, 2, 3, 99) == 7
     assert stub.SendMessageW.call_args.args[3] == 99
+
+
+# ------------------------------------------- what is typed, and what is refused
+def test_a_tab_or_return_is_never_typed_as_a_key(system_win, monkeypatch):
+    """Typed as a character they are Tab and Enter to the application: focus
+    moves, or a chat box submits."""
+    seen = []
+    monkeypatch.setattr(system_win, "start_menu_in_front", lambda: False)
+    monkeypatch.setattr(system_win, "raise_overlay", lambda: None)
+    monkeypatch.setattr(system_win, "_insert_via_messages",
+                        lambda text: seen.append(text) or True)
+    system_win.type_text("one\ttwo\r\nthree")
+    assert seen == ["one two three"]
+
+
+def test_a_lone_surrogate_does_not_stop_the_typing(system_win):
+    events = system_win._unicode_events("a\ud800b")
+    assert len(events) == 6                 # three characters, down and up
+
+
+def test_an_elevated_target_refusing_the_message_is_a_failure(
+        system_win, monkeypatch):
+    """EM_REPLACESEL returns nothing, so access denied is the only sign the
+    text did not land - and 'it landed' skipped every fallback."""
+    from unittest.mock import Mock
+
+    stub = Mock()
+    stub.IsWindow = Mock(return_value=1)
+    stub.SendMessageW = Mock(return_value=0)
+    monkeypatch.setattr(system_win, "_user32", stub)
+    monkeypatch.setattr(system_win, "_last_error",
+                        lambda: system_win.ERROR_ACCESS_DENIED)
+    assert system_win._insert_via_replace_sel(1234, "hello") is False
+    stub.SendMessageW.assert_called_once()      # it was tried, and refused
+
+
+def test_an_accepted_message_is_a_success(system_win, monkeypatch):
+    from unittest.mock import Mock
+
+    stub = Mock()
+    stub.IsWindow = Mock(return_value=1)
+    stub.SendMessageW = Mock(return_value=0)
+    monkeypatch.setattr(system_win, "_user32", stub)
+    monkeypatch.setattr(system_win, "_last_error", lambda: 0)
+    assert system_win._insert_via_replace_sel(1234, "hello") is True
+
+
+def test_a_paste_message_to_a_browser_is_not_a_paste(system_win, monkeypatch):
+    """It succeeds as a message and does nothing; claiming otherwise skipped
+    the Ctrl+V that would have worked."""
+    from unittest.mock import Mock
+
+    stub = Mock()
+    stub.IsWindow = Mock(return_value=1)
+    monkeypatch.setattr(system_win, "_user32", stub)
+    monkeypatch.setattr(system_win, "focused_control", lambda: 77)
+    monkeypatch.setattr(system_win, "_is_edit_control", lambda hwnd: False)
+    assert system_win._paste_via_message() is False
+    stub.SendMessageW.assert_not_called()

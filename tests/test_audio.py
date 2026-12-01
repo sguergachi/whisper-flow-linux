@@ -153,7 +153,12 @@ def test_cold_open_silence_is_skipped():
     skipped = recorder._skip_cold_open_silence(frames)
     assert len(skipped) < len(frames)
     first = np.frombuffer(skipped[0], dtype=np.int16)
-    assert abs(first).mean() > 30.0, "the signal onset must survive"
+    # The frame the signal starts in is half zeros, so its mean is under the
+    # threshold: that is the onset of the word, and it is kept. What must go
+    # is the digital silence ahead of it.
+    assert abs(first).mean() > 4.0, "the signal onset must survive"
+    assert np.any(first != 0)
+    assert len(frames) - len(skipped) >= 10, "the warm-up silence must go"
 
 
 def test_whisper_with_a_small_mean_is_not_wrongly_skipped():
@@ -482,3 +487,42 @@ def test_push_to_talk_stops_at_the_max_duration():
     finally:
         _cancel_warm_timer(recorder)
     assert path is not None
+
+
+def test_a_soft_onset_on_an_open_stream_keeps_its_room_tone_lead_in(monkeypatch):
+    """The microphone is held hot, so there is no warm-up to cut, and a quiet
+    opening consonant used to be sheared off flush against the first loud
+    frame."""
+    import numpy as np
+    from unittest.mock import Mock
+
+    from whisper_flow.audio import AudioRecorder
+
+    rec = AudioRecorder.__new__(AudioRecorder)
+    rec.config = Mock(sample_rate=16000, frame_ms=30)
+    n = 480
+
+    def frame(level):
+        return (np.ones(n, dtype=np.int16) * level).tobytes()
+
+    frames = [frame(0)] * 4 + [frame(12)] * 5 + [frame(900)] * 3
+    kept = rec._skip_cold_open_silence(frames)
+    # The three room-tone frames before the loud one stay; the zeros go.
+    assert len(kept) == 3 + 3
+    assert kept[0] == frame(12)
+
+
+def test_digital_silence_before_the_signal_is_still_cut(monkeypatch):
+    import numpy as np
+    from unittest.mock import Mock
+
+    from whisper_flow.audio import AudioRecorder
+
+    rec = AudioRecorder.__new__(AudioRecorder)
+    rec.config = Mock(sample_rate=16000, frame_ms=30)
+
+    def frame(level):
+        return (np.ones(480, dtype=np.int16) * level).tobytes()
+
+    kept = rec._skip_cold_open_silence([frame(0)] * 6 + [frame(900)] * 2)
+    assert kept == [frame(900)] * 2

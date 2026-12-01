@@ -1138,10 +1138,20 @@ class WhisperFlowDaemon:
         try:
             while self.is_recording and self.current_mode == mode:
                 if marker and os.path.exists(marker):
-                    try:
-                        os.unlink(marker)
-                    except OSError:
-                        pass
+                    # The marker appears the moment the overlay creates it,
+                    # before it has finished writing and closed it, and
+                    # Windows refuses to delete a file that is still open
+                    # (WinError 32). One failed unlink left the marker behind
+                    # - harmless to this recording, but a flake in anything
+                    # that checks it was consumed. Give the writer a moment.
+                    for _ in range(10):
+                        try:
+                            os.unlink(marker)
+                            break
+                        except FileNotFoundError:
+                            break
+                        except OSError:
+                            time.sleep(0.02)
                     log("[DAEMON] stop requested from the HUD")
                     self._stop_recording()
                     return

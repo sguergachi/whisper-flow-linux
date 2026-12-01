@@ -65,9 +65,11 @@ def test_the_lazy_list_matches_what_the_code_actually_does():
 
 
 # GTK namespaces the Linux build alone uses: the layer-shell protocol has no
-# Windows equivalent, and GLibUnix is what its name says. Both sit behind a
-# sys.platform guard, so neither belongs in the Windows bundle.
-LINUX_ONLY_NAMESPACES = {"Gtk4LayerShell", "GLibUnix"}
+# Windows equivalent, GLibUnix is what its name says, and Atspi is the Linux
+# accessibility bus that lock-on delivers through (Windows sends messages to
+# the field directly). All sit behind a platform guard or a failed-import
+# fallback, so none belongs in the Windows bundle.
+LINUX_ONLY_NAMESPACES = {"Gtk4LayerShell", "GLibUnix", "Atspi"}
 
 
 def _namespaces_the_ui_needs() -> set[str]:

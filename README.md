@@ -13,13 +13,15 @@ Hold a key, talk, and the words appear in whatever you were typing into.
 ## What's new in 0.5
 
 - **Lock on to the first field** (Settings -> Dictation -> Where it goes,
-  Windows and Linux, off by default). Your words go to the field that had focus when you
-  started, wherever you click next. A native text box gets them directly with
-  nothing moving; for anything else they are held while you work elsewhere and
-  pasted in one go when you finish, with focus handed straight back to where
-  you were. On Linux it needs `kdotool` (KDE), `hyprctl` (Hyprland), `swaymsg` (Sway)
-  or `xdotool` (X11) to find and focus the window; on GNOME Wayland no tool
-  can, so it does nothing there.
+  Windows and Linux, off by default). Your words go to the field that had focus
+  when you started, wherever you click next, and focus never moves. On Windows
+  a native text box gets them directly; anything else is held while you work
+  elsewhere and pasted in one go when you finish. On Linux the words go in
+  through the accessibility bus (AT-SPI), which works on any compositor, GNOME
+  included, for apps that expose their text fields: GTK, Qt, Firefox, and
+  Chromium/Electron apps such as VS Code once accessibility is on (launch
+  them with `--force-renderer-accessibility`). A field that cannot be reached
+  holds the live words and leaves the finished text on the clipboard.
 - A hot microphone (Settings -> Dictation -> Microphone), so a press starts
   recording at once, and the recording indicator appears the moment you press.
 - Live typing no longer types junk from the first second of audio, finds the

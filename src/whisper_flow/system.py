@@ -1,7 +1,6 @@
 """System integration functionality for whisper-flow."""
 
 import ast
-import contextlib
 import json
 import os
 import re
@@ -12,7 +11,7 @@ import tempfile
 import time
 
 from .config import Config
-from . import type_inject
+from . import atspi_target, type_inject
 from .logging import log
 
 IS_WINDOWS = sys.platform == "win32"
@@ -36,6 +35,7 @@ class SystemManager:
         self._saved_window = None
         # (window, control) of the field the dictation began in, when locked on.
         self._locked_target = None
+        self._field_lock = None
         self._last_notified: dict[str, float] = {}
         # Optional provider answering whether the active hotkey backend's
         # shortcuts are consumed by the compositor (portal global shortcuts
@@ -296,14 +296,17 @@ class SystemManager:
                                    if self._lock_on() else None)
             return
         self._saved_window = self._get_active_window()
-        # Locked on: the window as well, kept by whichever tool can bring it
-        # back (kdotool on KDE, hyprctl on Hyprland, swaymsg on Sway, xdotool
-        # on X11). Elsewhere there is nothing to
-        # lock on to, and dictation behaves as it always did.
-        self._locked_target = self._active_target() if self._lock_on() else None
-        if self._lock_on() and not self._locked_target:
-            log("[PASTE] lock on to the first field needs kdotool (KDE), hyprctl, "
-                "swaymsg or xdotool (X11); dictating where focus is instead")
+        # Locked on: the window, to know whether the dictation is still where
+        # it started (kdotool on KDE, hyprctl on Hyprland, swaymsg on Sway,
+        # xdotool on X11), and the field itself, looked up in the background
+        # because walking an app's accessibility tree is slow.
+        if self._lock_on():
+            self._locked_target = self._active_target()
+            if self._field_lock is None:
+                self._field_lock = atspi_target.FieldLock()
+            self._field_lock.start()
+        else:
+            self._locked_target = None
 
     def _lock_on(self) -> bool:
         """Whether dictation is to stay with the field it started in.
@@ -443,64 +446,28 @@ class SystemManager:
             return tree
         return None
 
-    def _activate_target(self, target, timeout: float = 1.0) -> bool:
-        """Bring `target` to the front and wait until it is."""
-        tool, window = target
-        if tool == "kdotool":
-            return self._activate_window_and_wait(window, timeout)
-        command = {
-            "hyprctl": ["hyprctl", "dispatch", "focuswindow", f"address:{window}"],
-            "swaymsg": ["swaymsg", f"[con_id={window}]", "focus"],
-        }.get(tool, ["xdotool", "windowactivate", "--sync", window])
-        try:
-            subprocess.run(command, check=False, capture_output=True,
-                           timeout=max(timeout, 1.0))
-        except Exception:
-            return False
-        deadline = time.monotonic() + timeout
-        while True:
-            if self._active_target() == target:
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.025)
+    def _linux_locked_delivery(self, text: str):
+        """Deliver to the locked field without touching focus.
 
-    @contextlib.contextmanager
-    def _locked_window(self, hop: bool):
-        """Yield True when the locked window may be typed into, else False.
-
-        Not locked on, or in front already: True, and nothing moves. Moved
-        away: a live word (`hop` False) is refused and so held for the next
-        pass; the closing text (`hop` True) raises the window for the moment it
-        takes to type and hands focus straight back - in `finally`, so a
-        failed paste does not leave the user in the wrong window.
+        None: not locked on, or the dictation is where it started, so type as
+        usual. True: the words went into the field through the accessibility
+        bus. False: focus is elsewhere and the field cannot be reached, so the
+        words are held (live) or kept on the clipboard (closing text) - never
+        typed into whatever is in front, and never by switching windows.
         """
-        target = None if IS_WINDOWS or not self._lock_on() else self._locked_target
-        if not target:
-            yield True
-            return
-        current = self._active_target()
-        if current == target:
-            yield True
-            return
-        if not hop:
-            log("[PASTE] focus has moved off the locked field; holding the "
-                "words until it is back")
-            yield False
-            return
-        if not self._activate_target(target):
-            log("[PASTE] the locked window will not come to the front; "
-                "keeping the text rather than typing it elsewhere")
-            yield False
-            return
-        try:
-            yield True
-        finally:
-            # A paste keystroke is only queued when the call returns; moving
-            # focus now would send it to the window the user is returning to.
-            time.sleep(0.12)
-            if current:
-                self._activate_target(current, timeout=0.5)
+        if IS_WINDOWS or not self._lock_on() or self._field_lock is None:
+            return None
+        if self._locked_target is not None:
+            if self._active_target() == self._locked_target:
+                return None
+        elif not self._field_lock.locked() or self._field_lock.has_focus():
+            return None
+        if self._field_lock.insert(text):
+            return True
+        log("[PASTE] focus has moved off the locked field and it cannot be "
+            "reached without a focus change; holding the words")
+        return False
+
 
     def _get_active_window(self) -> str | None:
         """Get the UUID of the currently active window via kdotool."""
@@ -642,11 +609,13 @@ class SystemManager:
                     log("[PASTE] text left on clipboard for manual paste")
                 return False
 
-            with self._locked_window(hop=True) as reachable:
-                if not reachable:
-                    self.copy_to_clipboard(text.replace('\n', ' '))
-                    return False
-                return self._paste_linux(text)
+            locked = self._linux_locked_delivery(text.replace('\n', ' '))
+            if locked is True:
+                return True
+            if locked is False:
+                self.copy_to_clipboard(text.replace('\n', ' '))
+                return False
+            return self._paste_linux(text)
         except Exception as e:
             log(f"Error pasting text: {e}")
             return False
@@ -724,21 +693,21 @@ class SystemManager:
             if not self._restore_saved_focus() and only_where_it_started:
                 return False
             return system_win.type_text(sanitized)
-        # Locked on: live words wait for the field to have focus again, the
-        # closing tail raises it for a moment (see _locked_window).
-        with self._locked_window(hop=final) as reachable:
-            if not reachable:
-                return False
-            if self._is_wayland():
-                return self._type_wayland(sanitized)
-            if shutil.which("xdotool"):
-                result = subprocess.run(
-                    ["xdotool", "type", "--clearmodifiers", "--", sanitized],
-                    check=False,
-                    capture_output=True,
-                )
-                return result.returncode == 0
-            return False
+        # Locked on and focus has moved: straight into the field over the
+        # accessibility bus, or held. Focus is never moved to do it.
+        locked = self._linux_locked_delivery(sanitized)
+        if locked is not None:
+            return locked
+        if self._is_wayland():
+            return self._type_wayland(sanitized)
+        if shutil.which("xdotool"):
+            result = subprocess.run(
+                ["xdotool", "type", "--clearmodifiers", "--", sanitized],
+                check=False,
+                capture_output=True,
+            )
+            return result.returncode == 0
+        return False
 
     def _type_wayland(self, text: str, *, prefer_wtype: bool = False) -> bool:
         if prefer_wtype and self._wtype_type(text):

@@ -1,4 +1,4 @@
-"""Lock on to the first field, on Linux (kdotool on KDE, xdotool on X11)."""
+"""Lock on to the first field, on Linux: no focus change, ever."""
 
 import pytest
 
@@ -6,145 +6,133 @@ from whisper_flow.config import Config
 from whisper_flow.system import SystemManager
 
 
-class Desktop:
-    """A desktop whose front window can be changed and read back."""
+class FakeField:
+    """Stands in for atspi_target.FieldLock."""
 
-    def __init__(self, front):
-        self.front = front
-        self.activations = []
-        self.refuse = False
+    def __init__(self, found=True, focused=False, accepts=True):
+        self.found, self.focused, self.accepts = found, focused, accepts
+        self.inserted = []
+        self.started = 0
 
-    def active(self):
-        return self.front
+    def start(self):
+        self.started += 1
 
-    def activate(self, target, timeout=1.0):
-        self.activations.append(target)
-        if self.refuse:
+    def locked(self, wait=0):
+        return self.found
+
+    def has_focus(self):
+        return self.focused
+
+    def insert(self, text):
+        if not self.accepts or not self.found:
             return False
-        self.front = target
+        self.inserted.append(text)
         return True
 
 
 @pytest.fixture
 def make(tmp_path, monkeypatch):
     monkeypatch.setattr("whisper_flow.system.IS_WINDOWS", False)
-    monkeypatch.setattr("whisper_flow.system.time.sleep", lambda s: None)
 
-    def build(front=("kdotool", "A"), lock=True, wayland=True):
+    def build(front=("kdotool", "A"), lock=True, field=None):
         manager = SystemManager(Config(config_dir=tmp_path, lock_on_target=lock))
-        desktop = Desktop(front)
-        monkeypatch.setattr(manager, "_active_target", desktop.active)
-        monkeypatch.setattr(manager, "_activate_target", desktop.activate)
-        monkeypatch.setattr(manager, "_get_active_window",
-                            lambda: desktop.front[1] if desktop.front
-                            and desktop.front[0] == "kdotool" else None)
-        monkeypatch.setattr(manager, "_is_wayland", lambda: wayland)
+        state = {"front": front}
+        monkeypatch.setattr(manager, "_active_target", lambda: state["front"])
+        monkeypatch.setattr(manager, "_get_active_window", lambda: None)
+        monkeypatch.setattr(manager, "_is_wayland", lambda: True)
         typed = []
         monkeypatch.setattr(manager, "_type_wayland",
-                            lambda text, **kw: typed.append((text, desktop.front)) or True)
-        return manager, desktop, typed
+                            lambda text, **kw: typed.append(text) or True)
+        activated = []
+        monkeypatch.setattr(manager, "_activate_window",
+                            lambda w: activated.append(w) or True)
+        if lock:
+            manager._field_lock = field or FakeField()
+        return manager, state, typed, activated
 
     return build
 
 
-def test_the_window_is_remembered_only_when_locking_on(make):
-    manager, _, _ = make(lock=True)
+def test_a_dictation_looks_for_the_field_only_when_locking_on(make):
+    manager, *_ = make()
     manager.save_active_window()
+    assert manager._field_lock.started == 1
     assert manager._locked_target == ("kdotool", "A")
-    manager, _, _ = make(lock=False)
+    manager, *_ = make(lock=False)
     manager.save_active_window()
-    assert manager._locked_target is None
+    assert manager._locked_target is None and manager._field_lock is None
 
 
-def test_a_live_word_is_typed_while_the_window_is_in_front(make):
-    manager, desktop, typed = make()
+def test_words_are_typed_as_usual_while_the_window_is_in_front(make):
+    manager, state, typed, _ = make()
     manager.save_active_window()
     assert manager.type_text("hello", only_where_it_started=True) is True
-    assert typed == [("hello", ("kdotool", "A"))]
-    assert desktop.activations == []
+    assert typed == ["hello"] and manager._field_lock.inserted == []
 
 
-def test_a_live_word_is_held_when_focus_has_moved(make):
-    manager, desktop, typed = make()
+def test_words_go_into_the_field_when_focus_has_moved(make):
+    manager, state, typed, activated = make()
     manager.save_active_window()
-    desktop.front = ("kdotool", "B")
-    assert manager.type_text("hello", only_where_it_started=True) is False
-    assert typed == [] and desktop.activations == []
-    assert desktop.front == ("kdotool", "B")
+    state["front"] = ("kdotool", "B")
+    assert manager.type_text("hello", only_where_it_started=True) is True
+    assert manager._field_lock.inserted == ["hello"]
+    assert typed == [] and activated == []
 
 
-def test_the_closing_tail_hops_in_and_hands_focus_back(make):
-    manager, desktop, typed = make()
+def test_the_closing_paste_goes_into_the_field_without_a_focus_change(make):
+    manager, state, typed, activated = make()
     manager.save_active_window()
-    desktop.front = ("kdotool", "B")
-    assert manager.type_text("tail", only_where_it_started=True,
-                             final=True) is True
-    assert typed == [("tail", ("kdotool", "A"))]
-    assert desktop.front == ("kdotool", "B")
-
-
-def test_focus_goes_back_even_when_typing_fails(make, monkeypatch):
-    manager, desktop, _ = make()
-    manager.save_active_window()
-    desktop.front = ("kdotool", "B")
-
-    def boom(text, **kw):
-        raise RuntimeError("no keyboard")
-
-    monkeypatch.setattr(manager, "_type_wayland", boom)
-    with pytest.raises(RuntimeError):
-        manager.type_text("tail", final=True)
-    assert desktop.front == ("kdotool", "B")
-
-
-def test_a_window_that_will_not_come_forward_keeps_the_text(make):
-    manager, desktop, typed = make()
-    manager.save_active_window()
-    desktop.front = ("kdotool", "B")
-    desktop.refuse = True
-    assert manager.type_text("tail", final=True) is False
-    assert typed == []
-
-
-def test_the_closing_paste_goes_to_the_locked_window(make, monkeypatch):
-    manager, desktop, _ = make()
-    manager.save_active_window()
-    desktop.front = ("kdotool", "B")
-    seen = []
-    monkeypatch.setattr(manager, "_paste_linux",
-                        lambda text: seen.append(desktop.front) or True)
+    state["front"] = ("kdotool", "B")
     assert manager.paste_text("all of it") is True
-    assert seen == [("kdotool", "A")]
-    assert desktop.front == ("kdotool", "B")
+    assert manager._field_lock.inserted == ["all of it"]
+    assert typed == [] and activated == []
 
 
-def test_a_refused_paste_leaves_the_text_on_the_clipboard(make, monkeypatch):
-    manager, desktop, _ = make()
+def test_a_field_that_cannot_be_reached_holds_the_words_not_the_focus(make):
+    manager, state, typed, activated = make(field=FakeField(accepts=False))
     manager.save_active_window()
-    desktop.front = ("kdotool", "B")
-    desktop.refuse = True
+    state["front"] = ("kdotool", "B")
+    assert manager.type_text("hello", only_where_it_started=True) is False
+    assert typed == [] and activated == []
+
+
+def test_a_closing_paste_that_cannot_be_delivered_keeps_the_text(
+        make, monkeypatch):
+    manager, state, typed, activated = make(field=FakeField(found=False))
+    manager.save_active_window()
+    state["front"] = ("kdotool", "B")
     copied = []
     monkeypatch.setattr(manager, "copy_to_clipboard",
                         lambda text: copied.append(text) or True)
     assert manager.paste_text("all of it") is False
-    assert copied == ["all of it"]
+    assert copied == ["all of it"] and activated == []
+
+
+def test_without_a_window_tool_the_field_alone_decides(make):
+    manager, state, typed, _ = make(front=None,
+                                    field=FakeField(focused=True))
+    manager.save_active_window()
+    assert manager._locked_target is None
+    assert manager.type_text("here") is True          # the field has focus
+    assert typed == ["here"]
+    manager._field_lock.focused = False
+    assert manager.type_text("there") is True         # delivered over AT-SPI
+    assert manager._field_lock.inserted == ["there"]
+
+
+def test_no_field_and_no_window_tool_means_ordinary_typing(make):
+    manager, state, typed, _ = make(front=None, field=FakeField(found=False))
+    manager.save_active_window()
+    assert manager.type_text("hello") is True
+    assert typed == ["hello"]
 
 
 def test_without_the_option_a_moved_focus_is_not_chased(make):
-    manager, desktop, typed = make(lock=False)
+    manager, state, typed, activated = make(lock=False)
     manager.save_active_window()
-    desktop.front = ("kdotool", "B")
+    state["front"] = ("kdotool", "B")
     assert manager.type_text("hello", only_where_it_started=True) is True
-    assert typed == [("hello", ("kdotool", "B"))]
-    assert desktop.activations == []
-
-
-def test_no_window_tool_means_no_lock_and_ordinary_typing(make):
-    manager, desktop, typed = make()
-    desktop.front = None
-    manager.save_active_window()
-    assert manager._locked_target is None
-    assert manager.type_text("hello") is True
+    assert typed == ["hello"] and activated == []
 
 
 def test_xdotool_names_the_window_on_x11(tmp_path, monkeypatch):
@@ -184,13 +172,11 @@ def _compositor(tmp_path, monkeypatch, tool, env, reply):
     return manager, ran
 
 
-def test_hyprland_names_and_focuses_the_window(tmp_path, monkeypatch):
+def test_hyprland_names_the_window(tmp_path, monkeypatch):
     manager, ran = _compositor(tmp_path, monkeypatch, "hyprctl",
                                "HYPRLAND_INSTANCE_SIGNATURE",
                                '{"address": "0xabc"}')
     assert manager._active_target() == ("hyprctl", "0xabc")
-    assert manager._activate_target(("hyprctl", "0xabc")) is True
-    assert ["hyprctl", "dispatch", "focuswindow", "address:0xabc"] in ran
 
 
 def test_sway_names_the_focused_window_in_the_tree(tmp_path, monkeypatch):
@@ -199,5 +185,3 @@ def test_sway_names_the_focused_window_in_the_tree(tmp_path, monkeypatch):
             '{"type": "con", "id": 9, "focused": true, "nodes": []}]}]}')
     manager, ran = _compositor(tmp_path, monkeypatch, "swaymsg", "SWAYSOCK", tree)
     assert manager._active_target() == ("swaymsg", "9")
-    manager._activate_target(("swaymsg", "9"), timeout=0.05)
-    assert ["swaymsg", "[con_id=9]", "focus"] in ran

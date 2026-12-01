@@ -191,8 +191,13 @@ class LiveTranscriber:
                 self._pass_ratio = ratio if self._pass_ratio is None else (
                     0.5 * self._pass_ratio + 0.5 * ratio)
             if text is not None:
+                # What Whisper was actually given, not what was recorded:
+                # the lead-in before the first word is silence that the trim
+                # removes, and counting it would let a pass over half a
+                # second of speech through as if it were two.
+                heard = getattr(self, "_pass_audio_seconds", audio_seconds)
                 self._commit(text, may_type=(
-                    audio_seconds <= 0 or audio_seconds >= MIN_COMMIT_SECONDS))
+                    heard <= 0 or heard >= MIN_COMMIT_SECONDS))
             if getattr(self, "_last_pass_failed", False):
                 self._consecutive_failures += 1
                 if (self._consecutive_failures
@@ -235,6 +240,9 @@ class LiveTranscriber:
                     frames = self._prepare(frames) or frames
                 except Exception as e:
                     log(f"[LIVE] prepare failed, using raw audio: {e}")
+            if self._sample_rate:
+                self._pass_audio_seconds = sum(
+                    len(frame) for frame in frames) / (2 * self._sample_rate)
             fd, path = tempfile.mkstemp(suffix=".wav", prefix="whisper-flow-live-")
             os.close(fd)
             with wave.open(path, "wb") as wf:

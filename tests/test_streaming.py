@@ -551,6 +551,16 @@ def test_the_words_are_typed_once_there_is_audio_around_them():
     assert "".join(typed).startswith("can you check if")
 
 
+def test_the_lead_in_silence_does_not_count_as_audio():
+    """Three seconds recorded, one of it speech: that is a one second pass."""
+    typed = []
+    lt = LiveTranscriber(
+        transcribe=lambda p: None, emit=typed.append, sample_rate=16000,
+        interval=0.05, prepare=lambda frames: _seconds(1))
+    _drive(lt, [(3, "C o the W fr there's"), (3, "C o the W fr there's")])
+    assert typed == []
+
+
 def test_a_quiet_pass_still_feeds_the_agreement():
     typed = []
     lt = _transcriber(typed)

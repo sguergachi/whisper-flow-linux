@@ -252,3 +252,30 @@ def test_a_replacement_that_never_comes_up_is_reported_not_claimed(monkeypatch):
     assert ok is False
     assert "did not stay up" in detail
     popen.assert_called_once()
+
+
+
+# ------------------------------------------- a pid file is not proof of life
+def test_a_stale_pid_file_names_no_daemon_on_windows(tmp_path, monkeypatch):
+    """The file survives a kill and a reboot, and Windows reuses pids; the
+    number is handed to TerminateProcess, so a stale one would end whatever
+    process holds it now."""
+    pid_path = tmp_path / "daemon.pid"
+    pid_path.write_text("4321")
+    monkeypatch.setattr(restart, "pid_file", lambda: pid_path)
+    monkeypatch.setattr(restart.sys, "platform", "win32")
+    monkeypatch.setattr(restart, "daemon_mutex_held", lambda: False)
+    assert restart.daemon_pid() is None
+
+
+def test_a_live_daemons_pid_is_returned(tmp_path, monkeypatch):
+    pid_path = tmp_path / "daemon.pid"
+    pid_path.write_text("4321")
+    monkeypatch.setattr(restart, "pid_file", lambda: pid_path)
+    monkeypatch.setattr(restart, "daemon_mutex_held", lambda: True)
+    assert restart.daemon_pid() == 4321
+
+
+def test_off_windows_the_pid_file_is_left_to_say(monkeypatch):
+    monkeypatch.setattr(restart.sys, "platform", "linux")
+    assert restart.daemon_mutex_held() is True

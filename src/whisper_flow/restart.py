@@ -44,12 +44,48 @@ def _which(name: str) -> bool:
     return which(name) is not None
 
 
-def daemon_pid() -> int | None:
-    """The pid of the running daemon, or None."""
+def daemon_mutex_held() -> bool:
+    """Whether a daemon holds the single-instance mutex. Windows only.
+
+    Looks without taking it: opening an existing mutex by name succeeds exactly
+    when somebody created it. Non-Windows answers True, and leaves the pid file
+    to say.
+    """
+    if sys.platform != "win32":
+        return True
     try:
-        return int(pid_file().read_text(encoding="utf-8").strip())
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenMutexW.restype = ctypes.c_void_p
+        kernel32.OpenMutexW.argtypes = [
+            ctypes.c_uint, ctypes.c_int, ctypes.c_wchar_p]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.OpenMutexW(
+            0x00100000, False, "Local\\whisper-flow-daemon")
+        if handle:
+            kernel32.CloseHandle(handle)
+            return True
+        # Access denied still means it exists (an elevated copy owns it).
+        return ctypes.get_last_error() == 5
+    except Exception:
+        return True                 # cannot tell: leave it to the pid file
+
+
+def daemon_pid() -> int | None:
+    """The pid of the running daemon, or None.
+
+    The pid file alone is not proof. It is not removed when the daemon is
+    killed, Windows reuses pids aggressively, and this number is handed to
+    TerminateProcess: a stale one names whatever process has it now. On
+    Windows the daemon's own mutex is the proof of life.
+    """
+    try:
+        pid = int(pid_file().read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return None
+    if not daemon_mutex_held():
+        return None
+    return pid
 
 
 def _desktop_exec() -> str | None:

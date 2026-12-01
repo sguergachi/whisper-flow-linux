@@ -392,9 +392,11 @@ class HUD:
 
         def work():
             started = False
+            process_started = None
             try:
                 with self._lock:
                     started = self._resident_process() is not None
+                    process_started = self._process
             except Exception as e:
                 log(f"[HUD] could not pre-start the overlay: {e}")
             finally:
@@ -410,11 +412,39 @@ class HUD:
                         f"after it was started")
                 else:
                     log("[HUD] overlay started but has not said it is ready")
+                    self._retire_if_wedged(process_started)
             except Exception as e:
                 log(f"[HUD] could not wait for the overlay: {e}")
 
         threading.Thread(target=work, daemon=True,
                          name="whisper-flow-hud-prewarm").start()
+
+    def _retire_if_wedged(self, process) -> None:
+        """Kill an overlay that never became ready, so the next order starts
+        a fresh one.
+
+        A slow cold start is allowed twice the usual wait. Past that it is not
+        loading, it is stuck - in a window call, in a driver - and left alone
+        it never answers: orders pile up in the pipe until a write blocks
+        under the lock, and every later hide, processing and shutdown blocks
+        behind it. Killed, the next command finds a dead process and starts
+        another.
+        """
+        try:
+            if process is None or process.poll() is not None:
+                return
+            if self.wait_ready(READY_WAIT_S):
+                return
+            with self._lock:
+                if self._process is not process or process.poll() is not None:
+                    return
+                log("[HUD] overlay never became ready; replacing it")
+                try:
+                    process.kill()
+                except Exception:
+                    pass
+        except Exception as e:
+            log(f"[HUD] could not retire a wedged overlay: {e}")
 
     def wait_ready(self, timeout: float = READY_WAIT_S) -> bool:
         """Wait until the resident overlay can take orders. True when it can.
@@ -509,6 +539,12 @@ class HUD:
                 stderr=subprocess.STDOUT,
                 env=env,
                 text=True,
+                # UTF-8 on both ends of the pipe. The default is the locale's
+                # code page, and a profile folder or a microphone name outside
+                # it made every write raise - read here as "the overlay went
+                # away", so each recording spawned a fresh overlay instead.
+                encoding="utf-8",
+                errors="replace",
                 creationflags=flags,
             )
         except Exception as e:

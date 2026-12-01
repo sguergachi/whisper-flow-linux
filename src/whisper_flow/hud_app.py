@@ -530,8 +530,10 @@ class HudWindow(Gtk.Window):
         if monitor is not None and LayerShell is not None:
             LayerShell.set_monitor(self, monitor)
         self._monitor = monitor
+        # `or`: GDK on Windows may answer None, and a saved position is keyed
+        # "default" in that case - looking it up under None never found it.
         self._connector = (
-            monitor.get_connector()
+            (monitor.get_connector() or "default")
             if monitor is not None and hasattr(monitor, "get_connector")
             else "default")
 
@@ -1132,9 +1134,17 @@ class HudWindow(Gtk.Window):
         self._fade_out_from = self.alpha
         self._fade_out_t0 = time.monotonic()
         # Backstop in case the frame timer stops before the fade completes.
-        GLib.timeout_add(int(FADE_MS) + 150, self._after_fade_out)
+        # Tagged, so that a recording started before it fires can cancel it:
+        # the timer used to hide the window unconditionally, and one set by a
+        # hide a moment before the next press took the new pill down with it
+        # - hidden for the whole recording, with nothing left to show it.
+        self._quit_gen += 1
+        GLib.timeout_add(int(FADE_MS) + 150, self._after_fade_out,
+                         self._quit_gen)
 
-    def _after_fade_out(self):
+    def _after_fade_out(self, gen=None):
+        if gen is not None and (gen != self._quit_gen or not self._quitting):
+            return False        # superseded by a newer show, or already done
         if self._resident:
             self._fade_out_t0 = None
             self.alpha = 0.0
@@ -1244,6 +1254,7 @@ class HudWindow(Gtk.Window):
         if not text or self._quitting:
             return False
         self._toast_token += 1
+        self._quit_gen += 1
         token = self._toast_token
         self.toast_text = text
         self.processing = False
@@ -1270,6 +1281,10 @@ class HudWindow(Gtk.Window):
         self.begin_hide()
         return False
 
+    # Bumped by every quit and every show: a fade-out backstop only acts if
+    # nothing has been shown since it was set. See quit and _after_fade_out.
+    _quit_gen = 0
+
     def begin_prepare(self, level_file: str, point: str = "",
                       stop_button: bool = False):
         """Put the pill up now, dimmed, while the microphone is still opening.
@@ -1295,6 +1310,7 @@ class HudWindow(Gtk.Window):
             self.waiting = False
             print(f"[HUD] listening {time.time():.6f}", flush=True)
             return False
+        self._quit_gen += 1         # a fade-out timer set earlier must not hide this
         self.waiting = waiting
         self.ready_mix = WAITING_LIT if waiting else 1.0
         self._move_to_monitor(point)
@@ -1978,6 +1994,13 @@ def _command_loop(win: "HudWindow"):
     """Read daemon orders from stdin. End of stream means the daemon is
     gone, which is the guarantee a resident overlay is never left behind."""
     try:
+        # UTF-8, whatever the code page: the daemon writes a path from the
+        # user's profile folder and microphone names, and either can hold
+        # characters the locale's code page cannot.
+        try:
+            sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
         for line in sys.stdin:
             command = line.strip()
             if command.startswith(("show", "prepare")):

@@ -245,6 +245,24 @@ def test_a_dead_download_reports_once_and_gives_up(
     assert updater.pending_version() is None
 
 
+def test_a_failed_download_is_tried_again_on_the_next_round(
+        monkeypatch, _clean_updater_state):
+    """The version was recorded as seen before the download began, so one that
+    failed was never fetched again until a newer release or a restart - and
+    every later check reported success."""
+    manager = Mock()
+    update = Mock(target_full_release=Mock(version="0.5.0"))
+    manager.check_for_updates.return_value = update
+    manager.download_updates.side_effect = OSError("offline")
+    monkeypatch.setattr(updater, "_manager", lambda: manager)
+    monkeypatch.setattr(updater, "_DOWNLOAD_BACKOFF", (0.0, 0.0, 0.0))
+    assert updater.download_in_background() is None
+
+    manager.download_updates.side_effect = None      # the network is back
+    assert updater.download_in_background() == "0.5.0"
+    assert updater.pending_version() == "0.5.0"
+
+
 def test_apply_uses_the_pending_object_without_rechecking(
         monkeypatch, _clean_updater_state):
     manager = Mock()

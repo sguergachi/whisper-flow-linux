@@ -104,6 +104,44 @@ def test_preparing_never_raises(hud, monkeypatch):
     assert hud.prepare("/tmp/levels") is False
 
 
+def test_the_pipe_to_the_overlay_is_utf8(hud, monkeypatch):
+    """The locale's code page cannot carry every profile folder or microphone
+    name; a write that raised read as "the overlay went away" and every
+    recording spawned a fresh one."""
+    seen = {}
+
+    def fake_popen(*args, **kwargs):
+        seen.update(kwargs)
+        return FakeProcess()
+
+    monkeypatch.setattr(hud_module.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(hud_module.tempfile, "mkstemp",
+                        lambda **k: (0, "/tmp/hud.log"))
+    monkeypatch.setattr(hud_module.os, "close", lambda fd: None)
+    monkeypatch.setattr("builtins.open", lambda *a, **k: Mock())
+    hud._resident_process()
+    assert seen["encoding"] == "utf-8"
+    assert seen["errors"] == "replace"
+
+
+def test_an_overlay_that_never_becomes_ready_is_replaced(hud, monkeypatch):
+    """Left alone it never answers, and orders pile up in the pipe until a
+    write blocks under the lock."""
+    process = FakeProcess()
+    hud._process = process
+    monkeypatch.setattr(hud, "wait_ready", lambda timeout=0: False)
+    hud._retire_if_wedged(process)
+    assert process.killed
+
+
+def test_a_slow_overlay_that_gets_there_is_left_alone(hud, monkeypatch):
+    process = FakeProcess()
+    hud._process = process
+    monkeypatch.setattr(hud, "wait_ready", lambda timeout=0: True)
+    hud._retire_if_wedged(process)
+    assert not process.killed
+
+
 def test_a_dead_overlay_is_replaced_on_the_next_show(hud, monkeypatch):
     dead, fresh = FakeProcess(), FakeProcess()
     dead.die()
@@ -541,6 +579,21 @@ elif scenario == "show_for_another_recording":
     assert win._fade_in_t0 != fade, "a different recording starts afresh"
     _stop_reader(win)
     os.unlink(path)
+elif scenario == "stale_fade_timer":
+    import os
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=".levels")
+    os.close(fd)
+    win.begin_show(path, "")
+    win.begin_hide()                    # a hide, and its backstop timer
+    stale = win._quit_gen
+    win.begin_prepare(path + "2", "")   # the next press, before it fires
+    assert win.get_visible()
+    # The backstop fires late. It must not take the new pill down.
+    assert win._after_fade_out(stale) is False
+    assert win.get_visible(), "a stale timer hid the next recording's pill"
+    _stop_reader(win)
+    os.unlink(path)
 elif scenario == "processing_is_not_resurrected":
     import os
     import tempfile
@@ -605,6 +658,7 @@ def test_a_second_recording_resets_the_waveform(tmp_path):
 
 @pytest.mark.skipif(not _gtk_available(), reason="needs GTK4 and a display")
 @pytest.mark.parametrize("scenario", ["prepare_then_show",
+                                      "stale_fade_timer",
                                       "show_for_another_recording",
                                       "processing_is_not_resurrected"])
 def test_a_prepared_pill_is_lit_by_the_show_that_follows(scenario):

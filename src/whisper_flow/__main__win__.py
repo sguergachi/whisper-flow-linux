@@ -426,6 +426,11 @@ def _stop_running_app() -> None:
         pid = int(pid_file.read_text(encoding="utf-8").strip())
     except Exception:
         return
+    # The pid file is not proof of a running daemon: it survives a kill and a
+    # reboot, and Windows reuses pids, so a stale one names whatever process
+    # has it now - and this is about to terminate it. The daemon's mutex is.
+    if pid == os.getpid() or not _another_instance_running():
+        return
 
     try:
         import ctypes

@@ -277,7 +277,12 @@ def _is_engine_healthy(engine_path: Path) -> bool:
         # Use --help which doesn't load a model, just checks DLLs and CPU features
         result = _sp.run([str(engine_path), "--help"], capture_output=True, text=True, timeout=15, creationflags=no_console_flags())
         # 0 or 1 is ok (help may exit 0 or 1), but 0xC0000005 (-1073741819) is crash
-        if result.returncode in (-1073741819, 3221225477, 0xC0000005):
+        # An access violation, and the loader failures that mean the engine
+        # cannot start at all: a DLL it needs is missing (0xC0000135), the
+        # image is bad (0xC000007B), or an entry point is gone (0xC0000139).
+        # Only the first was recognised, so a missing DLL read as healthy.
+        if (result.returncode & 0xFFFFFFFF) in (
+                0xC0000005, 0xC0000135, 0xC000007B, 0xC0000139):
             log(f"[BACKEND] engine {engine_path} --help crashed with {result.returncode} 0x{result.returncode & 0xFFFFFFFF:08X}")
             return False
         return True
@@ -3446,8 +3451,13 @@ class LocalBackend:
                         f"{wav.stat().st_size // 1024}KB with {model} "
                         f"({cli.parent.name})")
                     try:
+                        # UTF-8 with replacement, not the locale's code
+                        # page: whisper-cli prints UTF-8, and bytes a cp1252
+                        # decode has no character for raised inside run() -
+                        # discarding a transcript it had already written.
                         proc = subprocess.run(
-                            cmd, capture_output=True, text=True,
+                            cmd, capture_output=True, encoding="utf-8",
+                            errors="replace",
                             timeout=timeout,
                             creationflags=no_console_flags(),
                             cwd=str(cli.parent),

@@ -237,6 +237,7 @@ def download_in_background(notify=None, on_ready=None) -> str | None:
     Never raises.
     """
     global _downloading, _pending_update, _pending_version, _last_check_ok
+    global _checked_version
     if not available():
         return pending_version()
     with _lock:
@@ -278,6 +279,12 @@ def download_in_background(notify=None, on_ready=None) -> str | None:
             return version
         with _lock:
             _last_check_ok = False
+            # Forgotten, so the next round tries again. It was recorded as
+            # seen before the download began, which made a failed one final:
+            # every later check found the version "seen before" and reported
+            # success without fetching it, until a newer release or a restart.
+            if _checked_version == version:
+                _checked_version = None
         return pending_version()
     finally:
         with _lock:

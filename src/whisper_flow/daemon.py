@@ -2788,11 +2788,21 @@ Use 'whisper-flow stop' to exit daemon
             # copy; a Global\ name would have let the first one block the
             # second, and creating Global objects needs a privilege a
             # standard user may not hold anyway.
+            kernel32.CreateMutexW.restype = ctypes.c_void_p
+            kernel32.CreateMutexW.argtypes = [
+                ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
             self._instance_mutex = kernel32.CreateMutexW(
                 None, False, "Local\\whisper-flow-daemon",
             )
+            error = ctypes.get_last_error()
             ERROR_ALREADY_EXISTS = 183
-            if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+            ERROR_ACCESS_DENIED = 5
+            # Access denied is "already running" too: a copy started elevated
+            # owns the mutex and this one may not open it. Falling through
+            # started a second daemon - two hotkey hooks, two overlays, every
+            # transcript typed twice.
+            if error == ERROR_ALREADY_EXISTS or (
+                    not self._instance_mutex and error == ERROR_ACCESS_DENIED):
                 return False
             return True
         except Exception:

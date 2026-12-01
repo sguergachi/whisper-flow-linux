@@ -160,7 +160,7 @@ FIELDS = (
     Field("lock_on_target", "WHISPER_FLOW_LOCK_ON_TARGET",
           "Lock on to the first field", "Dictation", "bool",
           help="Keep dictating into the field you started in, even if you "
-               "click elsewhere (Windows)",
+               "click elsewhere (Windows; Linux on KDE, Hyprland, Sway or X11)",
           group="Where it goes"),
     Field("live_interval", "WHISPER_FLOW_LIVE_INTERVAL",
           "Pass interval (s)", "Dictation", "float", 0.3, 5.0,

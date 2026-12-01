@@ -13,11 +13,13 @@ Hold a key, talk, and the words appear in whatever you were typing into.
 ## What's new in 0.5
 
 - **Lock on to the first field** (Settings -> Dictation -> Where it goes,
-  Windows, off by default). Your words go to the field that had focus when you
+  Windows and Linux, off by default). Your words go to the field that had focus when you
   started, wherever you click next. A native text box gets them directly with
   nothing moving; for anything else they are held while you work elsewhere and
   pasted in one go when you finish, with focus handed straight back to where
-  you were.
+  you were. On Linux it needs `kdotool` (KDE), `hyprctl` (Hyprland), `swaymsg` (Sway)
+  or `xdotool` (X11) to find and focus the window; on GNOME Wayland no tool
+  can, so it does nothing there.
 - A hot microphone (Settings -> Dictation -> Microphone), so a press starts
   recording at once, and the recording indicator appears the moment you press.
 - Live typing no longer types junk from the first second of audio, finds the

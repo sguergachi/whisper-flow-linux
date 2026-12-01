@@ -1,6 +1,8 @@
 """System integration functionality for whisper-flow."""
 
 import ast
+import contextlib
+import json
 import os
 import re
 import shutil
@@ -294,6 +296,14 @@ class SystemManager:
                                    if self._lock_on() else None)
             return
         self._saved_window = self._get_active_window()
+        # Locked on: the window as well, kept by whichever tool can bring it
+        # back (kdotool on KDE, hyprctl on Hyprland, swaymsg on Sway, xdotool
+        # on X11). Elsewhere there is nothing to
+        # lock on to, and dictation behaves as it always did.
+        self._locked_target = self._active_target() if self._lock_on() else None
+        if self._lock_on() and not self._locked_target:
+            log("[PASTE] lock on to the first field needs kdotool (KDE), hyprctl, "
+                "swaymsg or xdotool (X11); dictating where focus is instead")
 
     def _lock_on(self) -> bool:
         """Whether dictation is to stay with the field it started in.
@@ -380,6 +390,117 @@ class SystemManager:
 
     def _kdotool_available(self) -> bool:
         return shutil.which("kdotool") is not None
+
+    def _active_target(self):
+        """The window in front, as (tool, id), or None when none can tell.
+
+        The tool is part of the answer: a KWin id means nothing to xdotool and
+        the other way round, so a window is only ever brought back by the tool
+        that named it.
+        """
+        window = self._get_active_window()
+        if window:
+            return ("kdotool", window)
+        if shutil.which("hyprctl") and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            data = self._run_json(["hyprctl", "activewindow", "-j"])
+            address = data.get("address") if isinstance(data, dict) else None
+            return ("hyprctl", address) if address else None
+        if shutil.which("swaymsg") and os.environ.get("SWAYSOCK"):
+            node = self._focused_sway_node(
+                self._run_json(["swaymsg", "-t", "get_tree", "-r"]))
+            return ("swaymsg", str(node["id"])) if node else None
+        if self._is_wayland() or not shutil.which("xdotool"):
+            return None
+        try:
+            result = subprocess.run(
+                ["xdotool", "getactivewindow"],
+                capture_output=True, text=True, timeout=5,
+            )
+        except Exception:
+            return None
+        window = result.stdout.strip() if result.returncode == 0 else ""
+        return ("xdotool", window) if window else None
+
+    @staticmethod
+    def _run_json(command: list[str]):
+        try:
+            result = subprocess.run(command, capture_output=True, text=True,
+                                    timeout=5)
+            return json.loads(result.stdout) if result.returncode == 0 else None
+        except Exception:
+            return None
+
+    @classmethod
+    def _focused_sway_node(cls, tree):
+        """The focused window in a sway tree, or None."""
+        if not isinstance(tree, dict):
+            return None
+        for child in (tree.get("nodes") or []) + (tree.get("floating_nodes") or []):
+            found = cls._focused_sway_node(child)
+            if found:
+                return found
+        if tree.get("focused") and tree.get("type") in ("con", "floating_con"):
+            return tree
+        return None
+
+    def _activate_target(self, target, timeout: float = 1.0) -> bool:
+        """Bring `target` to the front and wait until it is."""
+        tool, window = target
+        if tool == "kdotool":
+            return self._activate_window_and_wait(window, timeout)
+        command = {
+            "hyprctl": ["hyprctl", "dispatch", "focuswindow", f"address:{window}"],
+            "swaymsg": ["swaymsg", f"[con_id={window}]", "focus"],
+        }.get(tool, ["xdotool", "windowactivate", "--sync", window])
+        try:
+            subprocess.run(command, check=False, capture_output=True,
+                           timeout=max(timeout, 1.0))
+        except Exception:
+            return False
+        deadline = time.monotonic() + timeout
+        while True:
+            if self._active_target() == target:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.025)
+
+    @contextlib.contextmanager
+    def _locked_window(self, hop: bool):
+        """Yield True when the locked window may be typed into, else False.
+
+        Not locked on, or in front already: True, and nothing moves. Moved
+        away: a live word (`hop` False) is refused and so held for the next
+        pass; the closing text (`hop` True) raises the window for the moment it
+        takes to type and hands focus straight back - in `finally`, so a
+        failed paste does not leave the user in the wrong window.
+        """
+        target = None if IS_WINDOWS or not self._lock_on() else self._locked_target
+        if not target:
+            yield True
+            return
+        current = self._active_target()
+        if current == target:
+            yield True
+            return
+        if not hop:
+            log("[PASTE] focus has moved off the locked field; holding the "
+                "words until it is back")
+            yield False
+            return
+        if not self._activate_target(target):
+            log("[PASTE] the locked window will not come to the front; "
+                "keeping the text rather than typing it elsewhere")
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            # A paste keystroke is only queued when the call returns; moving
+            # focus now would send it to the window the user is returning to.
+            time.sleep(0.12)
+            if current:
+                self._activate_target(current, timeout=0.5)
 
     def _get_active_window(self) -> str | None:
         """Get the UUID of the currently active window via kdotool."""
@@ -521,41 +642,49 @@ class SystemManager:
                     log("[PASTE] text left on clipboard for manual paste")
                 return False
 
-            if self._is_wayland():
-                target_window = self._saved_window or self._get_active_window()
-
-                sanitized = text.replace('\n', ' ')
-
-                if (target_window and self._kdotool_available()
-                        and not self._activate_window_and_wait(target_window)):
-                    self.copy_to_clipboard(sanitized)
+            with self._locked_window(hop=True) as reachable:
+                if not reachable:
+                    self.copy_to_clipboard(text.replace('\n', ' '))
                     return False
-
-                self._repair_modifier_only_alt_focus()
-
-                # Preserve master's clipboard path for Electron/XWayland,
-                # after confirming that the saved target owns focus.
-                if self.copy_to_clipboard(sanitized):
-                    if self._xdotool_paste_if_target_is_x11(target_window):
-                        log("[PASTE] clipboard paste keystroke sent with xdotool")
-                        return True
-                    if self._send_paste_keystroke():
-                        return True
-
-                log("[PASTE] clipboard paste failed, trying direct typing")
-                return self._type_wayland(sanitized, prefer_wtype=True)
-
-            if shutil.which("xdotool"):
-                subprocess.run(
-                    ["xdotool", "key", "--clearmodifiers", "ctrl+v"],
-                    check=False,
-                )
-                return True
-
-            return False
+                return self._paste_linux(text)
         except Exception as e:
             log(f"Error pasting text: {e}")
             return False
+
+    def _paste_linux(self, text: str) -> bool:
+        """Paste into the focused window on Wayland or X11."""
+        if self._is_wayland():
+            target_window = self._saved_window or self._get_active_window()
+
+            sanitized = text.replace('\n', ' ')
+
+            if (target_window and self._kdotool_available()
+                    and not self._activate_window_and_wait(target_window)):
+                self.copy_to_clipboard(sanitized)
+                return False
+
+            self._repair_modifier_only_alt_focus()
+
+            # Preserve master's clipboard path for Electron/XWayland,
+            # after confirming that the saved target owns focus.
+            if self.copy_to_clipboard(sanitized):
+                if self._xdotool_paste_if_target_is_x11(target_window):
+                    log("[PASTE] clipboard paste keystroke sent with xdotool")
+                    return True
+                if self._send_paste_keystroke():
+                    return True
+
+            log("[PASTE] clipboard paste failed, trying direct typing")
+            return self._type_wayland(sanitized, prefer_wtype=True)
+
+        if shutil.which("xdotool"):
+            subprocess.run(
+                ["xdotool", "key", "--clearmodifiers", "ctrl+v"],
+                check=False,
+            )
+            return True
+
+        return False
 
     def type_text(self, text: str, only_where_it_started: bool = False,
                   final: bool = False) -> bool:
@@ -595,16 +724,21 @@ class SystemManager:
             if not self._restore_saved_focus() and only_where_it_started:
                 return False
             return system_win.type_text(sanitized)
-        if self._is_wayland():
-            return self._type_wayland(sanitized)
-        if shutil.which("xdotool"):
-            result = subprocess.run(
-                ["xdotool", "type", "--clearmodifiers", "--", sanitized],
-                check=False,
-                capture_output=True,
-            )
-            return result.returncode == 0
-        return False
+        # Locked on: live words wait for the field to have focus again, the
+        # closing tail raises it for a moment (see _locked_window).
+        with self._locked_window(hop=final) as reachable:
+            if not reachable:
+                return False
+            if self._is_wayland():
+                return self._type_wayland(sanitized)
+            if shutil.which("xdotool"):
+                result = subprocess.run(
+                    ["xdotool", "type", "--clearmodifiers", "--", sanitized],
+                    check=False,
+                    capture_output=True,
+                )
+                return result.returncode == 0
+            return False
 
     def _type_wayland(self, text: str, *, prefer_wtype: bool = False) -> bool:
         if prefer_wtype and self._wtype_type(text):

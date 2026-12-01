@@ -312,6 +312,7 @@ class WhisperFlow:
         about to be retried; otherwise the answer is a path that does not
         exist, and every caller already falls back to the file it was handed.
         """
+        audio_debug.wait_for_capture()
         last = audio_debug.last_dir(self.config.config_dir)
         stale = last / "__not-this-recording__"
         try:
@@ -330,6 +331,7 @@ class WhisperFlow:
     def _copy_debug_wav(self, src: str, name: str) -> None:
         try:
             import shutil
+            audio_debug.wait_for_capture()
             dest = audio_debug.last_dir(self.config.config_dir)
             dest.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dest / name)

@@ -133,3 +133,29 @@ def test_sample_library_is_bounded(tmp_path):
             tmp_path, transcript=f"t{i}", rate=RATE, keep_sample=True)
     kept = list(audio_debug.samples_dir(tmp_path).glob("sample-*"))
     assert len(kept) <= audio_debug.MAX_SAMPLE_CAPTURES
+
+
+def test_a_capture_written_in_the_background_is_there_for_its_readers(
+        tmp_path, monkeypatch):
+    """#24: the capture moved off the path to the closing pass. Whatever reads
+    the folder - finalize, the retries, Copy log - must still find this
+    recording's capture, not the previous one or none."""
+    import threading
+
+    gate = threading.Event()
+    real = audio_debug.save_capture
+
+    def slow(*args, **kwargs):
+        gate.wait(5)                 # an endpoint scanner holding the files
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(audio_debug, "save_capture", slow)
+    raw = _whisper_in_noise().tobytes()
+    audio_debug.save_capture_in_background(
+        tmp_path, rate=RATE, raw_untrimmed=raw, raw_trimmed=raw, sent=raw)
+    assert not (audio_debug.last_dir(tmp_path) / ".meta.json").exists()
+    threading.Timer(0.1, gate.set).start()
+    audio_debug.finalize_capture(tmp_path, transcript="hello", rate=RATE)
+    meta = json.loads(
+        (audio_debug.last_dir(tmp_path) / ".meta.json").read_text("utf-8"))
+    assert meta["transcript"] == "hello"

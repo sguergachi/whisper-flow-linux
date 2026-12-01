@@ -2444,7 +2444,8 @@ class WhisperFlowDaemon:
         except Exception:
             pass
         try:
-            from .audio_debug import last_dir
+            from .audio_debug import last_dir, wait_for_capture
+            wait_for_capture(2.0)
             capture_report = last_dir(self.config.config_dir) / "report.txt"
             if capture_report.is_file():
                 report += ["", "Last recording (raw and processed)",

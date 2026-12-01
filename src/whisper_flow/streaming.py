@@ -13,6 +13,7 @@ good as the final transcript, so live mode does not trade away accuracy.
 """
 
 import difflib
+import math
 import os
 import re
 import tempfile
@@ -38,12 +39,23 @@ MIN_PASS_INTERVAL = 0.35
 # arrive this long after they were spoken, and each pass re-decodes the
 # whole utterance so far, so the next one is slower still. Past this
 # budget live typing gives up for the rest of the dictation instead of
-# queueing ever-longer passes in front of the closing one - which, on the
-# resident worker, also protects the closing pass: a live pass issued
-# anyway would run into its timeout, and a timed-out exchange invalidates
-# that worker. Recording continues; the closing pass still delivers
-# everything, it just arrives at the end rather than word by word.
-LIVE_PASS_BUDGET = 20.0
+# queueing ever-longer passes in front of the closing one. Recording
+# continues; the closing pass still delivers everything, it just arrives at
+# the end rather than word by word.
+#
+# It is also the most a live pass may add to the wait at the end. The worker
+# decodes one request at a time and a pass in flight when the key is let go
+# cannot be recalled, so the closing pass queues behind it. At 20s this let
+# a 42-second dictation sit behind a live pass for twenty seconds and take
+# 38s to finish (issue #24).
+LIVE_PASS_BUDGET = 8.0
+
+# Whisper decodes in thirty-second windows. Below one window every clip is
+# padded to the same length and costs about the same; past it, each extra
+# window is roughly another pass. A cost learned under thirty seconds says
+# nothing about the first pass over thirty-one, which costs about twice as
+# much - the pass that overran in #24.
+WHISPER_WINDOW_SECONDS = 30.0
 
 # Nothing is typed from a pass over less audio than this. Whisper is least
 # reliable on the first second or two of an utterance - the opening word is
@@ -189,6 +201,9 @@ class LiveTranscriber:
         self._last_pass_failed = False
         self._consecutive_failures = 0
         self._pass_ratio: float | None = None  # seconds of pass per second of audio
+        # The last pass's cost and how many whisper windows it covered.
+        self._last_cost: float | None = None
+        self._last_windows = 0
 
     def start(self):
         self._running = True
@@ -231,10 +246,21 @@ class LiveTranscriber:
                     f"a pass over {audio_seconds:.0f}s of audio is expected "
                     f"to take {self._pass_ratio * audio_seconds:.0f}s")
                 continue
+            windows = max(1, math.ceil(audio_seconds / WHISPER_WINDOW_SECONDS))
+            if (self._last_cost is not None and windows > self._last_windows
+                    and self._last_cost * windows / self._last_windows
+                    > LIVE_PASS_BUDGET):
+                self._suspend(
+                    f"the pass over {audio_seconds:.0f}s of audio crosses into "
+                    f"another whisper window and is expected to take "
+                    f"{self._last_cost * windows / self._last_windows:.0f}s")
+                continue
 
             started = time.monotonic()
             text = self._run_pass(frames)
             elapsed_pass = time.monotonic() - started
+            if not getattr(self, "_last_pass_failed", False):
+                self._last_cost, self._last_windows = elapsed_pass, windows
             if audio_seconds > 0 and elapsed_pass > 0:
                 ratio = elapsed_pass / audio_seconds
                 self._pass_ratio = ratio if self._pass_ratio is None else (

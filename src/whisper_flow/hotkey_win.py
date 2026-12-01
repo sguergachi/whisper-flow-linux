@@ -161,6 +161,30 @@ def held_combination():
         return None
 
 
+def adopt_super_release() -> bool:
+    """Let typing take a held Windows key out of the state table.
+
+    The listener takes it out once, at the press, and again only after a poll
+    has seen it come back. A key-repeat that lands between two polls puts it
+    back down in time for the next word, and every character of that word is
+    then a Windows shortcut - Win+S opened Search under a dictation. So the
+    typing path takes it out itself, in the same batch as the text, and this
+    keeps the chord looking held while it does: without it the listener would
+    read the missing key as the user letting go and end the recording.
+
+    True when the key may go: no listener to mislead, or one whose firing
+    chord includes the Windows key. False for a Windows key the user is
+    holding for some other reason.
+    """
+    listener = _active_listener
+    if listener is None:
+        return True
+    try:
+        return listener.adopt_super_release()
+    except Exception:
+        return False
+
+
 class WinHotkeyListener:
     """Watches for hotkey combinations by sampling keyboard state."""
 
@@ -509,6 +533,15 @@ class WinHotkeyListener:
         if not self._super_came_back:
             return
         self._release_super()
+
+    def adopt_super_release(self) -> bool:
+        """See the module-level adopt_super_release."""
+        if SUPER_VK not in self.triggered_keys():
+            return False
+        self._synthetic_down.add(SUPER_VK)
+        # Nothing to take out again until it has been seen up once.
+        self._super_came_back = False
+        return True
 
     def _release_super(self) -> None:
         """Take every held Windows key out of the OS's key state, once."""

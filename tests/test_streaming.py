@@ -741,3 +741,42 @@ def test_without_a_final_emitter_the_tail_goes_the_same_way():
     lt._commit("a b c d")
     lt.finalize("a b c d e")
     assert "".join(typed).endswith("e")
+
+
+def test_a_pass_that_crosses_into_another_whisper_window_is_predicted():
+    """Issue #24: passes under thirty seconds cost about the same, so their
+    per-second cost said a 40s pass would be cheap. It took twice as long,
+    overran, and the closing pass waited behind it."""
+    from whisper_flow import streaming
+
+    calls = []
+    lt = LiveTranscriber(
+        transcribe=lambda path: calls.append(path) or "one two",
+        emit=lambda text: None, sample_rate=16000, interval=0.01,
+    )
+    # The last pass covered one window and took 5s; two windows is ~10s.
+    lt._last_cost, lt._last_windows = 5.0, 1
+    assert 5.0 * 2 > streaming.LIVE_PASS_BUDGET >= 5.0
+    lt.start()
+    try:
+        lt.offer([b"\0\0" * 16000 * 40])
+        assert _wait_for(lambda: lt.suspended)
+        assert calls == []
+    finally:
+        lt.stop()
+
+
+def test_a_pass_within_the_same_window_is_still_issued():
+    calls = []
+    lt = LiveTranscriber(
+        transcribe=lambda path: calls.append(path) or "one two",
+        emit=lambda text: None, sample_rate=16000, interval=0.01,
+    )
+    lt._last_cost, lt._last_windows = 5.0, 1
+    lt.start()
+    try:
+        lt.offer([b"\0\0" * 16000 * 20])
+        assert _wait_for(lambda: len(calls) >= 1)
+        assert not lt.suspended
+    finally:
+        lt.stop()

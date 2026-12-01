@@ -1593,7 +1593,7 @@ class AudioRecorder:
         # Always snapshot last capture for whisper/noise diagnosis. Bounded:
         # overwrites audio-debug/last/; blank transcripts also go to fail-*.
         try:
-            audio_debug.save_capture(
+            audio_debug.save_capture_in_background(
                 self.config.config_dir,
                 rate=self.config.sample_rate,
                 raw_untrimmed=raw_untrimmed,

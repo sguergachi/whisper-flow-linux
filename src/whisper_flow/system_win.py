@@ -936,6 +936,17 @@ def _paste_key_events() -> list:
     ]
 
 
+def _may_take_super_out() -> bool:
+    try:
+        from . import hotkey_win
+    except Exception:
+        return True
+    try:
+        return bool(hotkey_win.adopt_super_release())
+    except Exception:
+        return False
+
+
 def _atomic_type_events(text: str, held: tuple, *, paste: bool = False) -> list:
     """One SendInput batch: clear typing modifiers, deliver text, restore them.
 
@@ -944,11 +955,23 @@ def _atomic_type_events(text: str, held: tuple, *, paste: bool = False) -> list:
     fall into. SendInput serialises its array as a block, so the Unicode (or
     Ctrl+V) events in the middle see Alt/Ctrl as up.
 
-    Super is never released or re-pressed here. Doing either mid-hold is what
-    armed the Start menu between live words.
+    Super is never re-pressed here: a synthetic press is a fresh one, and its
+    release is what armed the Start menu between live words. If it is down
+    anyway - a key-repeat since the listener last took it out - it is taken
+    out at the head of the batch, wrapped in the no-op key exactly as
+    strip_super does, so none of the characters after it can be a Windows
+    shortcut. Win+S opened Search under a live dictation that way.
     """
     wanted = _restorable(held)
-    events = list(_spoil_events())
+    win_down = tuple(vk for vk in WIN_KEYS if vk in held)
+    if win_down and _may_take_super_out():
+        events = [_key_event(VK_MENU_MASK, 0, 0)]
+        events += [_key_event(vk, 0, KEYEVENTF_KEYUP) for vk in win_down]
+        events += [_key_event(VK_MENU_MASK, 0, KEYEVENTF_KEYUP)]
+        log("[WIN] the Windows key was down again at typing time; took it "
+            "out before the words")
+    else:
+        events = list(_spoil_events())
     events += [_key_event(vk, 0, KEYEVENTF_KEYUP) for vk in CLEAR_FOR_TYPE]
     if paste:
         events += _paste_key_events()

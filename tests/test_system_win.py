@@ -658,6 +658,10 @@ def test_atomic_batch_restores_only_the_hotkey(system_win, monkeypatch):
             return frozenset({hotkey_win.NAME_TO_VK["super"],
                               hotkey_win.NAME_TO_VK["alt"]})
 
+        @staticmethod
+        def adopt_super_release():
+            return True
+
     monkeypatch.setattr(hotkey_win, "_active_listener", Listener,
                         raising=False)
     system_win._injected_down.clear()
@@ -672,10 +676,58 @@ def test_atomic_batch_restores_only_the_hotkey(system_win, monkeypatch):
         ups = [e.union.ki.wVk for e in events
                if e.union.ki.wVk in system_win.MODIFIERS
                and e.union.ki.dwFlags & system_win.KEYEVENTF_KEYUP]
-        assert system_win.VK_LWIN not in ups     # Super never released
         assert system_win.VK_MENU in ups
+        # Super is down again (a key-repeat since the listener took it out):
+        # it comes out before the text, inside the no-op key, so no character
+        # is a Windows shortcut - and it is never pressed back.
+        assert system_win.VK_LWIN in ups
+        vks = [(e.union.ki.wVk, e.union.ki.dwFlags) for e in events]
+        up = vks.index((system_win.VK_LWIN, system_win.KEYEVENTF_KEYUP))
+        assert vks[up - 1] == (system_win.VK_MENU_MASK, 0)
+        assert vks[up + 1] == (system_win.VK_MENU_MASK,
+                               system_win.KEYEVENTF_KEYUP)
+        unicode_at = next(i for i, e in enumerate(events)
+                          if e.union.ki.dwFlags & system_win.KEYEVENTF_UNICODE)
+        assert up < unicode_at
     finally:
         system_win._injected_down.clear()
+
+
+def test_a_super_held_outside_the_chord_is_left_alone(system_win, monkeypatch):
+    from whisper_flow import hotkey_win
+
+    class Listener:
+        @staticmethod
+        def triggered_keys():
+            return frozenset({hotkey_win.NAME_TO_VK["ctrl"],
+                              hotkey_win.NAME_TO_VK["alt"]})
+
+        def adopt_super_release(self):
+            return hotkey_win.WinHotkeyListener.adopt_super_release(self)
+
+    monkeypatch.setattr(hotkey_win, "_active_listener", Listener(),
+                        raising=False)
+    system_win._injected_down.clear()
+    try:
+        events = system_win._atomic_type_events(
+            "x", (system_win.VK_LWIN, system_win.VK_MENU))
+        assert not any(e.union.ki.wVk == system_win.VK_LWIN for e in events)
+    finally:
+        system_win._injected_down.clear()
+
+
+def test_typing_that_takes_super_out_keeps_the_chord_held():
+    """Else the listener reads the missing key as the user letting go."""
+    from whisper_flow import hotkey_win
+
+    listener = hotkey_win.WinHotkeyListener.__new__(hotkey_win.WinHotkeyListener)
+    listener._synthetic_down = set()
+    listener._super_came_back = True
+    listener.triggered_keys = lambda: frozenset(
+        {hotkey_win.SUPER_VK, hotkey_win.NAME_TO_VK["alt"]})
+    assert listener.adopt_super_release() is True
+    assert hotkey_win.SUPER_VK in listener._synthetic_down
+    assert listener._super_came_back is False
 
 
 def test_insert_via_messages_skips_non_edit_focus(system_win, monkeypatch):

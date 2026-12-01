@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
 import wave
 from datetime import datetime
 from pathlib import Path
@@ -318,6 +319,41 @@ def save_capture(
         return None
 
 
+# The capture is written beside the closing pass rather than in front of it.
+# Three WAVs and three analyses are a fraction of a second here, but on a
+# machine whose endpoint protection scans every new file they held a
+# 42-second dictation for seven seconds before transcription began (#24).
+# Everything that reads the folder waits for the write first.
+CAPTURE_WAIT_S = 15.0
+_pending_lock = threading.Lock()
+_pending: threading.Thread | None = None
+
+
+def save_capture_in_background(config_dir: Path, **kwargs) -> None:
+    """save_capture on a thread of its own. Captures still land in order."""
+    global _pending
+    with _pending_lock:
+        previous = _pending
+
+        def run():
+            if previous is not None:
+                previous.join(CAPTURE_WAIT_S)
+            save_capture(config_dir, **kwargs)
+
+        thread = threading.Thread(target=run, daemon=True,
+                                  name="whisper-flow-audio-debug")
+        _pending = thread
+        thread.start()
+
+
+def wait_for_capture(timeout: float = CAPTURE_WAIT_S) -> None:
+    """Block until the capture being written has landed. Never raises."""
+    with _pending_lock:
+        thread = _pending
+    if thread is not None and thread is not threading.current_thread():
+        thread.join(timeout)
+
+
 def finalize_capture(
     config_dir: Path,
     *,
@@ -334,6 +370,7 @@ def finalize_capture(
     outcome - the "keep every capture" toggle, which turns everyday dictation
     into a corpus of real recordings for testing denoise and decode changes.
     """
+    wait_for_capture()
     try:
         dest = last_dir(config_dir)
         meta_path = dest / ".meta.json"

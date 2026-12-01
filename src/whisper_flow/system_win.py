@@ -769,11 +769,20 @@ def _is_edit_control(hwnd: int) -> bool:
 def _send_message(hwnd: int, msg: int, wparam: int, lparam) -> int:
     """SendMessageW with an LPARAM that may be an int or a Unicode string."""
     if isinstance(lparam, str):
-        # The edit control reads lParam as LPCWSTR; cast the wchar pointer
-        # to an integer-sized value for the declared argtype.
-        ptr = ctypes.cast(ctypes.c_wchar_p(lparam), ctypes.c_void_p).value or 0
+        # The edit control reads lParam as LPCWSTR, so it needs the address of
+        # a buffer that is still alive while the message is handled.
+        #
+        # This used to take the address of a temporary - cast(c_wchar_p(text),
+        # c_void_p).value - and keep only the integer. The c_wchar_p owned the
+        # UTF-16 copy, and it was freed at the end of that statement, before
+        # SendMessageW read it. For an ordinary chunk that block goes straight
+        # back on the allocator's free list, whose first act is to write its
+        # own pointer over the first few bytes: the first four or so
+        # characters of every chunk arrived as pointer garbage and the rest
+        # was fine. That is a dictation whose opening words are fragments.
+        buffer = ctypes.create_unicode_buffer(lparam)
         return int(_user32.SendMessageW(
-            wintypes.HWND(hwnd), msg, wparam, ptr))
+            wintypes.HWND(hwnd), msg, wparam, ctypes.addressof(buffer)))
     return int(_user32.SendMessageW(
         wintypes.HWND(hwnd), msg, wparam, int(lparam)))
 

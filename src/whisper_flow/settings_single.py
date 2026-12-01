@@ -93,17 +93,21 @@ def claim(config_dir, pid: int | None = None) -> bool:
             path.unlink()
         except FileNotFoundError:
             pass
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        except FileExistsError:
+            return False        # lost the race to another window
         try:
             os.write(fd, str(pid).encode("ascii"))
         finally:
             os.close(fd)
         return True
-    except FileExistsError:
-        return False            # lost the race to another window
     except OSError:
         # A lock that cannot be written must never stop settings opening:
-        # the window is worth more than the guarantee.
+        # the window is worth more than the guarantee. This includes a
+        # directory that cannot be made - which on Windows says
+        # FileExistsError when a file is in the way, so only the exclusive
+        # create above may read that as a lost race.
         return True
 
 

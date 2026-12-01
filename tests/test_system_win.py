@@ -767,3 +767,42 @@ def test_the_last_injection_says_the_windows_key_was_released(
     system_win.strip_super()
     _ago, what = system_win.last_injection()
     assert "Windows key" in what
+
+
+# ------------------------------------------------ the string handed to Win32
+def test_the_text_sent_to_an_edit_control_is_still_alive_when_it_is_read(
+        system_win, monkeypatch):
+    """The string's memory was freed before SendMessageW read it, so the first
+    few characters of each chunk came out as allocator garbage - an opening
+    that reads as fragments, then correct text."""
+    import ctypes
+    import gc
+    from unittest.mock import Mock
+
+    seen = []
+
+    def read_the_message(hwnd, msg, wparam, lparam):
+        # What the control does: read the text at lParam. First give the
+        # allocator every chance to have reused a block that was freed early.
+        gc.collect()
+        churn = [("x" * 16 + str(i)).encode("utf-16-le") for i in range(2000)]
+        seen.append(ctypes.wstring_at(lparam))
+        del churn
+        return 0
+
+    stub = Mock()
+    stub.SendMessageW = read_the_message
+    monkeypatch.setattr(system_win, "_user32", stub)
+    text = "Can you check if there is anything we can do to speed this up"
+    system_win._send_message(1234, system_win.EM_REPLACESEL, 1, text)
+    assert seen == [text]
+
+
+def test_an_integer_lparam_is_passed_through_unchanged(system_win, monkeypatch):
+    from unittest.mock import Mock
+
+    stub = Mock()
+    stub.SendMessageW = Mock(return_value=7)
+    monkeypatch.setattr(system_win, "_user32", stub)
+    assert system_win._send_message(1, 2, 3, 99) == 7
+    assert stub.SendMessageW.call_args.args[3] == 99

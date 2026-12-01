@@ -24,6 +24,7 @@ from .backend import LocalBackend
 from .config import Config
 from .hotkey_manager import HotkeyManager, HotkeyMode
 from .hud import HUD, STOP_SUFFIX
+from .hud import take_early as take_early_hud
 from .logging import log, recent_log, set_logging_enabled, write_crash_report
 from .logging import reset_stage_log, trace_stage
 from .paths import lock_file as _lock_file
@@ -49,6 +50,11 @@ PUSH_TO_TALK_MODES = ("transcribe",)
 # to die (0xC0000005) and vanish. One click per debounce window is enough:
 # the window raises itself.
 SETTINGS_CLICK_DEBOUNCE_S = 1.5
+
+# How long the settings window's prewarm lets the overlay have the disk and
+# the CPU to itself first. A cap: the settings window is built without it once
+# this passes, ready or not.
+SETTINGS_WAITS_FOR_OVERLAY_S = 20.0
 
 # What a window needs from the session to find the desktop it belongs on.
 _DISPLAY_ENV = ("WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY")
@@ -234,7 +240,9 @@ class WhisperFlowDaemon:
 
         # Initialize HUD overlay for recording indicator
         log("[DAEMON] Creating HUD overlay...")
-        self.hud = HUD()
+        # The one the entry point may already have started, so the overlay
+        # has been loading since the process began rather than since here.
+        self.hud = take_early_hud() or HUD()
 
         # Managed speech engine, so a fresh install has something to talk to
         self.backend = LocalBackend(self.config, notify=self.notify)
@@ -1477,6 +1485,11 @@ class WhisperFlowDaemon:
 
         def work():
             try:
+                # The overlay first. Both are GTK processes loading the same
+                # runtime off the same disk, and the overlay is the one a
+                # first press needs; this one waits for a click from a menu.
+                # Capped, and skipped if there is no overlay to wait for.
+                self.hud.wait_ready(SETTINGS_WAITS_FOR_OVERLAY_S)
                 with self._setup_lock:
                     if self._setup_process and self._setup_process.poll() is None:
                         return          # one already standing by, or open

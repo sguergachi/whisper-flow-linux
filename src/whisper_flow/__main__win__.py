@@ -298,6 +298,53 @@ def _selftest() -> int:
     return status
 
 
+def _another_instance_running() -> bool:
+    """Whether a daemon already holds the instance mutex. Does not take it.
+
+    The daemon takes "Local\\whisper-flow-daemon" itself, much later; this only
+    looks. Opening an existing mutex by name succeeds exactly when somebody
+    created it, and costs nothing.
+    """
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenMutexW.restype = ctypes.c_void_p
+        kernel32.OpenMutexW.argtypes = [
+            ctypes.c_uint, ctypes.c_int, ctypes.c_wchar_p]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        SYNCHRONIZE = 0x00100000
+        handle = kernel32.OpenMutexW(
+            SYNCHRONIZE, False, "Local\\whisper-flow-daemon")
+        if handle:
+            kernel32.CloseHandle(handle)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _start_overlay_early() -> None:
+    """Begin loading the overlay before the daemon's own imports and setup.
+
+    The overlay is the slowest thing the user waits on, and none of it needs
+    the daemon: it is another process, loading the GTK runtime. The daemon
+    module is a long list of imports and then three recorders that each scan
+    the audio devices, and the overlay used to be started only once all of
+    that was done. Started here it loads beside it instead of after it.
+
+    Skipped when another copy is already running: that one has its own
+    overlay, and this process is about to exit.
+    """
+    try:
+        if _another_instance_running():
+            return
+        from whisper_flow.hud import start_early
+        start_early()
+    except Exception as e:
+        print(f"[whisper-flow] could not start the overlay early: {e}",
+              flush=True)
+
+
 def _seed_shared() -> int:
     """Copy the engine + models into %PROGRAMDATA%\\whisper-flow.
 
@@ -456,6 +503,9 @@ def main() -> int:
     if hook:
         _stop_running_app()
         return 0
+
+    # Before the daemon module is even imported: see _start_overlay_early.
+    _start_overlay_early()
 
     try:
         from whisper_flow.daemon import WhisperFlowDaemon

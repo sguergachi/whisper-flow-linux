@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from .logging import log
 from .paths import find_wayland_socket
@@ -20,6 +21,24 @@ IS_WINDOWS = sys.platform == "win32"
 # and unit-test paths still evaluate the Windows branch under Linux.
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_NO_WINDOW = 0x08000000
+ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000
+
+# The marker the overlay writes beside its log when it is ready for orders:
+# realized, and reading its pipe. Its path travels in this variable. A file
+# rather than a line of output, because a windowed frozen build has no
+# sys.stdout to print to - the overlay's own prints reach hud.log through a
+# tee, and the temp log the daemon hands it stays empty.
+READY_FILE_ENV = "WHISPER_FLOW_HUD_READY_FILE"
+READY_SUFFIX = ".ready"
+READY_POLL_S = 0.025
+# How long anything that wants the overlay to have had its head start will wait
+# for it. A cold start of the GTK runtime off a disk that has just booted has
+# been seen to take over ten seconds, so this is generous - but it is a cap, not
+# a promise, and whatever waits carries on without the overlay when it passes.
+READY_WAIT_S = 30.0
+# How long the press waits for the overlay's lock before leaving the dimmed
+# pill out. See HUD.prepare.
+PREPARE_LOCK_WAIT_S = 0.05
 
 # Kept in step with hud_app.PROCESSING_SUFFIX, and not imported from it: this
 # module supervises the overlay from the daemon's process, where importing
@@ -87,6 +106,15 @@ class HUD:
         # show()'s Popen finds no process to kill and leaks an overlay that
         # nothing will ever take down. Reentrant because show() calls hide().
         self._lock = threading.RLock()
+        # When the resident overlay was started, and where it will say it is
+        # ready. See wait_ready.
+        self._started_at = None
+        self._ready_path = None
+        self._ready = False
+        # Set from the moment prewarm is asked for until its process exists,
+        # so that something waiting on the overlay can tell "not started yet"
+        # from "will never be started".
+        self._prewarming = False
 
     def show(self, level_file: str = "", monitor: str | None = None,
              point: tuple[int, int] | None = None,
@@ -119,17 +147,43 @@ class HUD:
         Resident overlays only. One spawned per recording takes its whole
         process start to appear, so showing it early would not be early.
         True when the order was sent. Never raises.
+
+        And never waits. This is on the path to the microphone, so it must not
+        cost the microphone anything. The lock is held across the overlay's
+        process start, which on a machine that scans every new process can be
+        seconds, and a press that landed in that window would have sat here
+        with the microphone closed for the pill to appear on a screen that
+        cannot show it yet. When the lock is not free, or there is no overlay
+        running to tell, the dimmed pill is simply left out: the `show` that
+        follows the microphone does the same job, a moment later, and that one
+        is allowed to wait.
         """
         if not RESIDENT:
             return False
         try:
-            with self._lock:
+            if not self._lock.acquire(timeout=PREPARE_LOCK_WAIT_S):
+                log("[HUD] overlay is busy starting; the pill waits for the "
+                    "microphone")
+                return False
+            try:
+                if not self._alive():
+                    # Not started, or dead. Starting one here is the
+                    # microphone's wait; have one started on its own thread
+                    # and let the show find it.
+                    self.prewarm()
+                    return False
                 return self._command(
                     f"prepare {self._point_arg(point)} {int(stop_button)} "
                     f"{level_file}")
+            finally:
+                self._lock.release()
         except Exception as e:
             log(f"[HUD] could not prepare the overlay: {e}")
             return False
+
+    def _alive(self) -> bool:
+        """Whether a resident overlay process is running. Caller holds the lock."""
+        return bool(self._process and self._process.poll() is None)
 
     def _overlay_env(self, level_file, monitor=None, point=None,
                      stop_button=False):
@@ -324,17 +378,74 @@ class HUD:
         """
         if not RESIDENT:
             return
+        # No lock: this is called from the thread that is building the daemon
+        # and from the one starting a recording, and the lock is held across
+        # a process start. A racing read is fine - the worst it does is start
+        # a thread that finds the overlay already there.
+        process = self._process
+        if self._prewarming or (process and process.poll() is None):
+            return                      # started, or on its way
+        # Set before the thread exists, so that whatever waits on the overlay
+        # in the instant before it has been spawned does not read that as
+        # there never being one.
+        self._prewarming = True
 
         def work():
+            started = False
             try:
                 with self._lock:
-                    if self._resident_process():
-                        log("[HUD] overlay ready")
+                    started = self._resident_process() is not None
             except Exception as e:
                 log(f"[HUD] could not pre-start the overlay: {e}")
+            finally:
+                self._prewarming = False
+            if not started:
+                return
+            # Outside the lock: this is a wait, and anything that wants to
+            # command the overlay must not queue behind it.
+            try:
+                if self.wait_ready(READY_WAIT_S):
+                    log(f"[HUD] overlay ready, "
+                        f"{time.monotonic() - self._started_at:.1f}s "
+                        f"after it was started")
+                else:
+                    log("[HUD] overlay started but has not said it is ready")
+            except Exception as e:
+                log(f"[HUD] could not wait for the overlay: {e}")
 
         threading.Thread(target=work, daemon=True,
                          name="whisper-flow-hud-prewarm").start()
+
+    def wait_ready(self, timeout: float = READY_WAIT_S) -> bool:
+        """Wait until the resident overlay can take orders. True when it can.
+
+        Started is not ready. Popen returning says a process exists; the
+        overlay then loads the GTK runtime, builds its window and styles it,
+        and until that is done everything sent to it sits in the pipe. The
+        daemon used to log "overlay ready" at the first of those, which says
+        nothing about when the pill can actually appear.
+
+        Returns False without waiting out the timeout when there is nothing to
+        wait for - not resident, no overlay started or on its way, or one that
+        died. Safe to call from any thread, and takes no lock: a wait that
+        held it would be the thing that blocks the press.
+        """
+        if not RESIDENT:
+            return True
+        deadline = time.monotonic() + timeout
+        while True:
+            process, path = self._process, self._ready_path
+            if process is None:
+                if not self._prewarming:
+                    return False
+            elif process.poll() is not None:
+                return False
+            elif self._ready or (path and os.path.exists(path)):
+                self._ready = True
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(READY_POLL_S)
 
     def _command(self, line: str) -> bool:
         """Send one order to a resident overlay. False if there is not one.
@@ -369,6 +480,8 @@ class HUD:
 
         env = self._overlay_env("")
         env["WHISPER_FLOW_HUD_RESIDENT"] = "1"
+        self._ready = False
+        self._ready_path = None
         try:
             # Inside the guard, not before it. Making the log file is as able
             # to fail as starting the process is - a full disk fails here
@@ -378,8 +491,17 @@ class HUD:
                 suffix=".log", prefix="whisper-flow-hud-")
             os.close(fd)
             self._log_file = open(self._log_path, "a")
+            self._ready_path = self._log_path + READY_SUFFIX
+            env[READY_FILE_ENV] = self._ready_path
+            # Above normal on Windows. The overlay starts while the speech
+            # model is being read off the disk, the settings window is being
+            # built and the audio system is being probed, and it is the one of
+            # them somebody is waiting to see. It is idle between recordings,
+            # so the class costs nothing then, and while one is under way it
+            # keeps the waveform moving beside a transcriber that is not.
             flags = (CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-                     if IS_WINDOWS else 0)
+                     | ABOVE_NORMAL_PRIORITY_CLASS if IS_WINDOWS else 0)
+            self._started_at = time.monotonic()
             self._process = subprocess.Popen(
                 self._overlay_command(),
                 stdin=subprocess.PIPE,
@@ -554,8 +676,48 @@ class HUD:
                 pass
             self._log_file = None
         if self._log_path:
-            try:
-                os.unlink(self._log_path)
-            except OSError:
-                pass
+            for path in (self._log_path, self._log_path + READY_SUFFIX):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
             self._log_path = None
+        self._ready_path = None
+        self._ready = False
+
+
+# An overlay started before the daemon exists. See start_early.
+_early: "HUD | None" = None
+
+
+def start_early() -> None:
+    """Start the resident overlay as the process begins, not once it is built.
+
+    The overlay is the slowest thing the user waits on - a process start and
+    a cold load of the GTK runtime - and nothing it needs is the daemon's.
+    But it used to be started from inside the daemon, and the daemon is not
+    ready to start anything until its modules are imported and its three
+    WhisperFlow instances are built, each with its own PortAudio and its own
+    scan of every audio device. All of that ran first, with the overlay not
+    yet begun. Starting it before any of it means the two load at once.
+
+    `take_early` hands the supervisor over to the daemon when it is built, so
+    there is one overlay and one owner. Never raises; does nothing where the
+    overlay is not resident.
+    """
+    global _early
+    if not RESIDENT or _early is not None:
+        return
+    try:
+        overlay = HUD()
+        overlay.prewarm()
+        _early = overlay
+    except Exception as e:
+        log(f"[HUD] could not start the overlay early: {e}")
+
+
+def take_early() -> "HUD | None":
+    """The overlay start_early began, once; None if there is not one."""
+    global _early
+    overlay, _early = _early, None
+    return overlay

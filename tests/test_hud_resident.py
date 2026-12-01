@@ -98,6 +98,7 @@ def test_preparing_asks_for_nothing_when_there_is_no_resident_overlay(
 
 
 def test_preparing_never_raises(hud, monkeypatch):
+    _running(hud, monkeypatch)
     monkeypatch.setattr(hud, "_command",
                         Mock(side_effect=RuntimeError("pipe on fire")))
     assert hud.prepare("/tmp/levels") is False

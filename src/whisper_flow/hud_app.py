@@ -1963,6 +1963,17 @@ class HudWindow(Gtk.Window):
         cr.fill()
 
 
+def _post(callback, *args):
+    """Run an order on the main loop, ahead of the idle work.
+
+    Every order goes through here at the same priority, so they still run in
+    the order they were sent. GLib's idle default is the lowest priority there
+    is, below the frame timer and everything GDK queues, and a pill that was
+    asked for while the loop had anything else to do waited behind it.
+    """
+    GLib.idle_add(callback, *args, priority=GLib.PRIORITY_DEFAULT)
+
+
 def _command_loop(win: "HudWindow"):
     """Read daemon orders from stdin. End of stream means the daemon is
     gone, which is the guarantee a resident overlay is never left behind."""
@@ -1978,23 +1989,57 @@ def _command_loop(win: "HudWindow"):
                 _, _, rest = command.partition(" ")
                 point, _, rest = rest.partition(" ")
                 stop, _, path = rest.partition(" ")
+                path = path.strip()
+                # A press that came before this overlay was up is replayed
+                # from the pipe now, however long ago it was. If its recording
+                # has ended the daemon has already deleted the level file, and
+                # putting the pill up for it is a flash for nothing - the
+                # level thread would close it again the moment it looked.
+                if path and not os.path.exists(path):
+                    print(f"[HUD] ignoring {command.split(' ', 1)[0]}: that "
+                          f"recording is already over", flush=True)
+                    continue
                 # "prepare" is the same order sent at the key press, before
                 # the microphone is open; "show" follows once it is.
-                GLib.idle_add(win.begin_prepare if command.startswith("prepare")
-                              else win.begin_show, path.strip(),
-                              "" if point in ("", "-") else point,
-                              stop == "1")
+                _post(win.begin_prepare if command.startswith("prepare")
+                      else win.begin_show, path,
+                      "" if point in ("", "-") else point,
+                      stop == "1")
             elif command == "processing":
-                GLib.idle_add(win.begin_processing)
+                _post(win.begin_processing)
             elif command.startswith("toast "):
-                GLib.idle_add(win.begin_toast, command[6:].strip())
+                _post(win.begin_toast, command[6:].strip())
             elif command == "hide":
-                GLib.idle_add(win.begin_hide)
+                _post(win.begin_hide)
             elif command == "quit":
                 os._exit(0)
     except Exception:
         pass
     os._exit(0)
+
+
+# Where the daemon asked to be told the overlay is ready. Kept in step with
+# hud.READY_FILE_ENV, which is not imported: see PROCESSING_SUFFIX there.
+READY_FILE_ENV = "WHISPER_FLOW_HUD_READY_FILE"
+
+
+def _signal_ready() -> None:
+    """Tell the daemon this overlay can take orders.
+
+    A file, because a windowed frozen build has no stdout the daemon could
+    read - the overlay's prints reach hud.log through a tee and nowhere else.
+    Written once, after the window is built and the command thread is
+    reading; whatever was sent before that is already waiting in the pipe.
+    """
+    print(f"[HUD] ready {time.time():.6f}", flush=True)
+    path = os.environ.get(READY_FILE_ENV)
+    if not path:
+        return
+    try:
+        with open(path, "w") as marker:
+            marker.write(str(time.time()))
+    except OSError as e:
+        print(f"[HUD] could not leave the ready marker: {e}", flush=True)
 
 
 def _tee_hud_output() -> None:
@@ -2080,6 +2125,7 @@ def main() -> int:
         win.realize()
         threading.Thread(target=_command_loop, args=(win,), daemon=True,
                          name="whisper-flow-hud-commands").start()
+        _signal_ready()
     else:
         # A standalone label (WHISPER_FLOW_HUD_TEXT): the capsule shows
         # words for a few seconds and then the process leaves, no

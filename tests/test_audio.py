@@ -507,8 +507,8 @@ def test_a_soft_onset_on_an_open_stream_keeps_its_room_tone_lead_in(monkeypatch)
 
     frames = [frame(0)] * 4 + [frame(12)] * 5 + [frame(900)] * 3
     kept = rec._skip_cold_open_silence(frames)
-    # The three room-tone frames before the loud one stay; the zeros go.
-    assert len(kept) == 3 + 3
+    # The five room-tone frames before the loud one stay; the zeros go.
+    assert len(kept) == 5 + 3
     assert kept[0] == frame(12)
 
 

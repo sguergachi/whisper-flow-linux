@@ -924,6 +924,15 @@ class WhisperFlowDaemon:
         self.recording_thread = None
         self.is_recording = True
         self.current_mode = mode
+        # Which recording this is. A thread that outlives its cycle - wedged,
+        # then force-stopped by the watchdog - must not tear down the NEXT
+        # cycle when it finally reaches its cleanup. See _record_audio_thread.
+        self._recording_gen = getattr(self, "_recording_gen", 0) + 1
+        generation = self._recording_gen
+        try:
+            self._get_app_for_mode(mode).audio_recorder.cancel_requested = False
+        except Exception:
+            pass
         self.stop_recording_event = threading.Event()
         self.recording_start_time = time.time()
 
@@ -972,7 +981,7 @@ class WhisperFlowDaemon:
             # Start recording thread
             self.recording_thread = threading.Thread(
                 target=self._record_audio_thread,
-                args=(mode,),
+                args=(mode, generation),
                 daemon=True,
                 name=f"WhisperFlow-Recording-{mode}",
             )
@@ -1031,10 +1040,17 @@ class WhisperFlowDaemon:
         self._level_file = None
         self.hud.clear_processing(level_file)
         self.hud.clear_stop_marker(level_file)
-        try:
-            os.unlink(level_file)
-        except OSError:
-            pass
+        # The overlay opens this file every poll and the recorder opens it for
+        # every frame; Windows will not delete a file somebody has open, so one
+        # failed unlink leaked it. Give them a moment to let go.
+        for _ in range(10):
+            try:
+                os.unlink(level_file)
+                break
+            except FileNotFoundError:
+                break
+            except OSError:
+                time.sleep(0.02)
 
     def _release_stuck_modifiers(self) -> None:
         """Drop any modifier the typing path is still holding down.
@@ -1254,7 +1270,7 @@ class WhisperFlowDaemon:
             log(f"[DAEMON] CLI fallback failed: {ce}")
         return None
 
-    def _record_audio_thread(self, mode: str):
+    def _record_audio_thread(self, mode: str, generation: int | None = None):
         """Handle audio recording in a separate thread with timeout protection."""
         log(f"[DAEMON] Recording thread started for mode: {mode}")
         app_for_mode = None
@@ -1264,6 +1280,7 @@ class WhisperFlowDaemon:
         try:
             app = self._get_app_for_mode(mode)
             app._undelivered_transcript = None
+            app._discarded = False
             app_for_mode = app
             log(f"[DAEMON] Using app instance for mode: {mode}")
             orig_transcribe = app.transcription_service.transcribe_audio
@@ -1349,8 +1366,14 @@ class WhisperFlowDaemon:
                         # retry will happen on the *next* hotkey. But we can
                         # at least fix the state so the next press works.
                         self.notify("Engine was down — revived on CPU, press again")
-                log(f"[DAEMON] Recording failed for mode: {mode}")
-                if mode not in ("auto_transcribe", "command"):
+                discarded = bool(getattr(app, "_discarded", False))
+                log(f"[DAEMON] Recording "
+                    f"{'discarded' if discarded else 'failed'} for mode: {mode}")
+                # Nothing went wrong when a tap was too short, nobody spoke,
+                # or Escape cancelled it. A failure report copies diagnostics
+                # over whatever the user had on the clipboard and says the
+                # recording failed.
+                if mode not in ("auto_transcribe", "command") and not discarded:
                     transcript = getattr(app, "_undelivered_transcript", None)
                     if isinstance(transcript, str) and transcript:
                         self._report_failure(f"Recording failed ({mode})",
@@ -1371,6 +1394,14 @@ class WhisperFlowDaemon:
                 except Exception:
                     pass
             log(f"[DAEMON] Recording thread finishing for mode: {mode}")
+            if (generation is not None
+                    and generation != getattr(self, "_recording_gen", generation)):
+                # Another recording has begun since this one was force-stopped.
+                # Everything below is state for THAT one now: stopping it or
+                # releasing its lock and overlay from here ended it at once.
+                log("[DAEMON] this recording was superseded; leaving the "
+                    "new one alone")
+                return
             self._stop_recording()
             # Again, after the last of the text has been typed: the closing
             # tail goes in long after the recording stopped, and it releases
@@ -1396,6 +1427,14 @@ class WhisperFlowDaemon:
             return
 
         log("[DAEMON] Canceling current recording")
+        # Before the stop: the recorder looks at this once the stop lands, and
+        # discards what it has instead of handing it on to be transcribed and
+        # typed - which is what stopping alone did.
+        try:
+            self._get_app_for_mode(self.current_mode).audio_recorder \
+                .cancel_requested = True
+        except Exception as e:
+            log(f"[DAEMON] could not mark the recording cancelled: {e}")
         # Force-reset hotkey state to prevent stuck modifiers
         self.hotkey_manager.force_reset()
         self._stop_recording()

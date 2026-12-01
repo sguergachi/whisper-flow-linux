@@ -166,7 +166,12 @@ def test_priming_chooses_the_device_so_the_first_press_does_not(primable):
 
 # ------------------------------------------------------------- hot microphone
 @pytest.fixture
-def hot(primable):
+def hot(primable, monkeypatch):
+    import whisper_flow.audio as audio_module
+
+    # Held ready on Windows, where the same device may be opened by every
+    # recorder; elsewhere it is off. The tests exercise the holding itself.
+    monkeypatch.setattr(audio_module, "HOT_MIC_ANYWHERE", True)
     primable.config.keep_mic_hot = True
     primable._warm_timer = None
     return primable
@@ -744,3 +749,88 @@ def test_a_truncated_default_still_finds_its_wasapi_twin(recorder, monkeypatch):
 
     assert recorder._input_device_index() == 17, (
         "the truncated default did not match its own WASAPI entry")
+
+
+# ---------------------------------------------- the capture side's races
+def test_the_microphone_is_only_held_hot_where_that_is_safe(primable, monkeypatch):
+    """A raw ALSA hw: device is exclusive; three held streams would starve
+    the recorder that wants it."""
+    import whisper_flow.audio as audio_module
+
+    primable.config.keep_mic_hot = True
+    monkeypatch.setattr(audio_module, "HOT_MIC_ANYWHERE", False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert primable._mic_hot() is False
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert primable._mic_hot() is True
+
+
+def test_a_rescan_leaves_the_audio_system_alone_during_a_recording(primable):
+    """Swapping it terminates every stream the old instance opened, a press
+    that landed after the caller's idle check included."""
+    primable._capturing = True
+    original = primable.pa
+    assert primable.refresh_devices(force=True) is False
+    assert primable.pa is original
+
+
+def test_priming_leaves_a_recording_to_its_own_stream(primable):
+    primable._capturing = True
+    primable.prime()
+    primable.pa.open.assert_not_called()
+
+
+def test_the_overlay_callback_does_not_hold_up_the_capture_loop(primable):
+    """It can block for as long as an overlay takes to start, with the stream
+    running and unread: the ring buffer overflows and audio is lost."""
+    import threading
+    import time
+
+    release = threading.Event()
+    done = threading.Event()
+
+    def slow():
+        release.wait(5)
+        done.set()
+
+    started = time.monotonic()
+    primable._fire_ready(slow)
+    assert time.monotonic() - started < 0.5      # returned at once
+    release.set()
+    assert done.wait(2)
+
+
+def test_a_failing_overlay_callback_is_contained(primable):
+    import time
+
+    def boom():
+        raise RuntimeError("overlay gone")
+
+    primable._fire_ready(boom)                  # must not raise
+    time.sleep(0.05)
+
+
+def test_audio_already_captured_is_taken_when_the_key_comes_up(primable):
+    """The last syllable can be sitting unread in the device's buffer."""
+    primable._capture_rate = 16000
+    primable.config.sample_rate = 16000
+    stream = Mock()
+    stream.get_read_available.side_effect = [480, 480, 0]
+    stream.read.return_value = b"\x01\x00" * 480
+    frames = []
+    primable._drain_pending(stream, 480, frames, None)
+    assert len(frames) == 2
+
+
+def test_draining_with_nothing_pending_adds_nothing(primable):
+    stream = Mock()
+    stream.get_read_available.return_value = 0
+    frames = []
+    primable._drain_pending(stream, 480, frames, None)
+    assert frames == []
+
+
+def test_a_stream_that_cannot_say_what_is_pending_is_left_alone(primable):
+    frames = []
+    primable._drain_pending(Mock(), 480, frames, None)      # a Mock answer
+    assert frames == []

@@ -365,6 +365,140 @@ def test_one_recorder_failing_to_prime_does_not_skip_the_rest(daemon):
     instance.auto_transcribe_app.audio_recorder.prime.assert_called_once()
 
 
+# --------------------------------------- cancel, discard, and a stale thread
+def _recording_instance(daemon):
+    instance, _ = daemon
+    instance.is_recording = True
+    instance.current_mode = "transcribe"
+    instance.hotkey_manager = Mock()
+    instance._stop_recording = Mock()
+    instance.transcribe_app = Mock()
+    return instance
+
+
+def test_escape_discards_the_recording_instead_of_transcribing_it(daemon):
+    """It used to stop and then type what had been said, which is not
+    cancelling."""
+    instance = _recording_instance(daemon)
+    instance.cancel_recording()
+    assert instance.transcribe_app.audio_recorder.cancel_requested is True
+    instance._stop_recording.assert_called_once()
+
+
+def test_a_recorder_that_was_cancelled_returns_nothing(monkeypatch, tmp_path):
+    from whisper_flow.audio import AudioRecorder
+
+    rec = AudioRecorder.__new__(AudioRecorder)
+    rec.cancel_requested = True
+    rec.config = Mock(sample_rate=16000, frame_ms=30, keep_mic_hot=False,
+                      max_recording_duration=300)
+    rec.pa = Mock()
+    rec._check_pyaudio = lambda: True
+    rec._reset_snr_latch = lambda: None
+    rec._open_input_stream = lambda chunk: Mock()
+    rec._keep_stream_warm = lambda *a: None
+    rec._drain_pending = lambda *a, **k: None
+    rec._read_audio_with_timeout = lambda *a, **k: b"\x01\x00" * 480
+    rec._write_level = lambda *a: None
+    rec._fire_ready = lambda cb: None
+    import threading
+    stop = threading.Event()
+    stop.set()
+    assert rec.record_push_to_talk("k", stop_event=stop) is None
+    assert rec._capturing is False          # always let go, whatever happened
+
+
+def test_a_discarded_recording_is_not_reported_as_a_failure(daemon, monkeypatch):
+    """A tap too short to speak in copied diagnostics over the clipboard and
+    said the recording failed."""
+    instance, _ = daemon
+    reports = []
+    app = Mock()
+    app.run_voice_flow_push_to_talk_live.side_effect = (
+        lambda *a, **k: setattr(app, "_discarded", True) or False)
+    app.run_voice_flow_push_to_talk_daemon = app.run_voice_flow_push_to_talk_live
+    instance._get_app_for_mode = lambda mode: app
+    instance._healing_transcribe = lambda a: Mock()
+    instance._report_failure = lambda *a, **k: reports.append(a)
+    instance._stop_recording = lambda: None
+    instance._release_stuck_modifiers = lambda: None
+    instance._finish_processing = lambda mode: None
+    instance.config = Mock(live_transcription=False)
+    instance.backend = Mock()
+    instance.backend._process = None
+    instance.backend.cli_mode.return_value = False
+    instance._ensure_backend_running = lambda **k: False
+    instance.hotkey_manager.input_status.return_value = {}
+    instance.stop_recording_event = None
+    instance._record_audio_thread("transcribe")
+    assert reports == []
+
+
+def test_a_recording_that_really_failed_is_still_reported(daemon):
+    instance, _ = daemon
+    reports = []
+    app = Mock()
+    app._discarded = False
+    app.run_voice_flow_push_to_talk_daemon.return_value = False
+    instance._get_app_for_mode = lambda mode: app
+    instance._healing_transcribe = lambda a: Mock()
+    instance._report_failure = lambda *a, **k: reports.append(a)
+    instance._stop_recording = lambda: None
+    instance._release_stuck_modifiers = lambda: None
+    instance._finish_processing = lambda mode: None
+    instance.config = Mock(live_transcription=False)
+    instance.backend = Mock()
+    instance.backend._process = None
+    instance.backend.cli_mode.return_value = False
+    instance._ensure_backend_running = lambda **k: False
+    instance.hotkey_manager.input_status.return_value = {}
+    instance._record_audio_thread("transcribe")
+    assert len(reports) == 1
+
+
+def test_a_stale_thread_does_not_tear_down_the_next_recording(daemon):
+    """The watchdog force-stopped it, a new recording began, and then the old
+    thread reached its cleanup and stopped that one - and released its lock
+    and its overlay."""
+    instance, _ = daemon
+    stopped, finished = [], []
+    app = Mock()
+    app.run_voice_flow_push_to_talk_daemon.return_value = True
+    instance._get_app_for_mode = lambda mode: app
+    instance._healing_transcribe = lambda a: Mock()
+    instance._report_failure = lambda *a, **k: None
+    instance._stop_recording = lambda: stopped.append(1)
+    instance._release_stuck_modifiers = lambda: None
+    instance._finish_processing = lambda mode: finished.append(1)
+    instance.config = Mock(live_transcription=False)
+    instance.backend = Mock()
+    instance.backend.cli_mode.return_value = False
+    instance.hotkey_manager.input_status.return_value = {}
+    instance._recording_gen = 7             # a newer recording has begun
+    instance._record_audio_thread("transcribe", 6)
+    assert stopped == [] and finished == []
+
+
+def test_the_current_recording_still_cleans_up_after_itself(daemon):
+    instance, _ = daemon
+    stopped, finished = [], []
+    app = Mock()
+    app.run_voice_flow_push_to_talk_daemon.return_value = True
+    instance._get_app_for_mode = lambda mode: app
+    instance._healing_transcribe = lambda a: Mock()
+    instance._report_failure = lambda *a, **k: None
+    instance._stop_recording = lambda: stopped.append(1)
+    instance._release_stuck_modifiers = lambda: None
+    instance._finish_processing = lambda mode: finished.append(1)
+    instance.config = Mock(live_transcription=False)
+    instance.backend = Mock()
+    instance.backend.cli_mode.return_value = False
+    instance.hotkey_manager.input_status.return_value = {}
+    instance._recording_gen = 7
+    instance._record_audio_thread("transcribe", 7)
+    assert stopped == [1] and finished == [1]
+
+
 # --------------------------------------------------------- the overlay source
 def _hud_app_source() -> str:
     return (Path(__file__).resolve().parents[1]

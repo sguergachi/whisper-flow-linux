@@ -63,7 +63,7 @@ MAX_READ_ERRORS = 25
 
 # Frames (30ms each) kept ahead of the first signal when the cold-open silence
 # is cut. See _skip_cold_open_silence.
-COLD_OPEN_LEAD_FRAMES = 3
+COLD_OPEN_LEAD_FRAMES = 8
 # Mean amplitude a frame needs to count as room tone rather than the device's
 # digital silence or warm-up ramp.
 ROOM_TONE_MIN_LEVEL = 4.0
@@ -73,6 +73,12 @@ READ_ERROR_PAUSE_S = 0.02
 # resident speech worker refuses more than ten minutes of audio outright, and
 # a deterministic refusal is retried and then loses the whole utterance.
 MAX_UTTERANCE_SECONDS = 590.0
+
+# The microphone is held ready between recordings only where that is safe to do
+# from three recorders at once: Windows (WASAPI shared mode) opens the same
+# device as often as asked. Elsewhere a raw ALSA hw: device is exclusive, and
+# three held streams would starve the one trying to record.
+HOT_MIC_ANYWHERE = False
 
 # Kept either side of the speech when silence is trimmed. A voice detector
 # marks the frame a word becomes audible, not the frame it began, so cutting
@@ -676,6 +682,12 @@ class AudioRecorder:
         try:
             if pyaudio is None:
                 return False
+            if getattr(self, "_capturing", False):
+                # Swapping self.pa terminates the old instance, and every
+                # stream it opened with it: a press that landed after the
+                # caller's idle check would have its recording cut out from
+                # under it.
+                return False
             if self.pa is None:
                 try:
                     with suppress_alsa_warnings():
@@ -861,7 +873,8 @@ class AudioRecorder:
         stand-in) answers every attribute with something truthy, and must not
         turn this on by accident.
         """
-        return getattr(self.config, "keep_mic_hot", False) is True
+        return (getattr(self.config, "keep_mic_hot", False) is True
+                and (sys.platform == "win32" or HOT_MIC_ANYWHERE))
 
     def prime(self) -> None:
         """Do a first open's cold work now, so the first press does not.
@@ -880,6 +893,8 @@ class AudioRecorder:
         """
         if pyaudio is None or self.pa is None:
             return
+        if getattr(self, "_capturing", False):
+            return                  # a recording is using it; it keeps the stream
         started = time.monotonic()
         try:
             chunk = int(self.config.sample_rate * self.config.frame_ms / 1000)
@@ -1061,7 +1076,19 @@ class AudioRecorder:
             # Level reporting is cosmetic; never let it break a recording.
             pass
 
-    def record_push_to_talk(
+    def record_push_to_talk(self, *args, **kwargs):
+        """Record until the stop event; see _record_push_to_talk.
+
+        Marks the recorder as capturing for the whole of it, so a device
+        rescan or a priming open cannot swap the audio system underneath.
+        """
+        self._capturing = True
+        try:
+            return self._record_push_to_talk(*args, **kwargs)
+        finally:
+            self._capturing = False
+
+    def _record_push_to_talk(
         self,
         stop_key: str,
         stop_event=None,
@@ -1113,11 +1140,7 @@ class AudioRecorder:
 
             log(f"[AUDIO] capture stream open in "
                 f"{(time.monotonic() - opened_at) * 1000:.0f}ms")
-            if on_ready:
-                try:
-                    on_ready()
-                except Exception as e:
-                    log(f"[AUDIO] on_ready failed: {e}")
+            self._fire_ready(on_ready)
 
             frames = []
             stop_flag = {"stop": False}
@@ -1179,10 +1202,19 @@ class AudioRecorder:
                         except Exception as e:
                             log(f"[AUDIO] on_tick error: {e}")
 
+                if read_errors == 0:
+                    self._drain_pending(stream, chunk, frames, level_file)
             finally:
                 # Keep it open briefly rather than closing: reopening is the
                 # whole delay between the hotkey and the microphone being live.
                 self._keep_stream_warm(stream, chunk)
+
+            if getattr(self, "cancel_requested", False):
+                # Escape: discard it. Stopping and then transcribing and typing
+                # what was said is the opposite of cancelling.
+                log("[AUDIO] recording cancelled; discarding it")
+                os.unlink(output_path)
+                return None
 
             # Discard taps too short to contain speech - whisper hallucinates
             # text from a fraction of a second of audio.
@@ -1230,7 +1262,15 @@ class AudioRecorder:
                 pass
             return None
 
-    def record_until_silence(
+    def record_until_silence(self, *args, **kwargs):
+        """Record until silence; see _record_until_silence."""
+        self._capturing = True
+        try:
+            return self._record_until_silence(*args, **kwargs)
+        finally:
+            self._capturing = False
+
+    def _record_until_silence(
         self,
         silence_duration: float,
         stop_event=None,
@@ -1273,17 +1313,13 @@ class AudioRecorder:
 
         try:
             stream = self._open_input_stream(chunk)
-            if on_ready:
-                try:
-                    on_ready()
-                except Exception as e:
-                    log(f"[AUDIO] on_ready failed: {e}")
+            self._fire_ready(on_ready)
 
             frames = []
             # Per recording, not per recorder: this one adapts to the room as
             # it listens, and the room it adapted to last time is not this one.
             vad = self._new_vad()
-            started_at = time.time()
+            started_at = time.monotonic()
             last_voice_time = started_at
             stop_flag = {"stop": False}
             recording_started = False
@@ -1296,7 +1332,7 @@ class AudioRecorder:
                         stop_flag["stop"] = True
                         break
 
-                    if time.time() - started_at > max_duration:
+                    if time.monotonic() - started_at > max_duration:
                         log(f"[AUDIO] auto-stop hit max duration "
                             f"({max_duration:g}s)")
                         stop_flag["stop"] = True
@@ -1329,12 +1365,12 @@ class AudioRecorder:
                         voiced = False
 
                     if voiced:
-                        last_voice_time = time.time()
+                        last_voice_time = time.monotonic()
                         if not recording_started:
                             recording_started = True
                             log("Voice detected, recording...")
                     elif recording_started and (
-                        time.time() - last_voice_time > silence_duration
+                        time.monotonic() - last_voice_time > silence_duration
                     ):
                         # Stop recording after silence duration
                         log(
@@ -1344,7 +1380,7 @@ class AudioRecorder:
                         break
                     elif (
                         not recording_started
-                        and time.time() - started_at
+                        and time.monotonic() - started_at
                         > max(silence_duration + 2.0, 5.0)
                     ):
                         # No speech after the HUD has been up long enough to
@@ -1360,12 +1396,17 @@ class AudioRecorder:
                 # rather than paying to reopen the microphone next time.
                 self._keep_stream_warm(stream, chunk)
 
+            if getattr(self, "cancel_requested", False):
+                log("[AUDIO] recording cancelled; discarding it")
+                os.unlink(output_path)
+                return None
+
             # Save the recorded audio
             if frames and recording_started:
                 self._save_wav_file(output_path, frames)
-                self._note_capture_result(frames, time.time() - started_at)
+                self._note_capture_result(frames, time.monotonic() - started_at)
                 return output_path
-            self._note_capture_result(frames, time.time() - started_at)
+            self._note_capture_result(frames, time.monotonic() - started_at)
             os.unlink(output_path)
             return None
 
@@ -1670,6 +1711,52 @@ class AudioRecorder:
         # Convert back to int16 and then to bytes
         speeded_audio = speeded_audio.astype(np.int16)
         return [speeded_audio.tobytes()]
+
+    @staticmethod
+    def _fire_ready(on_ready) -> None:
+        """Tell the caller the microphone is capturing, without making the
+        capture loop wait for the answer.
+
+        The stream is running and nothing is reading it yet. What the caller
+        does with this - putting the overlay up - can block on a lock for as
+        long as an overlay takes to start, and a ring buffer that nobody
+        drains overflows: the recording would be its first words, a hole, and
+        the rest. So it runs beside the loop, which starts reading at once.
+        """
+        if not on_ready:
+            return
+
+        def run():
+            try:
+                on_ready()
+            except Exception as e:
+                log(f"[AUDIO] on_ready failed: {e}")
+
+        threading.Thread(target=run, daemon=True,
+                         name="whisper-flow-on-ready").start()
+
+    def _drain_pending(self, stream, chunk: int, frames: list,
+                       level_file, limit: int = 8) -> None:
+        """Take what the device has already captured, after the key came up.
+
+        The loop notices the stop at the top of its next pass, and a buffer
+        period or more of the last syllable can be sitting unread; stopping
+        the stream throws it away. Bounded, and never raises.
+        """
+        try:
+            rate = getattr(self, "_capture_rate", self.config.sample_rate)
+            need = self._capture_frames(chunk, rate)
+            for _ in range(limit):
+                available = stream.get_read_available()
+                if not isinstance(available, int) or available < need:
+                    break
+                buf = self._read_audio_with_timeout(stream, chunk)
+                if buf is None:
+                    break
+                frames.append(buf)
+                self._write_level(level_file, buf)
+        except Exception:
+            pass
 
     def _check_pyaudio(self) -> bool:
         """Check if PyAudio is available.

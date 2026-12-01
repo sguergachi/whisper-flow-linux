@@ -507,6 +507,8 @@ class WhisperFlow:
                 stop_key, stop_event, level_file=level_file, on_ready=on_ready)
 
             if not audio_file:
+                # Too short, silent, or cancelled: not a failure to report.
+                self._discarded = True
                 log("No audio recorded")
                 return False
 
@@ -572,6 +574,7 @@ class WhisperFlow:
             )
 
             if not audio_file:
+                self._discarded = True
                 live.stop()
                 log("No audio recorded")
                 return False

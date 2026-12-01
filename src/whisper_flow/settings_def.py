@@ -126,6 +126,11 @@ FIELDS = (
     Field("mic_device_index", "MIC_DEVICE_INDEX", "Device",
           "Dictation", "choice",   # choices filled in from the device list
           group="Microphone"),
+    Field("keep_mic_hot", "WHISPER_FLOW_KEEP_MIC_HOT",
+          "Keep microphone ready", "Dictation", "bool",
+          help="Starts instantly; the mic stays reserved (not recording) "
+               "while idle",
+          group="Microphone"),
     Field("smart_voice_amplification",
           "WHISPER_FLOW_SMART_VOICE_AMPLIFICATION",
           "Smart voice amplification", "Dictation", "bool",

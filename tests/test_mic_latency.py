@@ -164,6 +164,83 @@ def test_priming_chooses_the_device_so_the_first_press_does_not(primable):
     assert primable._devices_logged is True
 
 
+# ------------------------------------------------------------- hot microphone
+@pytest.fixture
+def hot(primable):
+    primable.config.keep_mic_hot = True
+    primable._warm_timer = None
+    return primable
+
+
+def test_a_hot_microphone_is_held_after_priming(hot):
+    """The first press then only has to start a stream, not build one."""
+    stream = Mock()
+    hot.pa.open.return_value = stream
+    hot.prime()
+    assert hot._warm_stream is stream
+    stream.close.assert_not_called()
+    assert hot.pa.open.call_args.kwargs["start"] is False
+
+
+def test_a_hot_microphone_never_arms_the_idle_release(hot):
+    hot.pa.open.return_value = Mock()
+    hot.prime()
+    assert hot._warm_timer is None
+
+
+def test_the_first_press_starts_the_held_stream_instead_of_opening_one(hot):
+    stream = Mock()
+    stream.is_active.return_value = False
+    hot.pa.open.return_value = stream
+    hot.prime()
+    hot.pa.open.reset_mock()
+    assert hot._open_input_stream(480) is stream
+    stream.start_stream.assert_called_once()
+    hot.pa.open.assert_not_called()
+
+
+def test_a_hot_microphone_is_held_again_after_each_recording(hot):
+    stream = Mock()
+    hot._keep_stream_warm(stream, 480)
+    assert hot._warm_stream is stream
+    assert hot._warm_timer is None
+    stream.stop_stream.assert_called_once()    # held stopped, not capturing
+
+
+def test_a_cooled_microphone_still_lets_go_after_idle(primable):
+    """Off is the old behaviour: released, so the indicator goes dark."""
+    primable.config.keep_mic_hot = False
+    stream = Mock()
+    primable._keep_stream_warm(stream, 480)
+    try:
+        assert primable._warm_timer is not None
+    finally:
+        primable._warm_timer.cancel()
+
+
+def test_a_config_that_is_not_real_never_turns_the_microphone_hot(primable):
+    """A stand-in config answers every attribute with something truthy."""
+    assert primable._mic_hot() is False
+
+
+def test_a_dropped_hot_stream_is_closed_and_forgotten(hot):
+    stream = Mock()
+    hot.pa.open.return_value = stream
+    hot.prime()
+    hot.drop_warm_stream()
+    stream.close.assert_called_once()
+    assert hot._warm_stream is None
+
+
+def test_priming_again_after_a_drop_makes_it_hot_again(hot):
+    hot.pa.open.side_effect = [Mock(), Mock()]
+    hot.prime()
+    first = hot._warm_stream
+    hot.drop_warm_stream()
+    hot.prime()
+    assert hot._warm_stream is not None and hot._warm_stream is not first
+
+
 # -------------------------------------------------------------- warm stream
 def test_a_warm_stream_is_reused_instead_of_reopened(recorder):
     warm = Mock()

@@ -830,6 +830,15 @@ class AudioRecorder:
                     **extra,
                 )
 
+    def _mic_hot(self) -> bool:
+        """Whether the microphone is to be kept initialised between recordings.
+
+        `is True`, not truthiness: a config that is not a real one (a test's
+        stand-in) answers every attribute with something truthy, and must not
+        turn this on by accident.
+        """
+        return getattr(self.config, "keep_mic_hot", False) is True
+
     def prime(self) -> None:
         """Do a first open's cold work now, so the first press does not.
 
@@ -854,9 +863,15 @@ class AudioRecorder:
                 if self._warm_stream is not None:
                     return          # a recording got there first
                 stream = self._open_fresh_stream(chunk, start=False)
-            self._close_stream(stream)
+            if self._mic_hot():
+                # Kept, initialised and stopped: the first press then only
+                # has to start it.
+                self._store_warm(stream, chunk)
+            else:
+                self._close_stream(stream)
             log(f"[AUDIO] primed the capture path in "
-                f"{(time.monotonic() - started) * 1000:.0f}ms")
+                f"{(time.monotonic() - started) * 1000:.0f}ms"
+                f"{' and holding it ready' if self._mic_hot() else ''}")
         except Exception as e:
             log(f"[AUDIO] could not prime the capture path: {e}")
 
@@ -869,7 +884,10 @@ class AudioRecorder:
         except Exception:
             self._close_stream(stream)
             return
+        self._store_warm(stream, chunk)
 
+    def _store_warm(self, stream, chunk: int) -> None:
+        """Hold an initialised, stopped stream for the next recording."""
         with self._stream_lock:
             previous, self._warm_stream = self._warm_stream, stream
             self._warm_chunk = chunk
@@ -879,16 +897,26 @@ class AudioRecorder:
             self._warm_device = getattr(self, "_last_open_device", None)
             if self._warm_timer is not None:
                 self._warm_timer.cancel()
-            # The timer carries the stream it was scheduled for. Cancelling a
-            # timer that has already begun firing does nothing, and without
-            # the identity check that stale firing would close the stream a
-            # newer recording just stored here, and clobber the new timer's
-            # bookkeeping with it.
-            self._warm_timer = threading.Timer(
-                MIC_KEEP_WARM_SECONDS, self._release_warm_stream, args=(stream,))
-            self._warm_timer.daemon = True
-            self._warm_timer.start()
+                self._warm_timer = None
+            # Hot: no timer, held until it is dropped for a device change.
+            if not self._mic_hot():
+                self._arm_release_timer(stream)
         self._close_stream(previous)
+
+    def _arm_release_timer(self, stream) -> None:
+        """Let go of the microphone after MIC_KEEP_WARM_SECONDS idle.
+
+        Caller holds _stream_lock.
+
+        The timer carries the stream it was scheduled for. Cancelling a timer
+        that has already begun firing does nothing, and without the identity
+        check that stale firing would close the stream a newer recording just
+        stored here, and clobber the new timer's bookkeeping with it.
+        """
+        self._warm_timer = threading.Timer(
+            MIC_KEEP_WARM_SECONDS, self._release_warm_stream, args=(stream,))
+        self._warm_timer.daemon = True
+        self._warm_timer.start()
 
     def _release_warm_stream(self, expected=None) -> None:
         with self._stream_lock:

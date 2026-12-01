@@ -227,6 +227,21 @@ class Config(BaseSettings):
         description="Type text as you speak instead of all at once on release",
         env="WHISPER_FLOW_LIVE_TRANSCRIPTION",
     )
+    keep_mic_hot: bool = Field(
+        # Opening the capture stream is most of the wait between pressing the
+        # hotkey and being able to speak, and the first open of a session is
+        # the slowest. Held open and stopped between recordings, a press only
+        # has to start it.
+        #
+        # On by default because the whole job of this app is to be ready when
+        # asked. The cost is that the microphone stays reserved while idle
+        # (it is not capturing - nothing is read or kept - but another app
+        # wanting it exclusively will find it taken). Off releases it ninety
+        # seconds after each recording, as before.
+        default=True,
+        description="Keep the microphone initialised so dictation starts at once",
+        env="WHISPER_FLOW_KEEP_MIC_HOT",
+    )
     live_interval: float = Field(
         default=0.9,
         description="Seconds between live transcription passes",

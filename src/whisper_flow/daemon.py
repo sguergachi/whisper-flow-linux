@@ -3106,6 +3106,9 @@ Use 'whisper-flow stop' to exit daemon
                                 app.audio_recorder.refresh_devices(force=True)
                             except Exception:
                                 pass
+                        # The held stream went with the old enumeration; a
+                        # hot microphone is hot again for the new one.
+                        self.prewarm_microphone()
                 except Exception:
                     pass
         except Exception:
@@ -3142,6 +3145,8 @@ Use 'whisper-flow stop' to exit daemon
                 app.audio_recorder.drop_warm_stream()
             except Exception:
                 pass
+        # Hot again, on the microphone that is now the default.
+        self.prewarm_microphone()
         log(f"[AUDIO] input switched (default {old_default!r} -> "
             f"{new_default!r}); next recording uses the new microphone")
         try:

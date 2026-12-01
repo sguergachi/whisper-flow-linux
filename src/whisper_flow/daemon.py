@@ -678,6 +678,7 @@ class WhisperFlowDaemon:
         # the audio system's cold start; nobody should be waiting on that
         # with their finger on the hotkey.
         self.prewarm_microphone()
+        self._start_meeting_watch()
         # The same for the settings window, which costs far more to open
         # than the overlay does and is opened from a menu nobody expects
         # to wait three seconds for.
@@ -704,6 +705,48 @@ class WhisperFlowDaemon:
 
         threading.Thread(target=work, daemon=True,
                          name="whisper-flow-mic-prime").start()
+
+    MEETING_POLL_S = 3.0
+
+    def _start_meeting_watch(self) -> None:
+        """While another app uses the microphone, hold nothing ready.
+
+        Only where the microphone is held at all: Windows, Keep mic ready on.
+        """
+        if sys.platform != "win32" or getattr(
+                self.config, "keep_mic_hot", False) is not True:
+            return
+        threading.Thread(target=self._watch_meetings, daemon=True,
+                         name="whisper-flow-meetings").start()
+
+    def _watch_meetings(self) -> None:
+        from . import mic_in_use
+
+        yielded = False
+        while True:                     # a daemon thread: ends with the app
+            try:
+                others = mic_in_use.other_apps_using_microphone()
+                if others and not yielded:
+                    yielded = True
+                    log(f"[AUDIO] {', '.join(others)} is using the microphone; "
+                        f"not holding it until that ends")
+                    self._each_recorder("yield_microphone")
+                elif not others and yielded and not self.is_recording:
+                    yielded = False
+                    log("[AUDIO] the other app let the microphone go; "
+                        "holding it ready again")
+                    self._each_recorder("reclaim_microphone")
+            except Exception as e:
+                log(f"[AUDIO] meeting check failed: {e}")
+            time.sleep(self.MEETING_POLL_S)
+
+    def _each_recorder(self, method: str) -> None:
+        for app in (self.transcribe_app, self.auto_transcribe_app,
+                    self.command_app):
+            try:
+                getattr(app.audio_recorder, method)()
+            except Exception as e:
+                log(f"[AUDIO] {method} failed: {e}")
 
     def _is_processing(self) -> bool:
         """Check if system is currently processing a request."""

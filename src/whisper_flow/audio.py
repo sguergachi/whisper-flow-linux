@@ -2,6 +2,7 @@
 
 import contextlib
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -76,6 +77,13 @@ MAX_UTTERANCE_SECONDS = 590.0
 # device as often as asked. Elsewhere a raw ALSA hw: device is exclusive, and
 # three held streams would starve the one trying to record.
 HOT_MIC_ANYWHERE = False
+
+# A Bluetooth headset's microphone is never held. Windows switches the headset
+# into its hands-free profile - mono, call quality - while any app has that
+# microphone open, so holding it between dictations would leave music and
+# meeting audio at call quality the whole time. Windows names those endpoints
+# "Headset (... Hands-Free AG Audio)"; a wired or USB headset is held as usual.
+_BLUETOOTH_MIC = re.compile(r"hands-?free|bluetooth|\bAG Audio\b", re.IGNORECASE)
 
 # Kept either side of the speech when silence is trimmed. A voice detector
 # marks the frame a word becomes audible, not the frame it began, so cutting
@@ -298,6 +306,10 @@ class AudioRecorder:
         self._capture_rate = config.sample_rate
         self._warm_timer = None
         self._stream_lock = threading.Lock()
+        # Another app (a Teams or Zoom call) is using the microphone: hold
+        # nothing until it is done. See yield_microphone.
+        self._yielded = False
+        self._bluetooth_noted = False
         # Live low-SNR latch: once café/whisper conditions are seen mid-
         # dictation, stay on the rescue path for the rest of the utterance
         # (and the final pass re-checks the full clip retroactively).
@@ -881,6 +893,15 @@ class AudioRecorder:
             return
         if getattr(self, "_capturing", False):
             return                  # a recording is using it; it keeps the stream
+        if getattr(self, "_yielded", False):
+            return                  # another app has it; see yield_microphone
+        try:
+            # Not even opened for a moment: that alone flips a Bluetooth
+            # headset into hands-free mode.
+            if not self._holdable((self._input_device_index(), None)):
+                return
+        except Exception:
+            pass
         started = time.monotonic()
         try:
             chunk = int(self.config.sample_rate * self.config.frame_ms / 1000)
@@ -930,9 +951,57 @@ class AudioRecorder:
                 stream, chunk, getattr(self, "_last_open_device", None))
         self._close_stream(previous)
 
+    def _device_label(self, device) -> str:
+        """The real name of an opened device, the default included."""
+        index = device[0] if isinstance(device, tuple) else device
+        if index is not None:
+            return self._device_name(index)
+        try:
+            return str(self.pa.get_default_input_device_info().get("name", ""))
+        except Exception:
+            return ""
+
+    def _holdable(self, device) -> bool:
+        """Whether a stream on `device` may be kept open between dictations."""
+        if getattr(self, "_yielded", False):
+            return False
+        name = self._device_label(device)
+        if _BLUETOOTH_MIC.search(name):
+            if not getattr(self, "_bluetooth_noted", False):
+                self._bluetooth_noted = True
+                log(f"[AUDIO] {name} is a Bluetooth headset microphone; not "
+                    f"holding it between dictations (it would keep the "
+                    f"headset in hands-free mode)")
+            return False
+        return True
+
+    def yield_microphone(self) -> None:
+        """Let go of the held stream while another app uses the microphone.
+
+        Shared-mode capture does not block anyone, but a meeting is no time
+        to be holding the microphone for nothing. Dictation still works; it
+        opens the microphone fresh. Never raises.
+        """
+        with self._stream_lock:
+            self._yielded = True
+            stream, self._warm_stream = self._warm_stream, None
+            if self._warm_timer is not None:
+                self._warm_timer.cancel()
+                self._warm_timer = None
+            self._warm_device = None
+        self._close_stream(stream)
+
+    def reclaim_microphone(self) -> None:
+        """The other app is done: hold the microphone ready again."""
+        self._yielded = False
+        self.prime()
+
     def _store_warm_locked(self, stream, chunk: int, device):
         """Store the warm stream; the caller holds _stream_lock and closes
         what this returns, the stream it replaced."""
+        if not self._holdable(device):
+            self._close_stream(stream)
+            return None
         previous, self._warm_stream = self._warm_stream, stream
         self._warm_chunk = chunk
         # Bound to the device it was opened on: reusing it later must

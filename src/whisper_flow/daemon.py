@@ -915,13 +915,6 @@ class WhisperFlowDaemon:
         except Exception as e:
             log(f"[DAEMON] download check failed: {e}")
 
-        # A cold server takes ~20s to load a GPU model; blocking the hotkey
-        # on it meant push-to-talk started only after the user released the
-        # keys, then instantly stopped with 0 frames ("Recording failed").
-        # The mic opens immediately now and the server warms underneath; the
-        # closing pass retries the backend before transcribing.
-        self._warm_backend_for_recording()
-
         log(f"[DAEMON] Starting recording for mode: {mode}")
         # Clear the previous cycle's thread handle first. The watchdog treats
         # "recording, but the thread is not alive" as a crash, and between
@@ -963,6 +956,15 @@ class WhisperFlowDaemon:
                 self._hud_point = None
             self._mark_ptl("window centre")
 
+            # The pill goes up here - the first moment it has a level file
+            # and somewhere to be - and not from the recording thread, which
+            # starts after everything below: the tray icon swap, a thread
+            # start, and the backend check. None of that is the microphone's
+            # business or the pill's, and the press has been waiting for all
+            # of it with nothing on screen. Dimmed until the microphone is
+            # capturing; see _show_hud_now.
+            self._prepare_hud_now(mode)
+
             # Update tray icon to recording state
             if self.tray_icon:
                 self.tray_icon.icon = self.create_recording_icon()
@@ -975,6 +977,19 @@ class WhisperFlowDaemon:
                 name=f"WhisperFlow-Recording-{mode}",
             )
             self.recording_thread.start()
+
+            # A cold server takes ~20s to load a GPU model; blocking the hotkey
+            # on it meant push-to-talk started only after the user released the
+            # keys, then instantly stopped with 0 frames ("Recording failed").
+            # The mic opens immediately now and the server warms underneath; the
+            # closing pass retries the backend before transcribing.
+            #
+            # After the thread is going, not before it. It never waits for the
+            # server, but it does look for a model on disk, and the first press
+            # of a session is the one that lands while the speech model is
+            # being read off that same disk: a directory listing that queues
+            # behind it was on the path to both the pill and the microphone.
+            self._warm_backend_for_recording()
 
             if mode in ("auto_transcribe", "command"):
                 # The HUD shows a stop button for these modes; pressing it
@@ -1234,9 +1249,8 @@ class WhisperFlowDaemon:
         log(f"[DAEMON] Recording thread started for mode: {mode}")
         app_for_mode = None
         orig_transcribe = None
-        # Before anything that can take time, the microphone open included:
-        # the pill goes up now, dimmed, and lights when the mic is capturing.
-        self._prepare_hud_now(mode)
+        # The pill is already up, dimmed, from start_recording; it lights when
+        # the microphone is capturing.
         try:
             app = self._get_app_for_mode(mode)
             app._undelivered_transcript = None

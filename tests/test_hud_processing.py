@@ -278,19 +278,51 @@ def test_a_failed_prepare_never_stops_the_recording(daemon):
     instance._prepare_hud_now("transcribe")          # must not raise
 
 
-def test_the_recording_thread_prepares_before_it_does_anything_slow(daemon):
-    """First thing, ahead of the app lookup and the microphone."""
+def test_the_recording_thread_does_not_prepare_a_second_time(daemon):
+    """A second prepare would restart the fade on a pill already on screen."""
     instance, _ = daemon
-    order = []
-    instance._prepare_hud_now = lambda mode: order.append("prepare")
-    instance._get_app_for_mode = lambda mode: order.append("app") or (
+    instance._prepare_hud_now = lambda mode: pytest.fail("prepared twice")
+    instance._get_app_for_mode = lambda mode: (
         _ for _ in ()).throw(RuntimeError("stop here"))
     instance._report_failure = lambda *a, **k: None
     instance._stop_recording = lambda: None
     instance._release_stuck_modifiers = lambda: None
     instance._finish_processing = lambda mode: None
     instance._record_audio_thread("transcribe")
-    assert order[:2] == ["prepare", "app"]
+
+
+def test_the_press_prepares_before_the_slow_part_of_starting(daemon):
+    """The pill is asked for as soon as it has a level file and a place to be:
+    ahead of the tray icon swap, the thread start and the backend check."""
+    import threading
+    from unittest.mock import patch
+
+    instance, _ = daemon
+    instance.is_recording = False
+    instance.config = Mock()
+    instance.backend = Mock()
+    instance.backend.working_model.return_value = None
+    instance._ptl = None
+    instance.tray_icon = Mock()
+    order = []
+    instance._prepare_hud_now = lambda mode: order.append("prepare")
+    instance._warm_backend_for_recording = lambda: order.append("warm")
+    type(instance.tray_icon).icon = property(
+        lambda self: None, lambda self, value: order.append("icon"))
+    instance.create_recording_icon = lambda: object()
+    instance._get_app_for_mode = lambda mode: Mock()
+    instance._backend_alive_now = lambda: True
+
+    class FakeThread:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            order.append("thread")
+
+    with patch.object(threading, "Thread", FakeThread):
+        assert instance.start_recording("transcribe") is True
+    assert order == ["prepare", "icon", "thread", "warm"], order
 
 
 def test_the_show_that_follows_the_microphone_is_still_sent(daemon):

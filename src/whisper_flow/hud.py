@@ -107,6 +107,30 @@ class HUD:
         with self._lock:
             self._show_locked(level_file, monitor, point, stop_button)
 
+    def prepare(self, level_file: str = "", point: tuple[int, int] | None = None,
+                stop_button: bool = False) -> bool:
+        """Put the pill up now, dimmed, while the microphone is still opening.
+
+        Called the moment a recording is decided on, ahead of `show`, which
+        follows once the microphone is capturing and lights the same pill.
+        Opening a capture stream cold on Windows takes long enough that the
+        first press of a session looked like it had done nothing at all.
+
+        Resident overlays only. One spawned per recording takes its whole
+        process start to appear, so showing it early would not be early.
+        True when the order was sent. Never raises.
+        """
+        if not RESIDENT:
+            return False
+        try:
+            with self._lock:
+                return self._command(
+                    f"prepare {self._point_arg(point)} {int(stop_button)} "
+                    f"{level_file}")
+        except Exception as e:
+            log(f"[HUD] could not prepare the overlay: {e}")
+            return False
+
     def _overlay_env(self, level_file, monitor=None, point=None,
                      stop_button=False):
         """Environment for the overlay process."""

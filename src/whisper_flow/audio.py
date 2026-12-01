@@ -773,6 +773,17 @@ class AudioRecorder:
                     log(f"[AUDIO] warm stream unusable: {e}")
                     self._close_stream(warm)
 
+        return self._open_fresh_stream(chunk)
+
+    def _open_fresh_stream(self, chunk: int, start: bool = True):
+        """Open a capture stream from nothing: choose the device, then open it.
+
+        `start=False` initialises the stream without capturing, which is all
+        priming wants - the cost of a cold open is in activating the
+        endpoint, and an unstarted stream does not light the microphone-in-use
+        indicator.
+        """
+        extra = {} if start else {"start": False}
         self.log_input_devices()
         device = self._input_device_index()
         capture_rate = self._native_rate(device)
@@ -789,6 +800,7 @@ class AudioRecorder:
                     input_device_index=device,
                     input=True,
                     frames_per_buffer=self._capture_frames(chunk, capture_rate),
+                    **extra,
                 )
             self._capture_rate = capture_rate
             if capture_rate != self.config.sample_rate:
@@ -815,7 +827,38 @@ class AudioRecorder:
                     input_device_index=None,
                     input=True,
                     frames_per_buffer=chunk,
+                    **extra,
                 )
+
+    def prime(self) -> None:
+        """Do a first open's cold work now, so the first press does not.
+
+        The first capture stream a process opens pays for everything the
+        later ones do not: PortAudio's device scan reaching WASAPI, the
+        endpoint being activated, the format probes that choose a device.
+        On Windows that was the whole wait between the first hotkey press of
+        a session and the microphone being live. Doing it once at startup,
+        off the hotkey path, leaves the first press with only the cheap part.
+
+        Opened and closed at once, never started: nothing is captured and
+        the microphone indicator stays dark. Holds the stream lock, so a
+        press that arrives meanwhile waits for the open it would have made
+        itself rather than racing it. Never raises.
+        """
+        if pyaudio is None or self.pa is None:
+            return
+        started = time.monotonic()
+        try:
+            chunk = int(self.config.sample_rate * self.config.frame_ms / 1000)
+            with self._stream_lock:
+                if self._warm_stream is not None:
+                    return          # a recording got there first
+                stream = self._open_fresh_stream(chunk, start=False)
+            self._close_stream(stream)
+            log(f"[AUDIO] primed the capture path in "
+                f"{(time.monotonic() - started) * 1000:.0f}ms")
+        except Exception as e:
+            log(f"[AUDIO] could not prime the capture path: {e}")
 
     def _keep_stream_warm(self, stream, chunk: int) -> None:
         """Hold a finished stream open briefly, then let the microphone go."""

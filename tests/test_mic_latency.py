@@ -96,6 +96,74 @@ def test_a_broken_host_api_query_does_not_stop_recording(recorder, monkeypatch):
     assert recorder._input_device_index() is None
 
 
+# ------------------------------------------------------------------ priming
+@pytest.fixture
+def primable(recorder, monkeypatch):
+    """A recorder that can open a stream, with the audio library stubbed."""
+    import threading
+
+    import whisper_flow.audio as audio_module
+
+    monkeypatch.setattr(audio_module, "pyaudio", Mock(paInt16=8))
+    monkeypatch.setattr(sys, "platform", "linux")
+    recorder._capture_rate = 16000
+    recorder._stream_lock = threading.Lock()
+    recorder.pa.get_default_input_device_info.return_value = {
+        "index": 0, "name": "Mic", "defaultSampleRate": 16000}
+    recorder.pa.get_device_count.return_value = 0
+    return recorder
+
+
+def test_priming_opens_the_stream_without_starting_it(primable):
+    """The cold cost is activating the endpoint. An unstarted stream pays it
+    without capturing, so the microphone indicator stays dark at login."""
+    stream = Mock()
+    primable.pa.open.return_value = stream
+    primable.prime()
+    assert primable.pa.open.call_args.kwargs["start"] is False
+    stream.close.assert_called_once()
+
+
+def test_a_real_open_does_not_ask_for_an_unstarted_stream(primable):
+    primable.pa.open.return_value = Mock()
+    primable._open_input_stream(480)
+    assert "start" not in primable.pa.open.call_args.kwargs
+
+
+def test_priming_leaves_nothing_held_and_nothing_warm(primable):
+    primable.pa.open.return_value = Mock()
+    primable.prime()
+    assert primable._warm_stream is None
+    assert primable._warm_timer is None
+
+
+def test_priming_defers_to_a_recording_that_got_there_first(primable):
+    primable._warm_stream = Mock()
+    primable.prime()
+    primable.pa.open.assert_not_called()
+
+
+def test_priming_failure_never_escapes(primable, monkeypatch):
+    primable.pa.open.side_effect = OSError("endpoint busy")
+    messages = []
+    monkeypatch.setattr("whisper_flow.audio.log", messages.append)
+    primable.prime()                     # must not raise
+    assert any("could not prime" in m for m in messages)
+
+
+def test_priming_without_an_audio_system_is_a_no_op(primable):
+    primable.pa = None
+    primable.prime()
+
+
+def test_priming_chooses_the_device_so_the_first_press_does_not(primable):
+    """The listing and the format probes were the first press's own work."""
+    primable._devices_logged = False
+    primable.pa.open.return_value = Mock()
+    primable.prime()
+    assert primable._devices_logged is True
+
+
 # -------------------------------------------------------------- warm stream
 def test_a_warm_stream_is_reused_instead_of_reopened(recorder):
     warm = Mock()

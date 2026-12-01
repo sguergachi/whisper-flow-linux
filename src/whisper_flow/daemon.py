@@ -666,6 +666,10 @@ class WhisperFlowDaemon:
         # than starting it on the first recording - which would leave the
         # first dictation of every session as slow as it always was.
         self.hud.prewarm()
+        # And the capture path. The first stream a process opens pays for
+        # the audio system's cold start; nobody should be waiting on that
+        # with their finger on the hotkey.
+        self.prewarm_microphone()
         # The same for the settings window, which costs far more to open
         # than the overlay does and is opened from a menu nobody expects
         # to wait three seconds for.
@@ -674,6 +678,24 @@ class WhisperFlowDaemon:
         # spend ~615ms on a picture before opening the microphone.
         threading.Thread(target=prerender_icons, daemon=True,
                          name="whisper-flow-icons").start()
+
+    def prewarm_microphone(self) -> None:
+        """Do the capture path's cold start now, on its own thread.
+
+        Dictation's push-to-talk recorder first, since that is the one a
+        first press almost always wants. The others follow: each has its own
+        audio system and remembers its own device choice.
+        """
+        def work():
+            for app in (self.transcribe_app, self.auto_transcribe_app,
+                        self.command_app):
+                try:
+                    app.audio_recorder.prime()
+                except Exception as e:
+                    log(f"[DAEMON] could not prime the microphone: {e}")
+
+        threading.Thread(target=work, daemon=True,
+                         name="whisper-flow-mic-prime").start()
 
     def _is_processing(self) -> bool:
         """Check if system is currently processing a request."""
@@ -1010,6 +1032,31 @@ class WhisperFlowDaemon:
         if ptl is not None and not ptl.reported:
             ptl.mark(stage)
 
+    @staticmethod
+    def _hud_offers_stop(mode: str | None) -> bool:
+        """Whether this mode's overlay carries a stop button: the modes that
+        end on silence, which have no held key to let go of."""
+        return mode in ("auto_transcribe", "command")
+
+    def _prepare_hud_now(self, mode: str) -> None:
+        """Put the pill up as the recording begins, before the mic is open.
+
+        `_show_hud_now` lights it once the microphone is capturing, which is
+        the honest "speak now". But opening the first capture stream of a
+        session is slow, and an overlay that waits for it makes the first
+        press look dead. Resident overlays only; never raises.
+        """
+        try:
+            shown = self.hud.prepare(
+                level_file=getattr(self, "_level_file", None) or "",
+                point=getattr(self, "_hud_point", None),
+                stop_button=self._hud_offers_stop(mode))
+        except Exception as e:
+            log(f"[DAEMON] could not prepare the overlay: {e}")
+            return
+        if shown:
+            self._mark_ptl("overlay up")
+
     def _show_hud_now(self) -> None:
         """Put the overlay up. Called when the microphone starts capturing.
 
@@ -1022,8 +1069,7 @@ class WhisperFlowDaemon:
         try:
             self.hud.show(level_file=getattr(self, "_level_file", None),
                           point=getattr(self, "_hud_point", None),
-                          stop_button=self.current_mode in ("auto_transcribe",
-                                                            "command"))
+                          stop_button=self._hud_offers_stop(self.current_mode))
         except Exception as e:
             log(f"[DAEMON] could not show the overlay: {e}")
         finally:
@@ -1180,6 +1226,9 @@ class WhisperFlowDaemon:
         log(f"[DAEMON] Recording thread started for mode: {mode}")
         app_for_mode = None
         orig_transcribe = None
+        # Before anything that can take time, the microphone open included:
+        # the pill goes up now, dimmed, and lights when the mic is capturing.
+        self._prepare_hud_now(mode)
         try:
             app = self._get_app_for_mode(mode)
             app._undelivered_transcript = None
@@ -2791,6 +2840,14 @@ Use 'whisper-flow stop' to exit daemon
                 pid_file.parent.mkdir(parents=True, exist_ok=True)
                 pid_file.write_text(str(os.getpid()))
                 trace_stage("pid written")
+
+                # The overlay takes longest to be ready, and nothing it needs
+                # waits on the hotkeys or the speech engine. Starting it here
+                # rather than after them means it is up in the time they take
+                # (and not competing with the engine's model load for the disk
+                # when the first press comes). Idempotent: setup_hotkeys asks
+                # again and finds it already running.
+                self.hud.prewarm()
 
                 # Start watchdog for health monitoring
                 self._start_watchdog()

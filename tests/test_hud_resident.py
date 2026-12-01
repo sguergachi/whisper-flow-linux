@@ -75,6 +75,34 @@ def test_hiding_sends_a_command_and_keeps_the_process(hud, monkeypatch):
     assert process.poll() is None   # still alive for the next press
 
 
+def test_preparing_puts_the_pill_up_before_the_microphone_is(hud, monkeypatch):
+    """The first press of a session used to look dead for as long as the
+    microphone took to open. The pill now goes up at the press, dimmed, and
+    the later show lights it."""
+    process = _running(hud, monkeypatch)
+    assert hud.prepare("/tmp/levels", point=(10, 20), stop_button=True) is True
+    assert process.written == ["prepare 10,20 1 /tmp/levels\n"]
+
+
+def test_preparing_asks_for_nothing_when_there_is_no_resident_overlay(
+        monkeypatch):
+    """One spawned per recording takes its whole process start to appear, so
+    showing it early would not be early; it is shown when the mic is live."""
+    monkeypatch.setattr(hud_module, "RESIDENT", False)
+    hud = hud_module.HUD()
+    spawned = []
+    monkeypatch.setattr(hud_module.subprocess, "Popen",
+                        lambda *a, **k: spawned.append(1) or FakeProcess())
+    assert hud.prepare("/tmp/levels") is False
+    assert spawned == []
+
+
+def test_preparing_never_raises(hud, monkeypatch):
+    monkeypatch.setattr(hud, "_command",
+                        Mock(side_effect=RuntimeError("pipe on fire")))
+    assert hud.prepare("/tmp/levels") is False
+
+
 def test_a_dead_overlay_is_replaced_on_the_next_show(hud, monkeypatch):
     dead, fresh = FakeProcess(), FakeProcess()
     dead.die()
@@ -476,6 +504,55 @@ elif scenario == "close_aborts":
     _stop_reader(win)
     os.unlink(path)
     os.unlink(path + hud_app.STOP_SUFFIX)
+elif scenario == "prepare_then_show":
+    import os
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=".levels")
+    os.close(fd)
+    # The key press: the pill is up, but only just.
+    win.begin_prepare(path, "")
+    assert win.get_visible(), "a prepared pill is on screen"
+    assert win.waiting
+    assert win.ready_mix == hud_app.WAITING_LIT
+    fade = win._fade_in_t0
+    # The microphone is live: the same pill lights, it does not re-appear.
+    win.begin_show(path, "")
+    assert not win.waiting
+    assert win._fade_in_t0 == fade, "the fade must not restart"
+    # Drawing it dim, then lit, must both work.
+    for _ in range(5):
+        win._frame()
+        GLib.MainContext.default().iteration(False)
+    assert win.ready_mix > hud_app.WAITING_LIT, "the pill never lit"
+    _stop_reader(win)
+    os.unlink(path)
+elif scenario == "show_for_another_recording":
+    import os
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=".levels")
+    os.close(fd)
+    win.begin_prepare(path, "")
+    fade = win._fade_in_t0
+    # A show for some other recording is not the microphone arriving.
+    win.begin_show(path + ".other", "")
+    assert not win.waiting
+    assert win.ready_mix == 1.0
+    assert win._fade_in_t0 != fade, "a different recording starts afresh"
+    _stop_reader(win)
+    os.unlink(path)
+elif scenario == "processing_is_not_resurrected":
+    import os
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=".levels")
+    os.close(fd)
+    # A tap shorter than the microphone's open: processing arrives first.
+    win.begin_prepare(path, "")
+    win.begin_processing()
+    win.begin_show(path, "")
+    assert win.processing, "a late show must not undo processing"
+    assert not win.waiting
+    _stop_reader(win)
+    os.unlink(path)
 print("OK")
 """
 
@@ -523,6 +600,30 @@ def test_a_second_recording_resets_the_waveform(tmp_path):
          "reset"],
         capture_output=True, text=True, check=False, timeout=60)
     assert "OK" in result.stdout, result.stderr
+
+
+@pytest.mark.skipif(not _gtk_available(), reason="needs GTK4 and a display")
+@pytest.mark.parametrize("scenario", ["prepare_then_show",
+                                      "show_for_another_recording",
+                                      "processing_is_not_resurrected"])
+def test_a_prepared_pill_is_lit_by_the_show_that_follows(scenario):
+    import subprocess
+    result = subprocess.run(
+        [sys.executable, "-c", _GTK_CHILD,
+         str(__import__("pathlib").Path(__file__).resolve().parents[1]),
+         scenario],
+        capture_output=True, text=True, check=False, timeout=60)
+    assert "OK" in result.stdout, result.stderr
+
+
+def test_the_overlay_understands_the_prepare_command():
+    """The daemon and the overlay cannot import each other, so the order's
+    name is agreed by hand and checked from both sides."""
+    from pathlib import Path
+    source = (Path(__file__).resolve().parents[1]
+              / "src/whisper_flow/hud_app.py").read_text(encoding="utf-8")
+    body = source.split("def _command_loop(", 1)[1]
+    assert '"prepare"' in body and "begin_prepare" in body
 
 
 @pytest.mark.skipif(not _gtk_available(), reason="needs GTK4 and a display")

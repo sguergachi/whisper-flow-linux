@@ -254,6 +254,85 @@ def test_stopping_releases_the_modifiers_we_are_holding(daemon):
         .assert_called_once()
 
 
+# ------------------------------------------- the pill before the microphone
+def test_the_overlay_is_prepared_at_the_press_not_at_the_microphone(daemon):
+    """Opening the first capture stream of a session is slow. The pill is
+    asked for as the recording begins, so the first press is acknowledged."""
+    instance, level_file = daemon
+    instance._hud_point = (30, 40)
+    instance._prepare_hud_now("auto_transcribe")
+
+    instance.hud.prepare.assert_called_once_with(
+        level_file=str(level_file), point=(30, 40), stop_button=True)
+
+
+def test_push_to_talk_prepares_without_a_stop_button(daemon):
+    instance, _ = daemon
+    instance._prepare_hud_now("transcribe")
+    assert instance.hud.prepare.call_args.kwargs["stop_button"] is False
+
+
+def test_a_failed_prepare_never_stops_the_recording(daemon):
+    instance, _ = daemon
+    instance.hud.prepare.side_effect = RuntimeError("overlay gone")
+    instance._prepare_hud_now("transcribe")          # must not raise
+
+
+def test_the_recording_thread_prepares_before_it_does_anything_slow(daemon):
+    """First thing, ahead of the app lookup and the microphone."""
+    instance, _ = daemon
+    order = []
+    instance._prepare_hud_now = lambda mode: order.append("prepare")
+    instance._get_app_for_mode = lambda mode: order.append("app") or (
+        _ for _ in ()).throw(RuntimeError("stop here"))
+    instance._report_failure = lambda *a, **k: None
+    instance._stop_recording = lambda: None
+    instance._release_stuck_modifiers = lambda: None
+    instance._finish_processing = lambda mode: None
+    instance._record_audio_thread("transcribe")
+    assert order[:2] == ["prepare", "app"]
+
+
+def test_the_show_that_follows_the_microphone_is_still_sent(daemon):
+    """prepare dims the pill; this is what lights it."""
+    instance, level_file = daemon
+    instance._hud_point = None
+    instance.current_mode = "transcribe"
+    instance._show_hud_now()
+    instance.hud.show.assert_called_once_with(
+        level_file=str(level_file), point=None, stop_button=False)
+
+
+def test_every_recorder_is_primed_at_startup(daemon):
+    instance, _ = daemon
+    instance.auto_transcribe_app = Mock()
+    instance.command_app = Mock()
+    apps = (instance.transcribe_app, instance.auto_transcribe_app,
+            instance.command_app)
+
+    import threading
+    done = threading.Event()
+    apps[-1].audio_recorder.prime.side_effect = lambda: done.set()
+    instance.prewarm_microphone()
+    assert done.wait(5), "the microphone was never primed"
+    for app in apps:
+        app.audio_recorder.prime.assert_called_once()
+
+
+def test_one_recorder_failing_to_prime_does_not_skip_the_rest(daemon):
+    instance, _ = daemon
+    instance.auto_transcribe_app = Mock()
+    instance.command_app = Mock()
+    instance.transcribe_app.audio_recorder.prime.side_effect = OSError("no")
+
+    import threading
+    done = threading.Event()
+    instance.command_app.audio_recorder.prime.side_effect = done.set
+    instance.prewarm_microphone()
+    assert done.wait(5)
+    instance.auto_transcribe_app.audio_recorder.prime.assert_called_once()
+
+
 # --------------------------------------------------------- the overlay source
 def _hud_app_source() -> str:
     return (Path(__file__).resolve().parents[1]

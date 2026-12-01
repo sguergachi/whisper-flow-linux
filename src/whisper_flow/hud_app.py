@@ -229,6 +229,11 @@ FADE_MS = 200.0      # fade in and out duration
 FADE_SCALE = 0.1     # shrink by this much at zero opacity, growing to full
 LEVEL_EASE = 0.30    # how fast a bar chases its target height
 RISK_EASE = 0.12     # how fast the wave colour chases noise risk (slower = less flicker)
+# While the daemon is still opening the microphone the pill is already up, but
+# only just: this is how much of its full brightness the dot and bars have.
+# Dim enough to read as "not yet", bright enough to read as "heard the key".
+WAITING_LIT = 0.38
+READY_EASE = 0.22    # how fast it lights once the microphone is capturing
 PEAK_DECAY = 0.95    # adaptive gain, so quiet speech still reads
 PEAK_FLOOR = 150.0   # below this the gain stops opening up, or idle noise dances
 # The levels are the RMS of 16-bit audio, so nothing above this is a level at
@@ -466,6 +471,14 @@ class HudWindow(Gtk.Window):
         # cannot tell from a failure.
         self.processing = False
         self._processing_t0 = 0.0
+        # The pill is up because the key was pressed, but the microphone is
+        # not capturing yet. Opening it cold takes long enough to notice, and
+        # waiting for it before showing anything left the first press of a
+        # session looking dead. `ready_mix` is how lit the dot and bars are:
+        # WAITING_LIT while waiting, easing to 1 the moment the daemon says
+        # the microphone is live - so "speak now" is still told truthfully.
+        self.waiting = False
+        self.ready_mix = 1.0
         # A short text label (mic switched, etc.): the capsule shows words
         # instead of the waveform until it expires. Cleared by begin_show,
         # so a recording always takes the pill back.
@@ -1257,9 +1270,33 @@ class HudWindow(Gtk.Window):
         self.begin_hide()
         return False
 
+    def begin_prepare(self, level_file: str, point: str = "",
+                      stop_button: bool = False):
+        """Put the pill up now, dimmed, while the microphone is still opening.
+
+        The same show as ever - fade, placement, stop button - only marked as
+        waiting, so the daemon's later `show` can turn it live without a
+        second fade-in.
+        """
+        self.begin_show(level_file, point, stop_button, waiting=True)
+        return False
+
     def begin_show(self, level_file: str, point: str = "",
-                   stop_button: bool = False):
-        """Show for a new recording. No process start, no window creation."""
+                   stop_button: bool = False, waiting: bool = False):
+        """Show for a new recording. No process start, no window creation.
+
+        When this recording's pill is already up and waiting, the microphone
+        is what arrived: light it and leave everything else alone. Starting
+        the show again would restart the fade and flash a pill that is
+        already on screen.
+        """
+        if (not waiting and self.waiting and not self._quitting
+                and level_file == self.level_file):
+            self.waiting = False
+            print(f"[HUD] listening {time.time():.6f}", flush=True)
+            return False
+        self.waiting = waiting
+        self.ready_mix = WAITING_LIT if waiting else 1.0
         self._move_to_monitor(point)
         self.level_file = level_file
         self.processing = False
@@ -1296,7 +1333,8 @@ class HudWindow(Gtk.Window):
         self._placed = (not IS_WINDOWS or self.get_mapped()
                         or self._pin_proc is not None)
         self.present()
-        print(f"[HUD] visible {time.time():.6f}", flush=True)
+        print(f"[HUD] {'waiting' if waiting else 'visible'} "
+              f"{time.time():.6f}", flush=True)
 
     def begin_hide(self):
         """Fade out and hide, keeping the process and window for next time."""
@@ -1506,6 +1544,10 @@ class HudWindow(Gtk.Window):
             self.alpha = self._fade_out_from * (1.0 - _ease(t))
             if t >= 1.0:
                 self._after_fade_out()
+        # Processing is past the microphone, whatever it was waiting on.
+        dim_target = (WAITING_LIT if self.waiting and not self.processing
+                      else 1.0)
+        self.ready_mix += (dim_target - self.ready_mix) * READY_EASE
         self.hover += ((1.0 if self.want_hover else 0.0) - self.hover) * 0.25
         self.stop_hover += (self.stop_hover_target - self.stop_hover) * 0.25
         if self.processing:
@@ -1768,6 +1810,8 @@ class HudWindow(Gtk.Window):
             cr.restore()
             return
 
+        # How lit the dot and bars are: dim until the microphone is live.
+        lit = self.ready_mix
         # Live recording: wave + dot tint by noise / transcription risk
         # (white → yellow → red). Processing keeps the blue spinner path.
         if self.processing:
@@ -1785,10 +1829,10 @@ class HudWindow(Gtk.Window):
             # Dot follows the same risk colour so the whole pill reads one
             # status, not white bars next to a forever-red mic.
             dr, dg, db = wave_rgb
-            cr.set_source_rgba(dr, dg, db, 0.18 * breathe * a)
+            cr.set_source_rgba(dr, dg, db, 0.18 * breathe * a * lit)
             cr.arc(DOT_X, mid, DOT_R * 2.4, 0, 2 * math.pi)
             cr.fill()
-            cr.set_source_rgba(dr, dg, db, breathe * a)
+            cr.set_source_rgba(dr, dg, db, breathe * a * lit)
             cr.arc(DOT_X, mid, DOT_R, 0, 2 * math.pi)
             cr.fill()
 
@@ -1798,7 +1842,7 @@ class HudWindow(Gtk.Window):
         # from one path operation instead of four arcs. Ninety filled paths
         # a frame was the single largest cost in here.
         step = (WAVE_R - WAVE_L) / float(BARS)
-        dim = 1.0 - 0.55 * self.hover
+        dim = (1.0 - 0.55 * self.hover) * lit
         half_cap = BAR_W / 2
         ends = []
         for i, level in enumerate(self.shown):
@@ -1925,7 +1969,7 @@ def _command_loop(win: "HudWindow"):
     try:
         for line in sys.stdin:
             command = line.strip()
-            if command.startswith("show"):
+            if command.startswith(("show", "prepare")):
                 # "show <x>,<y> <stop-button> <path>". The point comes first
                 # so the path, which may hold spaces, is simply the rest of
                 # the line. A daemon that has no point to give sends "-";
@@ -1934,7 +1978,10 @@ def _command_loop(win: "HudWindow"):
                 _, _, rest = command.partition(" ")
                 point, _, rest = rest.partition(" ")
                 stop, _, path = rest.partition(" ")
-                GLib.idle_add(win.begin_show, path.strip(),
+                # "prepare" is the same order sent at the key press, before
+                # the microphone is open; "show" follows once it is.
+                GLib.idle_add(win.begin_prepare if command.startswith("prepare")
+                              else win.begin_show, path.strip(),
                               "" if point in ("", "-") else point,
                               stop == "1")
             elif command == "processing":

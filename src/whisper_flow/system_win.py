@@ -940,7 +940,7 @@ def _may_take_super_out() -> bool:
     try:
         from . import hotkey_win
     except Exception:
-        return True
+        return False
     try:
         return bool(hotkey_win.adopt_super_release())
     except Exception:

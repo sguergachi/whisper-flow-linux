@@ -172,13 +172,14 @@ def adopt_super_release() -> bool:
     keeps the chord looking held while it does: without it the listener would
     read the missing key as the user letting go and end the recording.
 
-    True when the key may go: no listener to mislead, or one whose firing
-    chord includes the Windows key. False for a Windows key the user is
-    holding for some other reason.
+    True only when a listener's firing chord includes the Windows key, so the
+    chord stays held through the release. With no listener nobody is holding
+    the chord for us and nothing says whose key this is, so it is left alone,
+    as is a Windows key the user is holding for some other reason.
     """
     listener = _active_listener
     if listener is None:
-        return True
+        return False
     try:
         return listener.adopt_super_release()
     except Exception:

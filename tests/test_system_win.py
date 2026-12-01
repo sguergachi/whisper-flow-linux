@@ -1022,3 +1022,17 @@ def test_capturing_the_target_names_the_window_and_the_field(system_win, locked)
     assert system_win.capture_target() == (100, 100)    # a browser: the window
     locked["foreground"] = 0
     assert system_win.capture_target() is None
+
+
+def test_without_a_listener_typing_leaves_super_alone(system_win, monkeypatch):
+    """Nothing holds the chord, so taking the key out could not be undone."""
+    from whisper_flow import hotkey_win
+
+    monkeypatch.setattr(hotkey_win, "_active_listener", None, raising=False)
+    system_win._injected_down.clear()
+    try:
+        events = system_win._atomic_type_events(
+            "x", (system_win.VK_LWIN, system_win.VK_MENU))
+        assert not any(e.union.ki.wVk in system_win.WIN_KEYS for e in events)
+    finally:
+        system_win._injected_down.clear()

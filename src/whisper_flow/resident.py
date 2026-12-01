@@ -44,8 +44,10 @@ def reference_error_rate(text: str) -> float:
 class ResidentWorker:
     def __init__(self, exe: Path, model: Path, threads: int, gpu: bool,
                  log_path: Path, creationflags: int = 0, adopt=None,
-                 flash_attn: bool = True, env=None):
+                 flash_attn: bool = True, env=None, kind: str = "whisper"):
         self.exe, self.model, self.gpu = Path(exe), Path(model), gpu
+        # "whisper" or "parakeet": which engine the worker loads the model with.
+        self.kind = kind
         self._lock = threading.Lock()
         self._responses = queue.Queue()
         self.process = None
@@ -59,7 +61,7 @@ class ResidentWorker:
             self._stderr = open(log_path, "ab")
             self.process = subprocess.Popen(
                 [str(self.exe), str(self.model), str(threads), "1" if gpu else "0",
-                 "1" if flash_attn else "0"],
+                 "1" if flash_attn else "0", kind],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr,
                 cwd=str(self.exe.parent), creationflags=creationflags, bufsize=0, env=env,
             )
@@ -131,7 +133,8 @@ class ResidentWorker:
         return result
 
     @staticmethod
-    def _request(audio_path, config, prompt=None, temperature=None) -> bytes:
+    def _request(audio_path, config, prompt=None, temperature=None,
+                 temperature_inc=0.2) -> bytes:
         # The worker ingests 16 kHz f32 PCM. Recordings may have been written
         # at a higher (or lower) rate, so resample here instead of refusing:
         # a config sample rate of 32 kHz would otherwise make every dictation
@@ -174,11 +177,13 @@ class ResidentWorker:
         if getattr(config, "fast_encoder", False):
             from .transcription import audio_context
             context = audio_context(len(pcm) / 16000) or 0
+        # WFW2: WFW1 plus the step for whisper's repeat decoding of unsure
+        # audio, which WFW1 fixed at 0.2. Parakeet ignores it.
         header = struct.pack(
-            "<4s7I2f", b"WFW1", len(pcm), getattr(config, "beam_size", 1),
+            "<4s7I3f", b"WFW2", len(pcm), getattr(config, "beam_size", 1),
             getattr(config, "best_of", 2), bool(getattr(config, "suppress_nst", False)),
             context, len(language), len(prompt), temperature or 0.0,
-            getattr(config, "no_speech_thold", 0.6),
+            getattr(config, "no_speech_thold", 0.6), float(temperature_inc),
         )
         return header + language + prompt + pcm.tobytes()
 
@@ -205,7 +210,8 @@ class ResidentWorker:
             self._abandoned -= 1
 
     def transcribe(self, audio_path, config, timeout=180, prompt=None,
-                   temperature=None, abandonable=False) -> str:
+                   temperature=None, abandonable=False,
+                   temperature_inc=0.2) -> str:
         """Decode one clip.
 
         `abandonable` is for a live pass: a result that is only worth having if
@@ -215,7 +221,8 @@ class ResidentWorker:
         pass, which is the one that matters, found nothing to talk to.
         """
         deadline = time.monotonic() + timeout
-        request = self._request(audio_path, config, prompt, temperature)
+        request = self._request(audio_path, config, prompt, temperature,
+                                temperature_inc)
         if not self._lock.acquire(timeout=max(0, deadline - time.monotonic())):
             raise TimeoutError("Speech worker is busy")
         try:

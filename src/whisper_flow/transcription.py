@@ -385,6 +385,20 @@ class TranscriptionService:
 
         return None
 
+    def temperature_inc(self, live: bool) -> float:
+        """The step for whisper's repeat decoding of unsure audio; 0 is none.
+
+        Settings -> Speech -> Repeat unsure decodes. "final" (the default)
+        spends it only on the closing transcript: a live pass is superseded
+        by the next one, and repeating it is how one took thirty seconds.
+        """
+        mode = getattr(self.config, "repeat_decode", "final")
+        if mode not in ("final", "always", "off"):
+            mode = "final"
+        if mode == "off" or (mode == "final" and live):
+            return 0.0
+        return 0.2
+
     def _transcribe_local(self, audio_path: str,
                           timeout: float = FINAL_TIMEOUT,
                           prompt: str | None = None,
@@ -411,7 +425,8 @@ class TranscriptionService:
                 # closing pass is handed the recording-scaled one. A live
                 # pass that runs out of time is abandoned, not worth the
                 # worker.
-                abandonable=timeout <= LIVE_TIMEOUT)
+                abandonable=timeout <= LIVE_TIMEOUT,
+                temperature_inc=self.temperature_inc(live=timeout <= LIVE_TIMEOUT))
         inference_url = f"{self.local_url}/inference"
 
         # Sized per request rather than once at startup: the server takes
@@ -422,7 +437,8 @@ class TranscriptionService:
             # threshold; a lower bar makes the decoder try harder instead of
             # returning blank. Temperature 0 keeps the first pass deterministic.
             "temperature": "0.0",
-            "temperature_inc": "0.2",
+            "temperature_inc": str(
+                self.temperature_inc(live=timeout <= LIVE_TIMEOUT)),
             "no_speech_thold": str(self.config.no_speech_thold),
         }
         # A re-decode steered away from background music: the prompt biases

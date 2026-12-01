@@ -1,0 +1,107 @@
+"""Parakeet runs only in our worker; the repeat-decode step is a setting."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from whisper_flow import backend as bm
+from whisper_flow.backend import PARAKEET_MODEL, LocalBackend, model_kind, model_url
+
+
+@pytest.fixture
+def linux_backend(tmp_path, monkeypatch):
+    monkeypatch.setattr(bm.sys, "platform", "linux")
+    monkeypatch.delenv("WHISPER_FLOW_MODEL_NAME", raising=False)
+    monkeypatch.delenv("WHISPER_FLOW_WORKER", raising=False)
+    monkeypatch.setattr(bm, "detect_accelerator", lambda: "cpu")
+    cfg = SimpleNamespace(config_dir=tmp_path, model_name="ggml-base.en-q8_0",
+                          local_server_port=8082)
+    return LocalBackend(cfg)
+
+
+def _worker(tmp_path, monkeypatch):
+    exe = tmp_path / "whisper-flow-worker"
+    exe.write_text("")
+    monkeypatch.setenv("WHISPER_FLOW_WORKER", str(exe))
+    return exe
+
+
+def _choose(backend, name):
+    (Path(backend.config.config_dir) / ".env").write_text(
+        f"WHISPER_FLOW_MODEL_NAME={name}\n", encoding="utf-8")
+
+
+def _have(backend, *names):
+    models = Path(backend.config.config_dir) / "models"
+    models.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (models / f"{name}.bin").write_bytes(b"x" * 2048)
+
+
+def test_parakeet_is_named_and_fetched_from_its_own_repository():
+    assert model_kind(PARAKEET_MODEL) == "parakeet"
+    assert model_kind("ggml-large-v3-turbo") == "whisper"
+    assert model_url(PARAKEET_MODEL).startswith(
+        "https://huggingface.co/ggml-org/parakeet-GGUF/")
+    assert model_url("ggml-base.en-q8_0").endswith("/ggml-base.en-q8_0.bin")
+
+
+def test_linux_runs_the_worker_only_for_parakeet(linux_backend, tmp_path, monkeypatch):
+    _choose(linux_backend, "ggml-base.en-q8_0")
+    assert not linux_backend.resident_available()     # no worker at all
+    _worker(tmp_path, monkeypatch)
+    assert not linux_backend.resident_available()     # whisper keeps the server
+    _choose(linux_backend, PARAKEET_MODEL)
+    assert linux_backend.resident_available()
+    # And the Linux worker is a CPU build, whatever the machine has.
+    assert linux_backend.installed_engine() == "cpu-resident"
+
+
+def test_parakeet_is_offered_only_where_the_worker_is(linux_backend, tmp_path, monkeypatch):
+    names = {row["name"] for row in linux_backend.model_inventory()}
+    assert PARAKEET_MODEL not in names
+    _worker(tmp_path, monkeypatch)
+    names = {row["name"] for row in linux_backend.model_inventory()}
+    assert PARAKEET_MODEL in names
+
+
+def test_the_whisper_engines_are_never_handed_a_parakeet_model(linux_backend):
+    """whisper-server and whisper-cli cannot load it; a Whisper model on disk
+    stands in, the largest that does not need a GPU this machine lacks."""
+    _have(linux_backend, PARAKEET_MODEL, "ggml-small.en-q8_0", "ggml-large-v3-turbo")
+    assert linux_backend._for_whisper_engine(PARAKEET_MODEL) == "ggml-small.en-q8_0"
+    assert linux_backend._for_whisper_engine("ggml-tiny.en-q8_0") == "ggml-tiny.en-q8_0"
+    assert linux_backend._for_whisper_engine(None) is None   # not parakeet: unchanged
+
+
+def test_a_failed_linux_worker_does_not_switch_on_cli_mode(linux_backend, tmp_path, monkeypatch):
+    """CLI mode is the Windows answer to servers being killed; Linux just
+    goes back to its whisper-server."""
+    _worker(tmp_path, monkeypatch)
+    _choose(linux_backend, PARAKEET_MODEL)
+    _have(linux_backend, PARAKEET_MODEL)
+
+    class Boom:
+        def __init__(self, *a, **k):
+            raise RuntimeError("no worker today")
+
+    import whisper_flow.resident as resident
+    monkeypatch.setattr(resident, "ResidentWorker", Boom)
+    assert linux_backend._start_resident(PARAKEET_MODEL) is None
+    assert not linux_backend.cli_mode()
+    assert not linux_backend.resident_available()
+
+
+@pytest.mark.parametrize("mode, live, expected", [
+    ("final", True, 0.0), ("final", False, 0.2),
+    ("always", True, 0.2), ("always", False, 0.2),
+    ("off", True, 0.0), ("off", False, 0.0),
+    ("nonsense", True, 0.0), ("nonsense", False, 0.2),
+])
+def test_repeat_decoding_follows_the_setting(mode, live, expected):
+    from whisper_flow.transcription import TranscriptionService
+
+    service = TranscriptionService.__new__(TranscriptionService)
+    service.config = SimpleNamespace(repeat_decode=mode)
+    assert service.temperature_inc(live=live) == expected

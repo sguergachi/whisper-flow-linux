@@ -2,8 +2,16 @@
 // Request: WFW1, 7 u32 (sample count, beam, best-of, suppress, audio context,
 // language bytes, prompt bytes), 2 f32 (temperature, no-speech threshold),
 // UTF-8 language + prompt, then mono 16 kHz float32 PCM; all little endian.
+// WFW2 is the same with a third f32 after them: the temperature step for
+// whisper's repeat decoding of unsure audio (0 turns it off). WFW1 keeps the
+// old fixed step of 0.2.
 // Response: WFR1, u32 byte length, u32 status (0 success), UTF-8 body.
+//
+// The model is whisper or NVIDIA Parakeet, named by the optional sixth
+// argument. Parakeet reads only the PCM: it has no prompt, beam, temperature
+// or language to set, and detects the language itself.
 #include "whisper.h"
+#include "parakeet.h"
 #include "ggml-backend.h"
 #include <algorithm>
 #include <atomic>
@@ -49,8 +57,9 @@ static float f32(const unsigned char * p) {
 static std::atomic<bool> gpu_failed{false};
 static void engine_log(enum ggml_log_level, const char * text, void *) {
     std::fputs(text, stderr);
-    if (std::strstr(text, "whisper_backend_init_gpu: no GPU found") ||
-        std::strstr(text, "whisper_backend_init_gpu: failed to initialize"))
+    // whisper_ and parakeet_backend_init_gpu both say it this way.
+    if (std::strstr(text, "_backend_init_gpu: no GPU found") ||
+        std::strstr(text, "_backend_init_gpu: failed to initialize"))
         gpu_failed = true;
 }
 
@@ -68,10 +77,12 @@ static void reply(const std::string & text, uint32_t status = 0) {
 
 static int run(const std::vector<std::string> & args) {
     if (args.size() == 2 && args[1] == "--help") {
-        std::fprintf(stderr, "whisper-flow-worker MODEL THREADS GPU(0/1) [FLASH_ATTN(0/1)]\n");
+        std::fprintf(stderr, "whisper-flow-worker MODEL THREADS GPU(0/1) [FLASH_ATTN(0/1) [whisper|parakeet]]\n");
         return 0;
     }
-    if (args.size() != 4 && args.size() != 5) return 2;
+    if (args.size() < 4 || args.size() > 6) return 2;
+    const bool parakeet = args.size() == 6 && args[5] == "parakeet";
+    if (args.size() == 6 && !parakeet && args[5] != "whisper") return 2;
     int threads = std::stoi(args[2]);
     if (threads < 1 || threads > 64) return 2;
 #ifdef _WIN32
@@ -81,6 +92,7 @@ static int run(const std::vector<std::string> & args) {
 #endif
     auto cp = whisper_context_default_params();
     whisper_log_set(engine_log, nullptr);
+    parakeet_log_set(engine_log, nullptr);
     cp.use_gpu = args[3] == "1";
     cp.flash_attn = cp.use_gpu && (args.size() == 4 || args[4] == "1");
     // Select a real GPU before loading a large model. whisper.cpp otherwise
@@ -119,40 +131,68 @@ static int run(const std::vector<std::string> & args) {
         reply("Could not open the speech model", 1);
         return 3;
     }
-    whisper_model_loader loader{};
-    loader.context = model_file.get();
-    loader.read = [](void * ctx, void * out, size_t size) {
+    auto read_file = [](void * ctx, void * out, size_t size) {
         return std::fread(out, 1, size, static_cast<FILE *>(ctx));
     };
-    loader.eof = [](void * ctx) { return std::feof(static_cast<FILE *>(ctx)) != 0; };
-    loader.close = [](void *) {};  // The unique_ptr owns the file.
-    std::fprintf(stderr, "worker: loading model\n");
-    std::unique_ptr<whisper_context, decltype(&whisper_free)> ctx(
-        whisper_init_with_params(&loader, cp), whisper_free);
+    auto file_eof = [](void * ctx) { return std::feof(static_cast<FILE *>(ctx)) != 0; };
+    std::unique_ptr<whisper_context, decltype(&whisper_free)> ctx(nullptr, whisper_free);
+    std::unique_ptr<parakeet_context, decltype(&parakeet_free)> pctx(nullptr, parakeet_free);
+    std::fprintf(stderr, "worker: loading %s model\n", parakeet ? "parakeet" : "whisper");
+    if (parakeet) {
+        auto pp = parakeet_context_default_params();
+        pp.use_gpu = cp.use_gpu;
+        pp.gpu_device = cp.gpu_device;
+        parakeet_model_loader loader{};
+        loader.context = model_file.get();
+        loader.read = read_file;
+        loader.eof = file_eof;
+        loader.close = [](void *) {};  // The unique_ptr owns the file.
+        pctx.reset(parakeet_init_with_params(&loader, pp));
+    } else {
+        whisper_model_loader loader{};
+        loader.context = model_file.get();
+        loader.read = read_file;
+        loader.eof = file_eof;
+        loader.close = [](void *) {};  // The unique_ptr owns the file.
+        ctx.reset(whisper_init_with_params(&loader, cp));
+    }
     model_file.reset();
-    if (!ctx || (cp.use_gpu && gpu_failed)) {
+    if ((parakeet ? !pctx : !ctx) || (cp.use_gpu && gpu_failed)) {
         reply("Could not load the speech model", 1);
         return 3;
     }
     // Vulkan compiles pipelines on first use. Pay that cost before READY,
     // rather than letting the first live pass hit its short timeout and
     // invalidate an otherwise working worker. Never publish warmup text.
-    auto warm = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-    warm.n_threads = threads;
-    warm.no_context = warm.no_timestamps = true;
-    warm.print_progress = warm.print_realtime = warm.print_timestamps = warm.print_special = false;
-    warm.language = "en";
-    warm.greedy.best_of = 2;
     std::vector<float> silence(16000, 0.0f);
-    if (whisper_full(ctx.get(), warm, silence.data(), int(silence.size()))) {
-        reply("Speech worker warmup failed", 1);
-        return 3;
+    if (parakeet) {
+        auto warm = parakeet_full_default_params(PARAKEET_SAMPLING_GREEDY);
+        warm.n_threads = threads;
+        if (parakeet_full(pctx.get(), warm, silence.data(), int(silence.size()))) {
+            reply("Speech worker warmup failed", 1);
+            return 3;
+        }
+    } else {
+        auto warm = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+        warm.n_threads = threads;
+        warm.no_context = warm.no_timestamps = true;
+        warm.print_progress = warm.print_realtime = warm.print_timestamps = warm.print_special = false;
+        warm.language = "en";
+        warm.greedy.best_of = 2;
+        if (whisper_full(ctx.get(), warm, silence.data(), int(silence.size()))) {
+            reply("Speech worker warmup failed", 1);
+            return 3;
+        }
     }
     reply(cp.use_gpu ? "READY GPU" : "READY CPU");
     for (;;) {
-        std::array<unsigned char, 40> h{};
-        if (!read_exact(h.data(), h.size())) return 0;
-        if (std::memcmp(h.data(), "WFW1", 4)) return 4;
+        std::array<unsigned char, 44> h{};
+        if (!read_exact(h.data(), 40)) return 0;
+        const bool v2 = !std::memcmp(h.data(), "WFW2", 4);
+        if (!v2 && std::memcmp(h.data(), "WFW1", 4)) return 4;
+        if (v2 && !read_exact(h.data() + 40, 4)) return 0;
+        const float temperature_inc = v2 ? f32(h.data() + 40) : 0.2f;
+        if (!std::isfinite(temperature_inc) || temperature_inc < 0 || temperature_inc > 1) return 4;
         uint32_t samples = u32(h.data() + 4), beam = u32(h.data() + 8);
         uint32_t best = u32(h.data() + 12), suppress = u32(h.data() + 16);
         uint32_t context = u32(h.data() + 20), langlen = u32(h.data() + 24);
@@ -168,6 +208,20 @@ static int run(const std::vector<std::string> & args) {
         if (!read_exact(language.data(), langlen) || !read_exact(prompt.data(), promptlen) ||
             !read_exact(pcm.data(), pcm.size() * sizeof(float))) return 4;
         if (std::any_of(pcm.begin(), pcm.end(), [](float v) { return !std::isfinite(v); })) return 4;
+        std::string text;
+        if (parakeet) {
+            auto p = parakeet_full_default_params(PARAKEET_SAMPLING_GREEDY);
+            p.n_threads = threads;
+            p.no_context = true;
+            if (parakeet_full(pctx.get(), p, pcm.data(), int(samples))) {
+                reply("Speech decode failed", 1);
+                continue;
+            }
+            for (int i = 0; i < parakeet_full_n_segments(pctx.get()); ++i)
+                text += parakeet_full_get_segment_text(pctx.get(), i);
+            reply(text);
+            continue;
+        }
         auto p = whisper_full_default_params(beam > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
         p.n_threads = threads;
         p.no_context = true;  // Live snapshots are cumulative; never remember the last decode.
@@ -178,7 +232,10 @@ static int run(const std::vector<std::string> & args) {
         p.initial_prompt = prompt.empty() ? nullptr : prompt.c_str();
         p.audio_ctx = int(context);
         p.temperature = temperature;
-        p.temperature_inc = 0.2f;
+        // Whisper decodes unsure audio again at rising temperatures, up to
+        // five more times. Worth it for the closing transcript on noisy audio;
+        // on a live pass it is how one pass came to take thirty seconds.
+        p.temperature_inc = temperature_inc;
         p.no_speech_thold = threshold;
         p.suppress_nst = suppress != 0;
         p.greedy.best_of = int(best);
@@ -187,7 +244,6 @@ static int run(const std::vector<std::string> & args) {
             reply("Speech decode failed", 1);
             continue;
         }
-        std::string text;
         for (int i = 0; i < whisper_full_n_segments(ctx.get()); ++i)
             text += whisper_full_get_segment_text(ctx.get(), i);
         reply(text);

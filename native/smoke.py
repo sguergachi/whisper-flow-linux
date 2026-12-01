@@ -1,4 +1,8 @@
-"""Exercise the packaged worker twice: one process, one model load."""
+"""Exercise the packaged worker twice: one process, one model load.
+
+smoke.py WORKER MODEL REFERENCE.wav [--gpu] [--parakeet] [--unicode-path]
+[--isolated-dlls] [--no-flash-attention]
+"""
 import os
 import sys
 import shutil
@@ -31,7 +35,8 @@ def main():
             model = target
         worker = ResidentWorker(exe, model,
                                 4, "--gpu" in sys.argv[4:], Path(directory) / "worker.log",
-                                flash_attn="--no-flash-attention" not in sys.argv[4:])
+                                flash_attn="--no-flash-attention" not in sys.argv[4:],
+                                kind="parakeet" if "--parakeet" in sys.argv[4:] else "whisper")
         try:
             print("known-speech check:", worker.verify_reference(Path(sys.argv[3])))
             pid = worker.process.pid
@@ -42,7 +47,8 @@ def main():
                 assert "country" in text.lower() and "you" in text.lower(), text
                 assert worker.process.pid == pid and worker.alive
             log = (Path(directory) / "worker.log").read_text(errors="replace")
-            assert log.count("worker: loading model") == 1, log
+            assert log.count("worker: loading ") == 1, log
+            assert f"worker: loading {worker.kind} model" in log, log
         finally:
             worker.stop()
         assert worker.process.poll() is not None

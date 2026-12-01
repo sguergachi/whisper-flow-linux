@@ -339,6 +339,17 @@ class Config(BaseSettings):
         description="Candidate paths kept at each greedy step",
         env="WHISPER_FLOW_BEST_OF",
     )
+    repeat_decode: str = Field(
+        # whisper.cpp decodes audio it is unsure of again, at rising
+        # temperatures, up to five more times. It rescues the odd noisy
+        # sentence, and it is also how a live pass over forty seconds of audio
+        # came to take thirty (#24). "final" keeps it for the closing
+        # transcript, where accuracy is the point, and lets the live passes,
+        # which are superseded anyway, decode once.
+        default="final",
+        description="Re-decode unsure audio: final transcript only, always, or off",
+        env="WHISPER_FLOW_REPEAT_DECODE",
+    )
     no_speech_thold: float = Field(
         # Lower means the decoder tries harder on quiet clips instead of
         # calling them "no speech". 0.4 is the app's long-standing value.

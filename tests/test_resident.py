@@ -33,7 +33,7 @@ def config():
                            fast_encoder=False)
 
 
-def child(tmp_path, behavior="normal"):
+def child(tmp_path, behavior="normal", kind="whisper"):
     script = tmp_path / "fake-worker.py"
     script.write_text('''
 import os, struct, sys, time
@@ -52,20 +52,22 @@ def reply(text):
 reply("READY CPU")
 count = 0
 while True:
-    h = struct.unpack("<4s7I2f", exact(40))
+    h = struct.unpack("<4s7I3f", exact(44))
     language = exact(h[6]).decode()
     prompt = exact(h[7]).decode()
     pcm = exact(h[1] * 4)
     count += 1
 ''' + {
         "normal": '    reply(f"{os.getpid()}:{count}:{language}:{prompt}:{h[2]}:{h[3]}")\n',
+        "args": '    reply(" ".join(sys.argv[1:]) + f" inc={h[10]:.1f}")\n',
         "blank": '    reply("")\n',
         "stall": '    time.sleep(60)\n',
         "slow_first": '    if count == 1: time.sleep(1.5)\n    reply(f"r{count}")\n',
         "exit": '    sys.exit(9)\n',
         "bad": '    sys.stdout.buffer.write(struct.pack("<4sII", b"WFR1", 999999999, 0))\n    sys.stdout.buffer.flush()\n',
     }[behavior])
-    return ResidentWorker(Path(sys.executable), script, 4, False, tmp_path / "worker.log")
+    return ResidentWorker(Path(sys.executable), script, 4, False, tmp_path / "worker.log",
+                          kind=kind)
 
 
 def test_resident_requests_reuse_process_and_forward_decode_options(tmp_path, audio, config):
@@ -105,12 +107,13 @@ def test_failed_exchange_reaps_worker_and_cannot_reuse_late_reply(tmp_path, audi
 
 def test_request_pcm_scale_language_and_prompt(audio, config):
     config.language = "auto"
-    request = ResidentWorker._request(audio, config, "café", 0.4)
-    header = struct.unpack("<4s7I2f", request[:40])
-    assert header[:8] == (b"WFW1", 1200, 5, 3, 1, 0, 4, 5)
-    assert header[8:] == pytest.approx((0.4, 0.25))
-    assert request[40:49] == "autocafé".encode()
-    pcm = np.frombuffer(request[49:], dtype="<f4")
+    request = ResidentWorker._request(audio, config, "café", 0.4, 0.0)
+    header = struct.unpack("<4s7I3f", request[:44])
+    assert header[:8] == (b"WFW2", 1200, 5, 3, 1, 0, 4, 5)
+    # temperature, no-speech threshold, and the repeat-decode step (0 = off)
+    assert header[8:] == pytest.approx((0.4, 0.25, 0.0))
+    assert request[44:53] == "autocafé".encode()
+    pcm = np.frombuffer(request[53:], dtype="<f4")
     assert pcm[:3] == pytest.approx([0, -1, 32767 / 32768])
 
 
@@ -279,5 +282,16 @@ def test_a_worker_that_never_answers_an_abandoned_pass_is_still_retired(
         with pytest.raises(TimeoutError):
             worker.transcribe(audio, config, timeout=0.5)
         assert not worker.alive            # wedged: killed, as it always was
+    finally:
+        worker.stop()
+
+
+def test_the_worker_is_told_the_engine_and_the_repeat_decode_step(
+        tmp_path, audio, config):
+    worker = child(tmp_path, "args", kind="parakeet")
+    try:
+        reply = worker.transcribe(audio, config, temperature_inc=0.0)
+        assert reply.split()[-2:] == ["parakeet", "inc=0.0"]
+        assert worker.transcribe(audio, config).endswith("inc=0.2")
     finally:
         worker.stop()

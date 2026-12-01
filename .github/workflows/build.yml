@@ -272,6 +272,27 @@ jobs:
           # Require at least a clean Gtk import; display init may vary.
           grep -q "Gtk 4 + Adw import OK" selftest.txt
 
+      - name: Build the resident speech worker (CPU, for Parakeet)
+        # Parakeet runs only in our worker: whisper-server cannot load it.
+        # A CPU build is enough - Parakeet decodes 48s of speech in about 4s
+        # on a desktop CPU - and needs no Vulkan SDK on the runner. Whisper
+        # models keep using the bundled whisper-server.
+        run: |
+          set -euo pipefail
+          cmake -S native -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DWHISPER_FLOW_VULKAN=OFF
+          cmake --build native-build --target whisper-flow-worker -j 4
+          target=packaging/linux/dist/whisper-flow/worker
+          mkdir -p "$target"
+          cp native-build/whisper-flow-worker "$target/"
+          cp native-build/_deps/whisper-src/samples/jfk.wav "$target/reference.wav"
+          cp native-build/_deps/whisper-src/LICENSE "$target/whisper.cpp-LICENSE.txt"
+          "$target/whisper-flow-worker" --help
+          curl -fsSL -o /tmp/parakeet.bin \
+            https://huggingface.co/ggml-org/parakeet-GGUF/resolve/main/ggml-parakeet-tdt-0.6b-v3-q8_0.bin
+          .venv/bin/python native/smoke.py "$target/whisper-flow-worker" \
+            /tmp/parakeet.bin "$target/reference.wav" --parakeet --unicode-path
+
       - name: Bundle the speech engine and a model
         # Same idea as Windows: offline dictation from the first launch.
         # base.en-q8_0 keeps up on any CPU and fits a release asset.
@@ -279,7 +300,8 @@ jobs:
           set -euo pipefail
           DIST=packaging/linux/dist/whisper-flow
           mkdir -p "$DIST/engine" "$DIST/models"
-          REL=https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.1
+          # v1.9.6's binaries live on the build-numbered release b5907.
+          REL=https://github.com/ggml-org/whisper.cpp/releases/download/b5907
           curl -fsSL "$REL/whisper-bin-ubuntu-x64.tar.gz" -o /tmp/engine.tar.gz
           mkdir -p /tmp/engine
           tar -xzf /tmp/engine.tar.gz -C /tmp/engine
@@ -571,7 +593,8 @@ jobs:
           $models = "$dist/models"
           New-Item -ItemType Directory -Force -Path $engine, $models | Out-Null
 
-          $rel = "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.1"
+          # v1.9.6's binaries live on the build-numbered release b5907.
+          $rel = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907"
           Write-Host "Downloading whisper.cpp CPU engine..."
           Invoke-WebRequest "$rel/whisper-blas-bin-x64.zip" -OutFile engine.zip
           Expand-Archive engine.zip -DestinationPath engine-tmp -Force
@@ -647,6 +670,14 @@ jobs:
             packaging/windows/dist/whisper-flow/worker/whisper-flow-worker.exe \
             packaging/windows/dist/whisper-flow/models/ggml-base.en-q8_0.bin \
             native-build/_deps/whisper-src/samples/jfk.wav --unicode-path --isolated-dlls
+          # Parakeet runs in the same worker. Not bundled (669MB); fetched
+          # here only to prove the shipped binary loads and decodes it.
+          curl -fsSL -o parakeet.bin \
+            https://huggingface.co/ggml-org/parakeet-GGUF/resolve/main/ggml-parakeet-tdt-0.6b-v3-q8_0.bin
+          python native/smoke.py \
+            packaging/windows/dist/whisper-flow/worker/whisper-flow-worker.exe \
+            parakeet.bin native-build/_deps/whisper-src/samples/jfk.wav \
+            --parakeet --isolated-dlls
 
       - name: Build the installer with Velopack
         # Velopack rather than Inno Setup, and rather than Squirrel.Windows,

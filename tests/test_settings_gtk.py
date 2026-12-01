@@ -125,8 +125,9 @@ elif scenario == "load":
     mic = w._rows["mic_device_index"]
     assert mic.get_model().get_string(mic.get_selected()) == "Default"
 elif scenario == "models":
-    from whisper_flow.backend import MODELS
-    assert set(w._model_checks) == set(MODELS)
+    from whisper_flow.backend import MODELS, model_kind
+    # Parakeet is offered only where our worker is installed; here it is not.
+    assert set(w._model_checks) == {m for m in MODELS if model_kind(m) == "whisper"}
 elif scenario == "save":
     w._rows["live_interval"].set_value(1.4)
     w._on_save()

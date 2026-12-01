@@ -31,9 +31,13 @@ from pathlib import Path
 from . import envfile
 from .logging import log
 
-WHISPER_CPP_RELEASE = "v1.9.1"
+WHISPER_CPP_RELEASE = "v1.9.6"
+# Upstream stopped attaching binaries to the version tags after v1.9.2; they
+# go on build-numbered releases instead. b5907 is v1.9.6 less its version-bump
+# commit, and its archives hold the same files under the same paths.
+WHISPER_CPP_BINARIES = "b5907"
 RELEASE_URL = (
-    "https://github.com/ggml-org/whisper.cpp/releases/download/" + WHISPER_CPP_RELEASE
+    "https://github.com/ggml-org/whisper.cpp/releases/download/" + WHISPER_CPP_BINARIES
 )
 # Used to build the Linux CUDA engine, which upstream ships no binary for.
 SOURCE_URL = (
@@ -41,6 +45,7 @@ SOURCE_URL = (
     + WHISPER_CPP_RELEASE + ".tar.gz"
 )
 MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
+PARAKEET_MODEL = "ggml-parakeet-tdt-0.6b-v3-q8_0"
 
 # name -> (approximate download size MB, VRAM/RAM it wants)
 #
@@ -58,7 +63,30 @@ MODELS = {
     "ggml-small.en-q8_0": (252, "~350MB"),
     "ggml-base.en-q8_0": (78, "~150MB"),
     "ggml-tiny.en-q8_0": (42, "~80MB"),
+    # NVIDIA Parakeet TDT, not Whisper: 25 European languages, detected on its
+    # own, punctuated and capitalised. Measured in our worker on a 12-thread
+    # CPU, 48s of speech took 3.9s against 21.9s for large-v3-turbo (both
+    # q8_0), with the same transcript, and the model loads in 0.2s against 12s.
+    # It runs only in the resident worker: whisper-server and whisper-cli
+    # cannot load it.
+    PARAKEET_MODEL: (669, "~1GB, fast on CPU"),
 }
+
+# Downloads that do not live in the whisper.cpp model repository.
+MODEL_URLS = {
+    PARAKEET_MODEL: ("https://huggingface.co/ggml-org/parakeet-GGUF/resolve/main/"
+                     f"{PARAKEET_MODEL}.bin"),
+}
+PARAKEET_MODELS = frozenset({PARAKEET_MODEL})
+
+
+def model_url(name: str) -> str:
+    return MODEL_URLS.get(name, f"{MODEL_URL}/{name}.bin")
+
+
+def model_kind(name: str | None) -> str:
+    """Which engine loads this model: "parakeet" or "whisper"."""
+    return "parakeet" if name in PARAKEET_MODELS else "whisper"
 
 # Models that only make sense on the GPU engine. Not "runs faster on a GPU" -
 # every model does - but "unusable without one": large-v3-turbo on a CPU takes
@@ -683,8 +711,8 @@ def _server_archive(accelerator: str, variant: str = "blas") -> str:
     if variant == "plain":
         return "whisper-bin-x64.zip"
     return {
-        "cuda12": "whisper-cublas-12.4.0-bin-x64.zip",
-        "cuda11": "whisper-cublas-11.8.0-bin-x64.zip",
+        "cuda12": "whisper-bin-win-cuda-12.4.0-x64.zip",
+        "cuda11": "whisper-bin-win-cuda-11.8.0-x64.zip",
     }.get(accelerator, "whisper-blas-bin-x64.zip")
 
 
@@ -1439,13 +1467,63 @@ class LocalBackend:
         self._resident = None
         self._resident_failed = False
 
+    def worker_exe(self) -> Path | None:
+        """Our resident worker binary, if this install has one.
+
+        Bundled beside a frozen build (Windows: the Vulkan GPU build; Linux:
+        a CPU build). WHISPER_FLOW_WORKER names one built by hand, for running
+        from source: `cmake -S native -B build -DWHISPER_FLOW_VULKAN=OFF`.
+        Its reference.wav must sit beside it.
+        """
+        name = ("whisper-flow-worker.exe" if sys.platform == "win32"
+                else "whisper-flow-worker")
+        candidates = []
+        override = os.environ.get("WHISPER_FLOW_WORKER", "").strip()
+        if override:
+            candidates.append(Path(override))
+        bundle = bundled_dir()
+        if bundle:
+            candidates.append(bundle / "worker" / name)
+        for path in candidates:
+            if path.is_file():
+                return path
+        return None
+
     def resident_available(self) -> bool:
-        if sys.platform != "win32" or self._resident_failed:
+        if self._resident_failed:
             return False
         if getattr(self.config, "local_engine_transport", "auto") == "server":
             return False
-        bundle = bundled_dir()
-        return bool(bundle and (bundle / "worker" / "whisper-flow-worker.exe").is_file())
+        if self.worker_exe() is None:
+            return False
+        if sys.platform == "win32":
+            return True
+        # Linux keeps the proven whisper-server for Whisper models; the worker
+        # is how a Parakeet model runs at all. The saved choice, not
+        # decode_model(): that one asks engine_is_gpu(), which asks this.
+        chosen = self.chosen_model() or getattr(self.config, "model_name", "")
+        return model_kind(chosen) == "parakeet"
+
+    def whisper_fallback_model(self) -> str:
+        """A Whisper model on disk, for the engines Parakeet cannot run in."""
+        on_gpu = self.engine_is_gpu()
+        present = [name for name in MODELS
+                   if model_kind(name) == "whisper"
+                   and (on_gpu or name not in GPU_MODELS)
+                   and self.model_path(name).exists()]
+        if present:
+            return max(present, key=lambda name: MODELS[name][0])
+        return self.bundled_model() or "ggml-base.en-q8_0"
+
+    def _for_whisper_engine(self, model: str | None) -> str | None:
+        """`model`, unless it is Parakeet, which whisper-server/cli cannot load."""
+        name = model or self.working_model()
+        if model_kind(name) != "parakeet":
+            return model
+        fallback = self.whisper_fallback_model()
+        log(f"[BACKEND] {name} runs only in the speech worker, which is not "
+            f"available here; using {fallback} instead")
+        return fallback
 
     def _start_resident(self, model: str | None) -> str | None:
         from .resident import ReferenceDecodeError, ResidentWorker
@@ -1457,12 +1535,14 @@ class LocalBackend:
             model = model or self.decode_model()
             if not model or not self.model_path(model).is_file():
                 return None
-            gpu = detect_accelerator().startswith("cuda")
+            # The Linux worker is a CPU build.
+            gpu = (sys.platform == "win32"
+                   and detect_accelerator().startswith("cuda"))
             if model in GPU_MODELS and not gpu:
                 log(f"[BACKEND] {model} needs a GPU; not loading it on the CPU worker")
                 return None
             try:
-                exe = bundled_dir() / "worker" / "whisper-flow-worker.exe"
+                exe = self.worker_exe()
                 self._stderr_path = Path(self.config.config_dir) / "resident-worker.log"
                 reference = exe.parent / "reference.wav"
                 if not reference.is_file():
@@ -1476,7 +1556,7 @@ class LocalBackend:
                         self._stderr_path,
                         creationflags=no_console_flags(),
                         adopt=lambda proc: _adopt_into_job(self._job, proc), env=env,
-                        flash_attn=not standard_kernels,
+                        flash_attn=not standard_kernels, kind=model_kind(model),
                     )
                     try:
                         errors = self._resident.verify_reference(reference)
@@ -1494,28 +1574,36 @@ class LocalBackend:
                 self._last_started_model = model
                 self.set_cli_mode(False)
                 log(f"[BACKEND] resident {'Vulkan GPU' if gpu else 'CPU'} worker ready "
-                    f"with {model}; model stays loaded, no HTTP listener")
+                    f"with {model} ({model_kind(model)}); model stays loaded, "
+                    f"no HTTP listener")
                 return self.url
             except Exception as e:
                 self._resident_failed = True
                 self._stop_locked()
-                self.set_cli_mode(True)
+                # Windows falls back to whisper-cli because endpoint security
+                # there kills server listeners. Linux has whisper-server and
+                # nothing against it, so it simply goes back to that.
+                if sys.platform == "win32":
+                    self.set_cli_mode(True)
                 log(f"[BACKEND] resident worker failed: {e}; see resident-worker.log")
                 return None
 
     def transcribe_resident(self, audio_path, timeout=180, prompt=None,
-                            temperature=None, abandonable=False) -> str:
+                            temperature=None, abandonable=False,
+                            temperature_inc=0.2) -> str:
         worker = self._resident
         if not worker or not worker.alive:
             raise RuntimeError("Cannot reach resident speech worker")
         try:
             return worker.transcribe(audio_path, self.config, timeout, prompt,
-                                     temperature, abandonable=abandonable)
+                                     temperature, abandonable=abandonable,
+                                     temperature_inc=temperature_inc)
         except Exception:
             if not worker.alive:
                 self._resident_failed = True
                 self._ready = False
-                self.set_cli_mode(True)
+                if sys.platform == "win32":
+                    self.set_cli_mode(True)
             raise RuntimeError("Cannot reach resident speech worker") from None
 
     def _engine_identity(self, path) -> str:
@@ -1791,7 +1879,8 @@ class LocalBackend:
         at an engine that has since been deleted must not win.
         """
         if self.resident_available():
-            return "vulkan" if detect_accelerator().startswith("cuda") else "cpu-resident"
+            return ("vulkan" if sys.platform == "win32"
+                    and detect_accelerator().startswith("cuda") else "cpu-resident")
         flat = _runtime_dir(self.config.config_dir) / self._exe_name
         cuda = _cuda_dir(self.config.config_dir) / self._exe_name
         plain = _plain_dir(self.config.config_dir) / self._exe_name
@@ -1883,6 +1972,9 @@ class LocalBackend:
                 "accelerated": on_gpu,
             }
             for name, (size_mb, wants) in MODELS.items()
+            # Parakeet needs our worker; offering it without one would be a
+            # download that can never be used.
+            if model_kind(name) == "whisper" or self.worker_exe() is not None
         ]
 
         # The model in use need not be one of the five above: a bundled or
@@ -2141,7 +2233,7 @@ class LocalBackend:
                     # Name what is actually being fetched. On Linux that is the
                     # CPU build even on a CUDA machine, and claiming otherwise
                     # would make a slow transcription look like a broken GPU.
-                    kind = "GPU" if "cublas" in archive else "CPU"
+                    kind = "GPU" if "cuda" in archive else "CPU"
                     self._notify(f"Downloading the {kind} speech engine...")
                     runtime = _runtime_dir(self.config.config_dir)
                     archive_path = runtime / archive
@@ -2217,7 +2309,7 @@ class LocalBackend:
                         last_notice[0] = time.monotonic()
                         self._notify(f"Speech model {int(fraction * 100)}%")
 
-                _download(f"{MODEL_URL}/{model}.bin", downloaded_model, report,
+                _download(model_url(model), downloaded_model, report,
                           cancel_event=cancel_event,
                           keepalive=lock_path)
 
@@ -2809,6 +2901,7 @@ class LocalBackend:
         """
         if self.resident_available():
             return self._start_resident(model)
+        model = self._for_whisper_engine(model)
         if self._reconsider_cli_mode(model):
             return None
         with self._lock:
@@ -3415,7 +3508,7 @@ class LocalBackend:
             candidates = self.cli_paths()
             if not candidates:
                 return None
-            model = model or self.working_model()
+            model = self._for_whisper_engine(model or self.working_model())
             if not model:
                 log("[BACKEND] CLI fallback has no model to decode with")
                 return None

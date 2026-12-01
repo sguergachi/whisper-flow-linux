@@ -263,8 +263,8 @@ def test_linux_installs_the_cpu_tarball(local_backend, monkeypatch):
 
 def test_windows_picks_the_engine_matching_the_driver(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
-    assert "cublas-12.4" in backend_module._server_archive("cuda12")
-    assert "cublas-11.8" in backend_module._server_archive("cuda11")
+    assert "cuda-12.4" in backend_module._server_archive("cuda12")
+    assert "cuda-11.8" in backend_module._server_archive("cuda11")
     assert backend_module._server_archive("cpu") == "whisper-blas-bin-x64.zip"
 
 
@@ -601,7 +601,7 @@ def test_a_gpu_machine_fetches_the_cuda_engine_over_the_bundled_cpu_one(
     monkeypatch.setattr(backend_module, "_extract", fake_extract)
 
     assert local_backend.install("ggml-large-v3-turbo") is True
-    assert any("cublas-12.4" in url for url in fetched), (
+    assert any("cuda-12.4" in url for url in fetched), (
         f"the GPU engine was never fetched; only {fetched}")
     assert local_backend.installed_engine() == "cuda12"
     assert local_backend.engine_is_gpu()
@@ -772,7 +772,9 @@ def test_inventory_marks_installed_current_and_recommended(
 
     rows = {row["name"]: row for row in local_backend.model_inventory()}
 
-    assert set(rows) == set(MODELS)
+    # Parakeet is offered only where our worker is installed; here it is not.
+    assert set(rows) == {m for m in MODELS
+                         if backend_module.model_kind(m) == "whisper"}
     small = rows["ggml-small.en-q8_0"]
     assert small["installed"] and small["current"] and not small["recommended"]
     base = rows["ggml-base.en-q8_0"]
@@ -802,7 +804,8 @@ def test_a_model_in_use_that_is_not_in_the_catalogue_still_gets_a_row(
     assert [row["name"] for row in rows].count("ggml-small.en") == 1
     assert sum(row["current"] for row in rows) == 1
     # The catalogue is still offered, so a better model is a click away.
-    assert set(MODELS) <= {row["name"] for row in rows}
+    assert ({m for m in MODELS if backend_module.model_kind(m) == "whisper"}
+            <= {row["name"] for row in rows})
 
 
 # --------------------------------------------------------------- stray servers

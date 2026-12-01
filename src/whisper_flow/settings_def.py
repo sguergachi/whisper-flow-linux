@@ -101,6 +101,12 @@ FIELDS = (
           "Best-of candidates", "Speech", "int", 1, 16,
           help="Candidate paths kept at each greedy step",
           group="Engine", advanced=True),
+    Field("repeat_decode", "WHISPER_FLOW_REPEAT_DECODE",
+          "Repeat unsure decodes", "Speech", "choice",
+          choices=("final", "always", "off"),
+          help="Whisper only. Final: just the closing transcript (quicker "
+               "live typing). Always: live passes too. Off: never",
+          group="Engine"),
     Field("no_speech_thold", "WHISPER_FLOW_NO_SPEECH_THOLD",
           "No-speech threshold", "Speech", "float", 0.0, 1.0,
           help="Lower tries harder on quiet clips",

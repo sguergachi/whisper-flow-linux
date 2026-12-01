@@ -22,6 +22,15 @@ Hold a key, talk, and the words appear in whatever you were typing into.
   Chromium/Electron apps such as VS Code once accessibility is on (launch
   them with `--force-renderer-accessibility`). A field that cannot be reached
   holds the live words and leaves the finished text on the clipboard.
+- **NVIDIA Parakeet** as a speech model (Settings -> Speech). On the same CPU
+  it transcribed 48 seconds of speech in 3.9s against 21.9s for
+  large-v3-turbo, with the same transcript, and loads in a fraction of a
+  second. It covers 25 European languages, detects which one on its own, and
+  runs in the app's own speech worker on Windows and Linux.
+- whisper.cpp updated from v1.9.1 to v1.9.6.
+- **Repeat unsure decodes** (Settings -> Speech): whisper re-decodes audio it
+  is unsure of, up to five more times. By default only the final transcript
+  does, so live typing stays quick; set it to Always or Off.
 - A hot microphone (Settings -> Dictation -> Microphone), so a press starts
   recording at once, and the recording indicator appears the moment you press.
 - Live typing no longer types junk from the first second of audio, finds the

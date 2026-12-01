@@ -1336,12 +1336,12 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._dirty_label.set_hexpand(True)
         dirty.append(self._dirty_label)
         cancel = Gtk.Button(label="Cancel")
-        cancel.set_tooltip_text("Discard unsaved changes")
+        cancel.set_tooltip_text("Discard changes")
         cancel.connect("clicked", lambda *_: self._on_cancel())
         dirty.append(cancel)
         save = Gtk.Button(label="Save")
         save.add_css_class("suggested-action")
-        save.set_tooltip_text("Save and restart so changes take effect")
+        save.set_tooltip_text("Saves and restarts")
         save.connect("clicked", lambda *_: self._on_save())
         dirty.append(save)
         self._dirty_revealer.set_child(dirty)
@@ -1421,8 +1421,9 @@ class SettingsWindow(Adw.ApplicationWindow):
             # rate belongs with the microphone, not with a watchdog timer.
             advanced = [field for field in fields if field.advanced]
             if advanced:
-                expander = Adw.ExpanderRow(
-                    title="Advanced", subtitle=settings_def.ADVANCED_HELP)
+                expander = Adw.ExpanderRow(title="Advanced")
+                if settings_def.ADVANCED_HELP:
+                    expander.set_subtitle(settings_def.ADVANCED_HELP)
                 for field in advanced:
                     expander.add_row(self._build_row(field))
                 group.add(expander)
@@ -1596,9 +1597,8 @@ class SettingsWindow(Adw.ApplicationWindow):
                 pill.add_css_class("pill-gpu" if item["accelerated"]
                                    else "pill-warning")
                 pill.set_tooltip_text(
-                    "Runs on the NVIDIA GPU." if item["accelerated"] else
-                    "Needs the GPU engine; on CPU, tens of seconds "
-                    "a sentence.")
+                    "Uses the GPU" if item["accelerated"] else
+                    "Too slow without the GPU engine")
                 suffix.append(pill)
             if item["current"]:
                 pill = Gtk.Label(label="in use")
@@ -1660,11 +1660,11 @@ class SettingsWindow(Adw.ApplicationWindow):
         except Exception:
             shared = False
         if shared:
-            row.set_subtitle(summary + " - shared install for all users")
+            row.set_subtitle(summary + " · all users")
 
         if self.backend.needs_gpu_upgrade():
             row.set_subtitle(
-                summary + " - " + self.backend.gpu_upgrade_note())
+                summary + " · " + self.backend.gpu_upgrade_note())
             button = Gtk.Button(label="Install GPU engine")
             button.add_css_class("suggested-action")
             button.set_valign(Gtk.Align.CENTER)
@@ -1678,8 +1678,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             # shared store. One click seeds it (UAC prompt included).
             button = Gtk.Button(label="Install for all users")
             button.set_tooltip_text(
-                "Copy the engine machine-wide (needs admin) - "
-                "helps where security software blocks AppData binaries")
+                "Needs admin. Helps if security software blocks the engine")
             button.set_valign(Gtk.Align.CENTER)
             button.connect("clicked",
                            lambda _b: self._install_shared_engine())
@@ -1766,8 +1765,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             elif err:
                 self._toast(f"Could not install the GPU engine: {err}")
             else:
-                self._toast("Could not install the GPU engine - check the "
-                            "connection.")
+                self._toast("GPU engine download failed")
             # Hide stale bar on failure/cancel.
             bar = self._progress_bars.get("engine")
             if bar:
@@ -1873,13 +1871,13 @@ class SettingsWindow(Adw.ApplicationWindow):
             # (ActionRow/ComboRow do). A bare call raised AttributeError and
             # the whole settings window never opened — tray → Settings looked
             # dead. Prefer subtitle when present; otherwise a tooltip.
-            capture = "Click, then press the keys"
-            hint = (f"{field.help}. {capture}" if field.help else capture)
+            # How to capture is said once, in the group description.
+            hint = field.help
             row = Adw.EntryRow(title=field.label)
             row.set_editable(False)
-            if hasattr(row, "set_subtitle"):
+            if hint and hasattr(row, "set_subtitle"):
                 row.set_subtitle(hint)
-            else:
+            elif hint:
                 row.set_tooltip_text(hint)
             self._wire_hotkey_capture(row)
             self._rows[field.key] = row
@@ -2021,15 +2019,12 @@ class SettingsWindow(Adw.ApplicationWindow):
         page rotation on Windows.
         """
         row = Adw.ActionRow(title="Level")
-        row.set_subtitle("Press Test and speak to check this device")
         meter = _MicLevelStrip()
-        meter.set_tooltip_text("Microphone activity")
+        meter.set_tooltip_text("Mic level")
         row.add_suffix(meter)
         self._mic_meter = meter
         test = Gtk.Button(label="Test", valign=Gtk.Align.CENTER)
         test.add_css_class("suggested-action")
-        test.set_tooltip_text(
-            "Listen to this device and show activity on the meter")
         test.connect("clicked", self._on_mic_test_toggle)
         row.add_suffix(test)
         self._mic_test_button = test
@@ -2176,7 +2171,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         except ImportError:
             with self._mic_meter_lock:
                 self._mic_meter_error = (
-                    "Microphone test needs PyAudio - it is not installed.")
+                    "Mic test needs PyAudio")
             return
 
         pa = None
@@ -2194,7 +2189,7 @@ class SettingsWindow(Adw.ApplicationWindow):
                 log(f"[SETTINGS] mic meter could not open audio: {e}")
                 with self._mic_meter_lock:
                     self._mic_meter_error = (
-                        "Could not open the audio system for a mic test.")
+                        "Could not open the audio system")
                 return
 
             while not self._mic_meter_stop.is_set():
@@ -2227,8 +2222,7 @@ class SettingsWindow(Adw.ApplicationWindow):
                             self._mic_drawn_level = 0.0
                             if open_failures >= 1:
                                 self._mic_meter_error = (
-                                    "Could not open this microphone - it may "
-                                    "be in use or unavailable.")
+                                    "Mic busy or unavailable")
                         self._mic_meter_stop.wait(0.4)
                         continue
                     open_failures = 0
@@ -2287,7 +2281,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             if field.key == "speedup_audio" and sys.platform == "win32":
                 value = 1.0
                 row.set_sensitive(False)
-                row.set_tooltip_text("Windows dictation preserves natural voice speed and pitch")
+                row.set_tooltip_text("Windows keeps natural speed")
             if field.kind == "bool":
                 row.set_active(bool(value))
                 self._current[field.key] = bool(value)
@@ -2755,13 +2749,13 @@ class SettingsWindow(Adw.ApplicationWindow):
             # Rebuild so the new model gains a radio and loses the button.
             self._rebuild_speech_page()
             self._model_checks[model].set_active(True)
-            self._toast(f"Got {model.replace('ggml-', '')} - Save to use it.")
+            self._toast(f"{model.replace('ggml-', '')} ready. Save to use it")
         elif err and "cancelled" in err.lower():
             self._toast("Download cancelled")
         elif err:
             self._toast_error(f"Download failed: {err}")
         else:
-            self._toast("Download failed - check the connection.")
+            self._toast("Download failed")
 
     def _rebuild_speech_page(self, focus: bool = True):
         """Redraw the Speech page after a download changed what is on disk.

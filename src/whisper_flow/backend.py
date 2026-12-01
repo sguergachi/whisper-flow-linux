@@ -69,7 +69,7 @@ MODELS = {
     # q8_0), with the same transcript, and the model loads in 0.2s against 12s.
     # It runs only in the resident worker: whisper-server and whisper-cli
     # cannot load it.
-    PARAKEET_MODEL: (669, "~1GB, fast on CPU"),
+    PARAKEET_MODEL: (669, "~1GB · fastest"),
 }
 
 # Downloads that do not live in the whisper.cpp model repository.
@@ -3650,29 +3650,27 @@ class LocalBackend:
         """What the speech engine runs on, in words, for the settings window."""
         engine = self.installed_engine()
         if engine == "vulkan":
-            return "Vulkan GPU, model kept loaded"
+            return "Vulkan GPU"
         if engine == "cpu-resident":
-            return f"CPU, {usable_cores()} threads, model kept loaded"
+            return f"CPU, {usable_cores()} threads"
         if engine.startswith("cuda"):
             return f"NVIDIA GPU ({engine})"
         if engine == "cpu-plain":
-            return (f"CPU compatibility build, {usable_cores()} threads - "
-                    f"slower, stable on this PC")
+            return f"CPU (compatibility), {usable_cores()} threads"
         if detect_accelerator().startswith("cuda"):
             # A card is fitted but the engine is not. Worth saying - but only
             # where it can be changed: without the toolkit there is nothing
             # on Linux to build the engine with, and that is a dead end, not
             # a button waiting to be pressed.
             if sys.platform == "win32" or _cuda_toolkit():
-                return f"CPU, {usable_cores()} threads - GPU engine not installed"
+                return f"CPU, {usable_cores()} threads · no GPU engine"
         return f"CPU, {usable_cores()} threads"
 
     def gpu_upgrade_note(self) -> str:
         """What the GPU upgrade means in words, for the Install button."""
         if sys.platform == "win32":
-            return "1.6GB, and makes the larger models usable"
-        return ("compiles the CUDA engine (needs the CUDA toolkit), and "
-                "makes the larger models usable")
+            return "1.6GB · needed for large models"
+        return "Builds with the CUDA toolkit · needed for large models"
 
     def describe(self) -> str:
         """One line for the diagnostics report."""

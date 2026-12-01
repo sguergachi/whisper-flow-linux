@@ -41,53 +41,34 @@ class Field:
 
 SECTIONS = ("Speech", "Hotkeys", "Dictation", "General")
 
-# One line of orientation per group, where the title alone leaves a question.
+# One line per group, only where its rows do not already say it. A
+# description that repeats the rows below it is noise, and said each thing
+# twice.
 GROUP_HELP = {
-    ("Speech", "Engine"):
-        "All on this machine.",
-    ("Hotkeys", "Shortcuts"):
-        "Two ways to dictate. Push to talk: hold, speak, release — words paste. "
-        "Auto-transcribe: tap once, speak; recording ends after silence and pastes. "
-        "The second auto key is the same flow (spare shortcut). "
-        "Escape cancels. Click a row, then press the keys. Applies after Save.",
-    ("Dictation", "Microphone"):
-        "What is recorded.",
-    ("Dictation", "While you speak"):
-        "As you talk, or at the end.",
-    ("Dictation", "Where it goes"):
-        "The words are typed into the field you started in. Locked on, they "
-        "stay there if you move to another window: held until you finish "
-        "speaking, then pasted in one go and focus handed straight back.",
-    ("Dictation", "Stopping"):
-        "For Auto-transcribe only: how long quiet must last before it ends, "
-        "and the hard cap so a silent room cannot hang forever.",
-    ("General", "Notifications"): "",
-    ("General", "Daemon"):
-        "Owns hotkeys and tray.",
+    ("Hotkeys", "Shortcuts"): "Click a row, then press the keys. Esc cancels a dictation.",
 }
 
-ADVANCED_HELP = "Rarely needed."
+ADVANCED_HELP = ""
 
 FIELDS = (
     # ---------------------------------------------------------------- Speech
     Field("manage_local_server", "WHISPER_FLOW_MANAGE_LOCAL_SERVER",
           "Run engine locally", "Speech", "bool",
-          help="Runs whisper.cpp here",
           group="Engine"),
     Field("local_whisper_url", "WHISPER_FLOW_LOCAL_WHISPER_URL",
           "Server URL", "Speech",
-          help="Empty uses the managed one",
+          help="Empty uses the built-in one",
           group="Engine"),
     Field("local_server_port", "WHISPER_FLOW_LOCAL_SERVER_PORT",
           "Port", "Speech", "int", 1024, 65535,
           group="Engine", advanced=True),
     Field("local_engine_transport", "WHISPER_FLOW_LOCAL_ENGINE_TRANSPORT",
           "Local engine", "Speech", "choice", choices=("auto", "server"),
-          help="Auto keeps the Windows model loaded using Vulkan and local pipes",
+          help="Auto keeps the model loaded",
           group="Engine", advanced=True),
     Field("fast_encoder", "WHISPER_FLOW_FAST_ENCODER",
           "Fast encoder", "Speech", "bool",
-          help="Up to 1.9x quicker, less exact",
+          help="Faster, less accurate",
           group="Engine", advanced=True),
 
     # Decode knobs passed through per request. Expert because each one was
@@ -95,25 +76,23 @@ FIELDS = (
     # for another, and suppress-nst replaces tags with word fillers.
     Field("beam_size", "WHISPER_FLOW_BEAM_SIZE",
           "Beam search width", "Speech", "int", 1, 16,
-          help="1 is greedy; 5+ explores alternatives (experimental)",
+          help="1 is fastest",
           group="Engine", advanced=True),
     Field("best_of", "WHISPER_FLOW_BEST_OF",
           "Best-of candidates", "Speech", "int", 1, 16,
-          help="Candidate paths kept at each greedy step",
           group="Engine", advanced=True),
     Field("repeat_decode", "WHISPER_FLOW_REPEAT_DECODE",
-          "Repeat unsure decodes", "Speech", "choice",
+          "Retry unsure audio", "Speech", "choice",
           choices=("final", "always", "off"),
-          help="Whisper only. Final: just the closing transcript (quicker "
-               "live typing). Always: live passes too. Off: never",
+          help="Final keeps live typing fast",
           group="Engine"),
     Field("no_speech_thold", "WHISPER_FLOW_NO_SPEECH_THOLD",
           "No-speech threshold", "Speech", "float", 0.0, 1.0,
-          help="Lower tries harder on quiet clips",
+          help="Lower tries harder",
           group="Engine", advanced=True),
     Field("suppress_nst", "WHISPER_FLOW_SUPPRESS_NST",
-          "Suppress non-speech tokens", "Speech", "bool",
-          help="Experimental: may turn [MUSIC] into pasted filler words",
+          "Hide non-speech tags", "Speech", "bool",
+          help="May paste filler words",
           group="Engine", advanced=True),
 
     # --------------------------------------------------------------- Hotkeys
@@ -124,27 +103,25 @@ FIELDS = (
     # shortcut — the label says so rather than inventing a third mode.
     Field("hotkey_transcribe", "WHISPER_FLOW_HOTKEY_TRANSCRIBE",
           "Push to talk", "Hotkeys", group="Shortcuts",
-          help="Hold while speaking, release to paste"),
+          help="Hold to speak, release to paste"),
     Field("hotkey_auto_transcribe", "WHISPER_FLOW_HOTKEY_AUTO_TRANSCRIBE",
           "Auto-transcribe", "Hotkeys", group="Shortcuts",
-          help="Tap once, then speak — stops after silence and pastes"),
+          help="Tap, then speak. Stops on silence"),
     Field("hotkey_command", "WHISPER_FLOW_HOTKEY_COMMAND",
           "Auto-transcribe (2nd)", "Hotkeys", group="Shortcuts",
-          help="Same as Auto-transcribe — spare hands-free key"),
+          help="Spare key"),
 
     # ------------------------------------------------------------- Dictation
     Field("mic_device_index", "MIC_DEVICE_INDEX", "Device",
           "Dictation", "choice",   # choices filled in from the device list
           group="Microphone"),
     Field("keep_mic_hot", "WHISPER_FLOW_KEEP_MIC_HOT",
-          "Keep microphone ready", "Dictation", "bool",
-          help="Starts instantly; the mic stays reserved (not recording) "
-               "while idle",
+          "Keep mic ready", "Dictation", "bool",
+          help="Starts instantly",
           group="Microphone"),
     Field("smart_voice_amplification",
           "WHISPER_FLOW_SMART_VOICE_AMPLIFICATION",
-          "Smart voice amplification", "Dictation", "bool",
-          help="Cleans and lifts speech before transcription",
+          "Boost voice", "Dictation", "bool",
           group="Microphone"),
     Field("sample_rate", "SAMPLE_RATE", "Sample rate (Hz)", "Dictation",
           "choice", choices=("8000", "16000", "32000", "48000"),
@@ -157,40 +134,38 @@ FIELDS = (
           group="Microphone", advanced=True),
     Field("keep_all_captures", "WHISPER_FLOW_KEEP_ALL_CAPTURES",
           "Keep every capture", "Dictation", "bool",
-          help="Archive all recordings to the samples library for testing",
+          help="For testing",
           group="Microphone", advanced=True),
 
     Field("live_transcription", "WHISPER_FLOW_LIVE_TRANSCRIPTION",
           "Live typing", "Dictation", "bool",
           group="While you speak"),
     Field("lock_on_target", "WHISPER_FLOW_LOCK_ON_TARGET",
-          "Lock on to the first field", "Dictation", "bool",
-          help="Keep dictating into the field you started in, even if you "
-               "click elsewhere (Windows and Linux; focus never moves)",
+          "Lock to starting field", "Dictation", "bool",
+          help="Even if you switch windows",
           group="Where it goes"),
     Field("live_interval", "WHISPER_FLOW_LIVE_INTERVAL",
           "Pass interval (s)", "Dictation", "float", 0.3, 5.0,
           group="While you speak"),
     Field("speedup_audio", "WHISPER_FLOW_SPEEDUP_AUDIO",
           "Audio speed", "Dictation", "float", 0.5, 3.0,
-          help="Changes voice pitch; Windows uses natural speed",
+          help="Changes pitch",
           group="While you speak", advanced=True),
     Field("trim_silence", "WHISPER_FLOW_TRIM_SILENCE",
           "Trim silence", "Dictation", "bool",
-          help="Quicker on long recordings",
+          help="Faster on long recordings",
           group="While you speak", advanced=True),
 
     Field("auto_stop_silence_duration", "WHISPER_FLOW_AUTO_STOP_SILENCE",
           "Silence before stop (s)", "Dictation", "float", 0.5, 10.0,
-          help="Quiet time before Auto-transcribe ends and pastes",
+          help="Auto-transcribe",
           group="Stopping"),
     Field("silence_timeout", "SILENCE_TIMEOUT", "Silence timeout (s)",
           "Dictation", "float", 0.1, 30.0,
-          help="Legacy; Auto-transcribe uses Silence before stop",
+          help="Legacy",
           group="Stopping", advanced=True),
     Field("max_recording_duration", "WHISPER_FLOW_MAX_RECORDING_DURATION",
           "Max recording (s)", "Dictation", "float", 60.0, 1800.0,
-          help="Hard cap for any recording (Auto-transcribe included)",
           group="Stopping"),
 
     # --------------------------------------------------------------- General
@@ -204,10 +179,12 @@ FIELDS = (
           group="Notifications"),
 
     Field("daemon_enabled", "WHISPER_FLOW_DAEMON_ENABLED",
-          "Daemon", "General", "bool", group="Daemon"),
+          "Daemon", "General", "bool",
+          help="Runs hotkeys and tray",
+          group="Daemon"),
     Field("logging_enabled", "WHISPER_FLOW_LOGGING_ENABLED",
           "Debug logging", "General", "bool",
-          help="Feeds Copy log",
+          help="Used by Copy log",
           group="Daemon"),
     Field("pystray_backend", "PYSTRAY_BACKEND", "Tray backend", "General",
           "choice", choices=("gtk", "appindicator", "xorg"),

@@ -220,5 +220,21 @@ def test_hotkey_fields_explain_hold_vs_tap():
     assert "same" in spare.help.lower() or "spare" in spare.help.lower()
     assert "2nd" in spare.label.lower() or "second" in spare.label.lower()
 
-    hotkeys_help = settings_def.GROUP_HELP[("Hotkeys", "Shortcuts")].lower()
-    assert "hold" in hotkeys_help and "tap" in hotkeys_help
+
+
+def test_no_group_description_repeats_its_rows():
+    """Each thing is said once: a group description that restates the hints
+    under it only doubles the reading."""
+    for (section, group), text in settings_def.GROUP_HELP.items():
+        words = {w.strip(".,").lower() for w in text.split() if len(w) > 4}
+        for field in settings_def.FIELDS:
+            if (field.section, field.group) == (section, group) and field.help:
+                hint = {w.strip(".,").lower() for w in field.help.split()
+                        if len(w) > 4}
+                assert not (words & hint), (group, field.key, words & hint)
+
+
+def test_hints_stay_short():
+    for field in settings_def.FIELDS:
+        assert len(field.help) <= 40, (field.key, field.help)
+        assert len(field.label) <= 24, (field.key, field.label)

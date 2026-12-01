@@ -388,7 +388,7 @@ class TranscriptionService:
     def temperature_inc(self, live: bool) -> float:
         """The step for whisper's repeat decoding of unsure audio; 0 is none.
 
-        Settings -> Speech -> Repeat unsure decodes. "final" (the default)
+        Settings -> Speech -> Retry unsure audio. "final" (the default)
         spends it only on the closing transcript: a live pass is superseded
         by the next one, and repeating it is how one took thirty seconds.
         """

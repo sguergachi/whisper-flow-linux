@@ -12,30 +12,16 @@ Hold a key, talk, and the words appear in whatever you were typing into.
 
 ## What's new in 0.5
 
-- **Lock on to the first field** (Settings -> Dictation -> Where it goes,
-  Windows and Linux, off by default). Your words go to the field that had focus
-  when you started, wherever you click next, and focus never moves. On Windows
-  a native text box gets them directly; anything else is held while you work
-  elsewhere and pasted in one go when you finish. On Linux the words go in
-  through the accessibility bus (AT-SPI), which works on any compositor, GNOME
-  included, for apps that expose their text fields: GTK, Qt, Firefox, and
-  Chromium/Electron apps such as VS Code once accessibility is on (launch
-  them with `--force-renderer-accessibility`). A field that cannot be reached
-  holds the live words and leaves the finished text on the clipboard.
-- **NVIDIA Parakeet** as a speech model (Settings -> Speech). On the same CPU
-  it transcribed 48 seconds of speech in 3.9s against 21.9s for
-  large-v3-turbo, with the same transcript, and loads in a fraction of a
-  second. It covers 25 European languages, detects which one on its own, and
-  runs in the app's own speech worker on Windows and Linux.
-- whisper.cpp updated from v1.9.1 to v1.9.6.
-- **Repeat unsure decodes** (Settings -> Speech): whisper re-decodes audio it
-  is unsure of, up to five more times. By default only the final transcript
-  does, so live typing stays quick; set it to Always or Off.
-- A hot microphone (Settings -> Dictation -> Microphone), so a press starts
-  recording at once, and the recording indicator appears the moment you press.
-- Live typing no longer types junk from the first second of audio, finds the
-  words it has typed by what they say, and uses the same audio conditioning as
-  the final transcript.
+- **Lock to starting field** (Dictation, off by default). Text stays in the
+  field you started in, even if you switch windows. On Linux, apps must
+  expose their fields to accessibility; for VS Code and other Electron apps,
+  launch with `--force-renderer-accessibility`.
+- **Parakeet** speech model (Speech). About 5x faster than large-v3-turbo on
+  CPU. 25 European languages.
+- **Retry unsure audio** (Speech). Defaults to the final transcript only, so
+  live typing stays fast.
+- **Keep mic ready** (Dictation). Recording starts the moment you press.
+- whisper.cpp v1.9.6. Steadier live typing.
 
 ## Features
 

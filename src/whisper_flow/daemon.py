@@ -16,7 +16,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import backend as backend_module
-from . import icon
+from . import icon, settings_single
 from . import updater
 from .icon import ICON_IDLE, ICON_RECORDING
 from .app import WhisperFlow
@@ -1500,6 +1500,19 @@ class WhisperFlowDaemon:
         if not _has_display():
             log("[DAEMON] no display to open a window on")
             return False                # headless: fall back to downloading
+        # One window at a time, whoever made it. The window holds a lock while
+        # it is on screen; if there is a live one, ask it to come forward and
+        # make nothing. This reaches windows this daemon never started - the
+        # one Save left open across its own restart, one opened by hand - and
+        # a window that was started here but has no command loop to hear a
+        # "show", which the pipe below cannot raise.
+        if flag == "--settings":
+            try:
+                if settings_single.request_raise(self.config.config_dir):
+                    log("[DAEMON] settings window already open; raising it")
+                    return True
+            except Exception as e:
+                log(f"[DAEMON] could not check for an open settings window: {e}")
         with self._setup_lock:
             process = self._setup_process
             if process and process.poll() is None:

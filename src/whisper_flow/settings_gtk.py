@@ -107,7 +107,8 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
 
 _mark("gtk imported")
 
-from . import envfile, restart, settings_def, wayland_blur  # noqa: E402
+from . import (envfile, restart, settings_def,  # noqa: E402
+               settings_single, wayland_blur)
 from .backend import LocalBackend  # noqa: E402
 from .config import Config, reload_config  # noqa: E402
 from .logging import log, set_logging_enabled  # noqa: E402
@@ -932,6 +933,11 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._current_model = self.backend.working_model()
         self._daemon_pid = restart.daemon_pid()
         self._show_t0 = _T0
+        # Set while this process holds the one-settings-window lock. See
+        # settings_single: the window says it is open, and anyone wanting a
+        # second asks this one to come forward instead.
+        self._single_held = False
+        self._single_seen = 0.0
         _mark("config and backend read")
         self._working = False
         # One raise cycle and one backdrop re-apply at a time. A tray click
@@ -1054,6 +1060,12 @@ class SettingsWindow(Adw.ApplicationWindow):
         owns these rows and holds progress bars this would drop mid-flight.
         """
         self._show_t0 = at or time.time()
+        # One settings window at a time, whichever process made it. A window
+        # on screen elsewhere (this daemon's earlier one, one left open across
+        # a restart, one started by hand) is asked to come forward and this
+        # one stays as it is.
+        if not self.claim_single():
+            return False
         if not self.get_visible() and not self._working:
             self._reload_from_disk()
         self._raise_to_front()
@@ -1066,6 +1078,43 @@ class SettingsWindow(Adw.ApplicationWindow):
                 self._backdrop_pending = True
                 GLib.idle_add(self._backdrop_idle)
         return False                    # idle_add: run once
+
+    def claim_single(self) -> bool:
+        """Take the one-settings-window lock, or ask its holder to come forward.
+
+        True when this window may show. False when another process's window
+        is up: it has been asked to raise itself, and this one should stay as
+        it is.
+        """
+        config_dir = self.config.config_dir
+        if not settings_single.claim(config_dir):
+            settings_single.request_raise(config_dir)
+            log("[SETTINGS] another settings window is open; asked it to "
+                "come forward instead of showing a second one")
+            return False
+        if not self._single_held:
+            self._single_held = True
+            self._single_seen = time.time()
+            GLib.timeout_add(int(settings_single.HEARTBEAT_S * 1000),
+                             self._single_tick)
+        return True
+
+    def _single_tick(self) -> bool:
+        """Keep the lock alive, and come forward when someone asks."""
+        if not self._single_held:
+            return False
+        config_dir = self.config.config_dir
+        settings_single.heartbeat(config_dir)
+        asked = settings_single.raise_requested(config_dir, self._single_seen)
+        if asked is not None:
+            self._single_seen = asked
+            self._raise_to_front()
+        return True
+
+    def release_single(self) -> None:
+        """Give the lock up: this window is closing, or the process is."""
+        self._single_held = False
+        settings_single.release(self.config.config_dir)
 
     def _backdrop_idle(self) -> bool:
         """One coalesced acrylic re-apply, from the queue above."""
@@ -2989,6 +3038,10 @@ def _quit_settings(window: "SettingsWindow") -> bool:
     """Exit because the tray (or parent) asked, even if the window is open."""
     log("[SETTINGS] quit requested")
     try:
+        window.release_single()
+    except Exception:
+        pass
+    try:
         app = window.get_application()
         if app is not None:
             app.quit()
@@ -3077,7 +3130,22 @@ def main() -> int:
                     GLib.idle_add(existing.show_for_click, time.time())
                     return
 
+            # A window is already on screen in another process (this
+            # daemon's earlier one, one left open across a restart, one
+            # started by hand): ask it to come forward and leave, rather than
+            # build a second. A prewarmed window is exempt here - it is
+            # hidden, and claims the lock only when it is actually shown.
+            if not resident and config is not None:
+                if settings_single.owner(config.config_dir) is not None:
+                    settings_single.request_raise(config.config_dir)
+                    log("[SETTINGS] another settings window is open; asked "
+                        "it to come forward")
+                    app.quit()
+                    return
+
             window = SettingsWindow(application=app, config=config)
+            window.connect("close-request",
+                           lambda *_: (window.release_single(), False)[1])
             _mark("window constructed")
             # present() only queues the window. The frame clock is what says
             # something is actually on screen, which is the number that
@@ -3111,6 +3179,9 @@ def main() -> int:
                 threading.Thread(
                     target=_command_loop, args=(window,), daemon=True,
                     name="whisper-flow-settings-commands").start()
+                return
+            if not window.claim_single():
+                app.quit()          # lost the race to another window
                 return
             window.present()
         except Exception:

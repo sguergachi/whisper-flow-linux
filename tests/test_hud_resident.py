@@ -526,8 +526,8 @@ elif scenario == "stop_request":
     os.unlink(path)
     os.unlink(path + hud_app.STOP_SUFFIX)
 elif scenario == "close_aborts":
-    # Dismissing the HUD while recording must ask the daemon to stop —
-    # otherwise the mic keeps listening with nothing on screen.
+    # Dismissing the HUD cancels the dictation: the daemon is asked to
+    # cancel, never to stop (a stop finishes and pastes).
     import os
     import tempfile
     fd, path = tempfile.mkstemp(suffix=".levels")
@@ -538,11 +538,13 @@ elif scenario == "close_aborts":
     win._drag_origin = (0, 0)
     win._drag_start_xy = (hud_app.WIDTH - 10, hud_app.HEIGHT / 2)
     win._on_drag_end(None, 0, 0)
-    assert os.path.exists(path + hud_app.STOP_SUFFIX), (
-        "closing the HUD must request a stop so transcription aborts")
+    assert os.path.exists(path + hud_app.CANCEL_SUFFIX), (
+        "closing the HUD must ask the daemon to cancel the dictation")
+    assert not os.path.exists(path + hud_app.STOP_SUFFIX), (
+        "a stop finishes and pastes; closing must not")
     _stop_reader(win)
     os.unlink(path)
-    os.unlink(path + hud_app.STOP_SUFFIX)
+    os.unlink(path + hud_app.CANCEL_SUFFIX)
 elif scenario == "prepare_then_show":
     import os
     import tempfile

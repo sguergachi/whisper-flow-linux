@@ -593,6 +593,8 @@ class WhisperFlow:
             prepare=self.audio_recorder.prepare_frames,
         )
         live.start()
+        # For abort(): the HUD's close X stops live typing from another thread.
+        self._live = live
 
         audio_file = None
         try:
@@ -618,6 +620,10 @@ class WhisperFlow:
 
             # One last pass over the complete utterance, then type the tail.
             final_text = self._transcribe_allowing_for_a_whisper(audio_file)
+            if getattr(self, "_aborted", False):
+                live.stop()
+                log("[LIVE] dictation cancelled; closing transcript dropped")
+                return False
             live.finalize(final_text)
 
             if live.diverged and final_text:
@@ -652,6 +658,7 @@ class WhisperFlow:
             self.system_manager.notify(f"Live dictation failed: {e}")
             return False
         finally:
+            self._live = None
             if audio_file:
                 try:
                     Path(audio_file).unlink()
@@ -691,6 +698,9 @@ class WhisperFlow:
             )
 
             if not audio_file:
+                if getattr(self, "_aborted", False):
+                    log("Dictation cancelled")
+                    return False
                 # Distinct from a hard failure: the mic opened, nobody spoke
                 # (or VAD heard nothing). Without this toast, single-press
                 # auto looks exactly like a dead hotkey.
@@ -709,6 +719,23 @@ class WhisperFlow:
             self.system_manager.notify(f"Auto-stop recording failed: {e}")
             return False
 
+    def abort(self) -> None:
+        """Cancel the dictation in flight (the HUD's close X).
+
+        Live typing stops at once, the recording is discarded, and a closing
+        transcript that is still being worked out is dropped when it lands.
+        Words already typed stay; nothing further is typed or pasted.
+        """
+        self._aborted = True
+        self._discarded = True
+        try:
+            self.audio_recorder.cancel_requested = True
+        except Exception:
+            pass
+        live = getattr(self, "_live", None)
+        if live is not None:
+            live.stop()
+
     def _process_recorded_audio(self, audio_file: str) -> bool:
         """Process recorded audio file through the full pipeline.
 
@@ -726,6 +753,9 @@ class WhisperFlow:
 
             if not transcript:
                 log("Transcription failed")
+                return False
+            if getattr(self, "_aborted", False):
+                log("Dictation cancelled; transcript dropped")
                 return False
 
             log("Transcript completed")

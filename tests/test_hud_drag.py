@@ -234,6 +234,9 @@ def _tap_window(monkeypatch, sx, sy, stop_button=False, processing=False):
     monkeypatch.setattr(win, "quit", lambda: quit_calls.append(True))
     monkeypatch.setattr(win, "_request_stop",
                         lambda: stop_calls.append(True))
+    win.cancel_calls = []
+    monkeypatch.setattr(win, "_request_cancel",
+                        lambda: win.cancel_calls.append(True))
     return win, quit_calls, stop_calls
 
 
@@ -254,17 +257,20 @@ def test_tapping_the_close_x_dismisses_the_pill(monkeypatch):
     assert stop_calls == []
 
 
-def test_tapping_the_close_x_while_recording_also_stops(monkeypatch):
-    """Closing mid-recording must not leave the mic listening unseen."""
+def test_tapping_the_close_x_cancels_the_dictation(monkeypatch):
+    """Closing the pill cancels: no stop, which would finish and paste."""
     import whisper_flow.hud_app as m
 
-    win, quit_calls, stop_calls = _tap_window(
-        monkeypatch, m.WIDTH - 8, 10, stop_button=True)
+    for stop_button, processing in ((True, False), (False, False), (False, True)):
+        win, quit_calls, stop_calls = _tap_window(
+            monkeypatch, m.WIDTH - 8, 10, stop_button=stop_button,
+            processing=processing)
 
-    win._on_drag_end(None, 0, 0)
+        win._on_drag_end(None, 0, 0)
 
-    assert quit_calls == [True]
-    assert stop_calls == [True]
+        assert quit_calls == [True]
+        assert win.cancel_calls == [True]
+        assert stop_calls == []
 
 
 def test_tapping_the_pill_body_does_nothing(monkeypatch):

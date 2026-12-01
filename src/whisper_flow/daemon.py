@@ -23,7 +23,7 @@ from .app import WhisperFlow
 from .backend import LocalBackend
 from .config import Config
 from .hotkey_manager import HotkeyManager, HotkeyMode
-from .hud import HUD, STOP_SUFFIX
+from .hud import CANCEL_SUFFIX, HUD, STOP_SUFFIX
 from .hud import take_early as take_early_hud
 from .logging import log, recent_log, set_logging_enabled, write_crash_report
 from .logging import reset_stage_log, trace_stage
@@ -1175,6 +1175,42 @@ class WhisperFlowDaemon:
         except Exception as e:
             log(f"[DAEMON] HUD stop watcher gave up: {e}")
 
+    def _watch_hud_cancel(self, app, level_file: str, done: threading.Event):
+        """Cancel the dictation when the HUD's close X is pressed."""
+        if not level_file:
+            return
+        marker = level_file + CANCEL_SUFFIX
+        try:
+            os.unlink(marker)           # a stale one must not cancel this
+        except OSError:
+            pass
+        try:
+            while not done.is_set():
+                if os.path.exists(marker):
+                    for _ in range(10):     # WinError 32 while it is written
+                        try:
+                            os.unlink(marker)
+                            break
+                        except FileNotFoundError:
+                            break
+                        except OSError:
+                            time.sleep(0.02)
+                    log("[DAEMON] dictation cancelled from the HUD")
+                    self.cancel_dictation(app)
+                    return
+                done.wait(0.05)
+        except Exception as e:
+            log(f"[DAEMON] HUD cancel watcher gave up: {e}")
+
+    def cancel_dictation(self, app) -> None:
+        """Stop this dictation for good: nothing more is typed or pasted."""
+        try:
+            app.abort()
+        except Exception as e:
+            log(f"[DAEMON] could not abort the dictation: {e}")
+        if self.is_recording:
+            self.cancel_recording()
+
     def _healing_transcribe(self, app, func_name: str = "transcribe_audio"):
         """Wrap transcribe_audio to auto-heal backend crashes mid-dictation.
 
@@ -1281,7 +1317,17 @@ class WhisperFlowDaemon:
             app = self._get_app_for_mode(mode)
             app._undelivered_transcript = None
             app._discarded = False
+            app._aborted = False
             app_for_mode = app
+            # The close X cancels the dictation at any stage, so this watcher
+            # lives as long as the dictation - recording and processing both.
+            cancel_watch_done = threading.Event()
+            threading.Thread(
+                target=self._watch_hud_cancel,
+                args=(app, getattr(self, "_level_file", None) or "",
+                      cancel_watch_done),
+                daemon=True, name="WhisperFlow-HUDCancel",
+            ).start()
             log(f"[DAEMON] Using app instance for mode: {mode}")
             orig_transcribe = app.transcription_service.transcribe_audio
             app.transcription_service.transcribe_audio = self._healing_transcribe(app)
@@ -1388,6 +1434,8 @@ class WhisperFlowDaemon:
             self._report_failure(f"Recording error ({mode}): {e}",
                                  traceback.format_exc())
         finally:
+            if app_for_mode is not None:
+                cancel_watch_done.set()
             if app_for_mode and orig_transcribe:
                 try:
                     app_for_mode.transcription_service.transcribe_audio = orig_transcribe

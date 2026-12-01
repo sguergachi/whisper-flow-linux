@@ -50,6 +50,8 @@ PROCESSING_SUFFIX = ".processing"
 # mirror of PROCESSING_SUFFIX: that one runs daemon -> overlay, this one
 # overlay -> daemon. Kept in step with hud_app.STOP_SUFFIX.
 STOP_SUFFIX = ".stop"
+# The close X: cancel the dictation. Kept in step with hud_app.CANCEL_SUFFIX.
+CANCEL_SUFFIX = ".cancel"
 
 # Keep one overlay process alive and command it, instead of starting one per
 # recording. Starting a frozen process is the largest cost between the hotkey
@@ -625,10 +627,11 @@ class HUD:
         end the instant it starts because of a stale one."""
         if not level_file:
             return
-        try:
-            os.unlink(level_file + STOP_SUFFIX)
-        except OSError:
-            pass
+        for suffix in (STOP_SUFFIX, CANCEL_SUFFIX):
+            try:
+                os.unlink(level_file + suffix)
+            except OSError:
+                pass
 
     def toast(self, text: str) -> None:
         """Show a short text label in the capsule for a few seconds.

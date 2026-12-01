@@ -167,6 +167,8 @@ PROCESS_TINT = 0.75         # how far the bars move towards PROCESS_RGB
 # stop tab extrudes from its bottom centre. Only while recording: once the
 # pill is processing there is nothing left to stop, and it shrinks back.
 STOP_SUFFIX = ".stop"
+# Dropped by the close X: the daemon cancels the dictation outright.
+CANCEL_SUFFIX = ".cancel"
 # A compact round-rect tab, not a square and not a second capsule. The top
 # tucks under the pill; only the bottom corners are rounded, so the visible
 # bit is a curved lip grown out of the glass.
@@ -1224,6 +1226,17 @@ class HudWindow(Gtk.Window):
         except OSError as e:
             print(f"[HUD] could not request stop: {e}", flush=True)
 
+    def _request_cancel(self):
+        """The close X: ask the daemon to cancel this dictation."""
+        if not self.level_file:
+            return
+        try:
+            with open(self.level_file + CANCEL_SUFFIX, "w") as handle:
+                handle.write("1")
+            print(f"[HUD] cancel requested {time.time():.6f}", flush=True)
+        except OSError as e:
+            print(f"[HUD] could not request cancel: {e}", flush=True)
+
     def begin_processing(self):
         """Recording is over; keep the pill up while the words are worked out.
 
@@ -1494,10 +1507,12 @@ class HudWindow(Gtk.Window):
                 self._request_stop()
                 return
             if sy <= HEIGHT and sx >= WIDTH - 34 * SIZE_SCALE:
-                # Closing the HUD while a recording is live must not leave
-                # the mic listening with nothing on screen to stop it.
-                if self.stop_button and not self.processing:
-                    self._request_stop()
+                # Closing the pill cancels the dictation, in any mode and at
+                # any stage: recording stops, live typing stops, and nothing
+                # more is typed or pasted. It used to end an auto-transcribe
+                # recording - which pastes it - and left a push-to-talk one
+                # running with nothing on screen.
+                self._request_cancel()
                 self.quit()
             return
         # The last motion's apply may still be queued behind this event;

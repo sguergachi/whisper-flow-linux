@@ -250,10 +250,12 @@ def test_hints_stay_short():
 
 def test_model_rows_say_download_and_memory_apart():
     """'350MB' alone did not say whether that was disk or memory."""
-    row = {"size_mb": 264, "memory_mb": 545, "memory": "RAM"}
-    assert settings_def.model_sizes(row) == "264 MB download · 545 MB RAM"
-    row = {"size_mb": 1624, "memory_mb": 1950, "memory": "VRAM"}
-    assert settings_def.model_sizes(row) == "1.6 GB download · 1.9 GB VRAM"
+    cpu = {"size_mb": 264, "vram_mb": None, "ram_mb": 545}
+    assert settings_def.model_sizes(cpu) == "264 MB download · 545 MB RAM"
+    # On a GPU a model takes video memory and the GPU runtime's main memory.
+    gpu = {"size_mb": 1624, "vram_mb": 2060, "ram_mb": 590}
+    assert (settings_def.model_sizes(gpu)
+            == "1.6 GB download · 2.1 GB VRAM, 590 MB RAM")
     # A model outside the catalogue has no measured memory; none is invented.
-    row = {"size_mb": 82, "memory_mb": None, "memory": "RAM"}
-    assert settings_def.model_sizes(row) == "82 MB download"
+    unknown = {"size_mb": 82, "vram_mb": None, "ram_mb": None}
+    assert settings_def.model_sizes(unknown) == "82 MB download"

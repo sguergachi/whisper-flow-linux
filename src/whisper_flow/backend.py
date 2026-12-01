@@ -56,21 +56,25 @@ PARAKEET_MODEL = "ggml-parakeet-tdt-0.6b-v3-q8_0"
 # large-v3-turbo stays f16 because it is the GPU tier, where the arithmetic
 # is free and the quantisation would only add unpacking work.
 #
-# name -> (download MB, memory MB while transcribing)
+# name -> (download MB, (RAM on a CPU engine), (VRAM, RAM) on a GPU engine)
 #
-# Memory is the worker's peak resident set over a 48s clip, measured on
-# Linux: the weights plus 150-320MB of working buffers. large-v3-turbo is the
-# f16 file plus the overhead measured on its q8_0 build (1191MB for 874MB).
-# On a GPU the same amount sits in video memory instead.
+# Peaks over a 48s clip. CPU: our worker's resident set on a 12-thread Linux
+# desktop - the weights plus 150-320MB of buffers. GPU: the CUDA
+# whisper-server on an RTX 3080 - video memory per process, and the ~560MB of
+# main memory the GPU runtime takes whatever the model. Every model runs on
+# the GPU when the engine is a GPU one, the small ones included, so on such a
+# machine they all use video memory. Estimated: large-v3-turbo on a CPU (its
+# q8_0 build's overhead on the f16 weights) and Parakeet on a GPU (the
+# weights plus the overhead small.en showed).
 MODELS = {
-    "ggml-large-v3-turbo": (1624, 1950),
+    "ggml-large-v3-turbo": (1624, 1950, (2060, 590)),
     # Between large-v3-turbo and medium: more accurate than the English tiers
     # below it and far quicker than turbo on a CPU (see PARAKEET_MODELS).
-    PARAKEET_MODEL: (669, 980),
-    "ggml-medium.en-q8_0": (823, 1235),
-    "ggml-small.en-q8_0": (264, 545),
-    "ggml-base.en-q8_0": (82, 270),
-    "ggml-tiny.en-q8_0": (44, 200),
+    PARAKEET_MODEL: (669, 980, (1150, 560)),
+    "ggml-medium.en-q8_0": (823, 1235, (1420, 565)),
+    "ggml-small.en-q8_0": (264, 545, (745, 560)),
+    "ggml-base.en-q8_0": (82, 270, (500, 565)),
+    "ggml-tiny.en-q8_0": (44, 200, (445, 560)),
 }
 
 # Downloads that do not live in the whisper.cpp model repository.
@@ -290,7 +294,7 @@ def _verify_model_file(model: str, path: Path) -> bool:
                     log(f"[BACKEND] model {model} file appears empty/corrupted (zero header)")
                     return False
             return True
-        expected_mb, _ = MODELS.get(model, (0, 0))
+        expected_mb = MODELS.get(model, (0,))[0]
         if expected_mb:
             expected = expected_mb * 1_000_000
             if size < expected * 0.5:
@@ -2053,18 +2057,25 @@ class LocalBackend:
         on_gpu = self.engine_is_gpu()
 
         def memory(name):
-            # Where the model's memory goes: video memory on a GPU engine,
-            # except Parakeet off Windows, whose worker is a CPU build.
-            gpu = on_gpu and not (model_kind(name) == "parakeet"
-                                  and sys.platform != "win32")
-            return "VRAM" if gpu else "RAM"
+            """(VRAM, RAM) in MB as it would run here; VRAM None on a CPU.
+
+            On a GPU engine every model runs on the GPU - except Parakeet off
+            Windows, whose worker is a CPU build.
+            """
+            if name not in MODELS:
+                return None, None
+            _, cpu_ram, (vram, gpu_ram) = MODELS[name]
+            if on_gpu and not (model_kind(name) == "parakeet"
+                               and sys.platform != "win32"):
+                return vram, gpu_ram
+            return None, cpu_ram
 
         rows = [
             {
                 "name": name,
                 "size_mb": size_mb,
-                "memory_mb": memory_mb,
-                "memory": memory(name),
+                "vram_mb": memory(name)[0],
+                "ram_mb": memory(name)[1],
                 "installed": self.model_path(name).exists(),
                 "current": name == current,
                 "recommended": name == recommended,
@@ -2074,7 +2085,7 @@ class LocalBackend:
                 "gpu_only": name in GPU_MODELS,
                 "accelerated": on_gpu,
             }
-            for name, (size_mb, memory_mb) in MODELS.items()
+            for name, (size_mb, *_) in MODELS.items()
             # Parakeet needs our worker; offering it without one would be a
             # download that can never be used.
             if model_kind(name) == "whisper" or self.worker_exe() is not None
@@ -2092,8 +2103,8 @@ class LocalBackend:
             rows.insert(0, {
                 "name": current,
                 "size_mb": size_mb,
-                "memory_mb": None,          # not measured: not in the catalogue
-                "memory": memory(current),
+                "vram_mb": None,            # not measured: not in the catalogue
+                "ram_mb": None,
                 "installed": True,
                 "current": True,
                 "recommended": current == recommended,
@@ -2159,7 +2170,7 @@ class LocalBackend:
             if self.config.model_name in fetched:
                 return self.config.model_name
             # Otherwise the largest one that was fetched.
-            return max(fetched, key=lambda name: MODELS.get(name, (0, 0))[0])
+            return max(fetched, key=lambda name: MODELS.get(name, (0,))[0])
         if self.model_path(self.config.model_name).exists():
             return self.config.model_name
         return self.bundled_model()

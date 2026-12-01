@@ -109,9 +109,14 @@ def test_repeat_decoding_follows_the_setting(mode, live, expected):
 
 def test_memory_is_named_ram_or_vram_per_model(linux_backend, tmp_path, monkeypatch):
     _worker(tmp_path, monkeypatch)
+    monkeypatch.setattr(linux_backend, "engine_is_gpu", lambda: False)
+    rows = {row["name"]: row for row in linux_backend.model_inventory()}
+    # A CPU engine: main memory only, for every model.
+    assert all(row["vram_mb"] is None and row["ram_mb"] for row in rows.values())
+
     monkeypatch.setattr(linux_backend, "engine_is_gpu", lambda: True)
     rows = {row["name"]: row for row in linux_backend.model_inventory()}
-    assert rows["ggml-small.en-q8_0"]["memory"] == "VRAM"
+    # A GPU engine runs every Whisper model on the GPU, small ones included.
+    assert rows["ggml-tiny.en-q8_0"]["vram_mb"] and rows["ggml-tiny.en-q8_0"]["ram_mb"]
     # The Linux worker is a CPU build: Parakeet uses RAM even on a GPU machine.
-    assert rows[PARAKEET_MODEL]["memory"] == "RAM"
-    assert all(row["memory_mb"] > row["size_mb"] for row in rows.values())
+    assert rows[PARAKEET_MODEL]["vram_mb"] is None

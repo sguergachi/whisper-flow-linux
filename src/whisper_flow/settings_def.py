@@ -345,8 +345,9 @@ def _mb(mb: int) -> str:
 
 
 def model_sizes(item: dict) -> str:
-    """'264 MB download · 545 MB RAM': disk and memory, never confused."""
+    """'264 MB download · 545 MB RAM', or on a GPU '... · 745 MB VRAM, 560 MB RAM'."""
     text = f"{_mb(item['size_mb'])} download"
-    if item.get("memory_mb"):
-        text += f" · {_mb(item['memory_mb'])} {item['memory']}"
-    return text
+    memory = [f"{_mb(mb)} {kind}"
+              for mb, kind in ((item.get("vram_mb"), "VRAM"),
+                               (item.get("ram_mb"), "RAM")) if mb]
+    return text + (" · " + ", ".join(memory) if memory else "")

@@ -561,11 +561,25 @@ def test_the_lead_in_silence_does_not_count_as_audio():
     assert typed == []
 
 
-def test_a_quiet_pass_still_feeds_the_agreement():
+def test_a_quiet_pass_is_not_one_to_agree_with():
+    """It was remembered anyway, so the first pass long enough to type from
+    "agreed" with a fragment of the opening that was too short to trust, and
+    typed it: the gate only held if the longer pass corrected the start."""
     typed = []
     lt = _transcriber(typed)
-    lt._commit("one two three", may_type=False)
-    assert typed == []
+    lt._commit("C o the W fr", may_type=False)
+    lt._commit("C o the W fr there's anything we", may_type=True)
+    assert typed == []                 # nothing to agree with yet
+    lt._commit("Can you check if there's anything we can", may_type=True)
+    assert "".join(typed) == ""        # the opening was corrected: no match
+    lt._commit("Can you check if there's anything we can do", may_type=True)
+    assert "".join(typed).startswith("Can you check if")
+
+
+def test_two_long_enough_passes_agree_as_before():
+    typed = []
+    lt = _transcriber(typed)
+    lt._commit("one two three", may_type=True)
     lt._commit("one two three four", may_type=True)
     assert "".join(typed) == "one two three"
 
@@ -605,3 +619,102 @@ def test_a_dictation_that_agreed_throughout_is_not_flagged():
         lt._commit(hypothesis)
     lt.finalize("a b c d e")
     assert not lt.diverged
+
+
+# ------------------------------------- typed words are located by what they say
+def test_a_revision_that_changes_the_word_count_does_not_lose_words():
+    """"I want to go" became "I wanna go home now" - one word fewer in the
+    prefix - and indexing by the count of typed words skipped "home"."""
+    typed = []
+    lt = _transcriber(typed)
+    for hypothesis in ("I want to go", "I want to go now",
+                       "I wanna go home now please sir",
+                       "I wanna go home now please sir okay"):
+        lt._commit(hypothesis)
+    lt.finalize("I wanna go home now please sir okay")
+    assert "home" in "".join(typed)
+    assert "".join(typed).count("home") == 1
+
+
+def test_the_closing_tail_survives_a_different_word_count():
+    """Typed "we can not do it today ok then"; the final heard "We cannot do it
+    today, OK, then bye." - eight words each, so a positional tail was empty
+    and "bye." was lost."""
+    typed = []
+    lt = _transcriber(typed)
+    for hypothesis in ("we can not do it today ok then",
+                       "we can not do it today ok then bye"):
+        lt._commit(hypothesis)
+    lt._commit("we can not do it today ok then bye now")
+    lt.finalize("We cannot do it today, OK, then bye.")
+    assert "bye" in "".join(typed)
+
+
+def test_a_coincidental_late_match_does_not_skip_untyped_words():
+    typed = []
+    lt = _transcriber(typed)
+    lt._typed = ["I", "think", "so"]
+    target = ["I", "think", "we", "should", "go", "so", "be", "it"]
+    from whisper_flow.streaming import _aligned_end
+    assert _aligned_end(lt._typed, target) == 2    # not past "we should go"
+
+
+def test_agreement_ignores_punctuation_that_flaps():
+    """A comma that appears and disappears between passes must not stop a
+    sentence from ever settling."""
+    typed = []
+    lt = _transcriber(typed)
+    for hypothesis in ("Hello, there my friend how are", "Hello there, my friend how are",
+                       "Hello, there my friend how are you", "Hello there, my friend how are you today"):
+        lt._commit(hypothesis)
+    assert "Hello" in "".join(typed) and "friend" in "".join(typed)
+
+
+def test_a_blank_pass_breaks_the_agreement_chain():
+    """Passes 1 and 3 agreeing, with nothing from pass 2, are not consecutive."""
+    typed = []
+    lt = _transcriber(typed)
+    lt._commit("one two three four five")
+    lt._break_agreement()                   # a blank or failed pass between
+    lt._commit("one two three four five")
+    assert typed == []
+
+
+def test_whispers_tags_are_not_typed_among_the_words():
+    typed = []
+    lt = _transcriber(typed)
+    for hypothesis in ("Send the file. [BLANK_AUDIO] and then call",
+                       "Send the file. [BLANK_AUDIO] and then call me"):
+        lt._commit(hypothesis)
+    lt.finalize("Send the file. [BLANK_AUDIO] and then call me")
+    assert "BLANK" not in "".join(typed)
+    assert "call me" in "".join(typed)
+
+
+def test_a_refused_tail_is_not_counted_as_typed_and_is_reported():
+    """The focus changed before the key came up: the end of the sentence went
+    nowhere, and the dictation reported success."""
+    refuse = {"on": False}
+    typed = []
+
+    def emit(text):
+        if refuse["on"]:
+            return False
+        typed.append(text)
+
+    lt = LiveTranscriber(lambda p: None, emit, 16000, interval=0.05)
+    lt._commit("the quick brown fox")
+    lt._commit("the quick brown fox jumps over")
+    refuse["on"] = True
+    lt.finalize("the quick brown fox jumps over the lazy dog")
+    assert lt.delivery_failed
+    assert "lazy" not in lt.committed_text
+
+
+def test_a_tail_that_was_delivered_is_not_reported_as_a_failure():
+    typed = []
+    lt = _transcriber(typed)
+    lt._commit("a b c")
+    lt._commit("a b c d")
+    lt.finalize("a b c d e")
+    assert not lt.delivery_failed

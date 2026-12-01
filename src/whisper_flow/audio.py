@@ -61,12 +61,9 @@ MIC_KEEP_WARM_SECONDS = 90.0
 # core and filled the log until the key came up. About half a second.
 MAX_READ_ERRORS = 25
 
-# Frames (30ms each) kept ahead of the first signal when the cold-open silence
-# is cut. See _skip_cold_open_silence.
-COLD_OPEN_LEAD_FRAMES = 8
-# Mean amplitude a frame needs to count as room tone rather than the device's
-# digital silence or warm-up ramp.
-ROOM_TONE_MIN_LEVEL = 4.0
+# Mean amplitude under which a frame is the device's digital silence rather
+# than anything it picked up. See _skip_cold_open_silence.
+DIGITAL_SILENCE_LEVEL = 0.5
 READ_ERROR_PAUSE_S = 0.02
 
 # The longest single recording, whatever the configured ceiling says. The
@@ -1439,48 +1436,34 @@ class AudioRecorder:
         return trimmed
 
     def _skip_cold_open_silence(self, frames: list) -> list:
-        """Drop the leading warm-up of a freshly opened capture stream.
+        """Drop the digital silence a freshly started capture stream opens with.
 
-        A cold-opened WASAPI capture delivers ~0.3-0.5s of digital silence
-        (exact zeros, then a faint ramp) while the device wakes up. That is
-        not room tone - nothing was captured yet - and it made the adaptive
-        floor read as a dead-silent room (``floor_rms: 0.0`` in every failed
-        capture, ``> 0`` in every successful one). Cut to where the signal
-        actually starts; the VAD trim's own pad restores any needed lead-in.
+        A cold-opened WASAPI capture delivers ~0.3-0.5s of exact zeros (then a
+        faint ramp) while the device wakes up. That is not room tone - nothing
+        was captured yet - and it made the adaptive floor read as a dead-silent
+        room (``floor_rms: 0.0`` in every failed capture, ``> 0`` in every
+        successful one). Cut to where the device starts delivering anything.
 
-        A few frames of real room tone just ahead of that point are kept. On
-        a stream that was already open - the microphone is held hot - there is
-        no warm-up, only the room, and a soft opening consonant below the
-        threshold sits right against it: cutting flush to the first loud frame
-        took the start of the word too. Digital silence and the faint warm-up
-        ramp are not room tone and still go.
+        Only that. The threshold used to be a mean amplitude of 30, which is
+        not digital silence but a quiet voice: it cut every frame before the
+        first loud one, and with it the room tone ahead of the words. The floor
+        and the SNR were then measured from the speech itself, read as a noisy
+        room, and latched the aggressive rescue path for the whole dictation;
+        and a soft opening consonant (a fricative, a breathy "h") was cut off
+        with the lead-in, past anything the voice detector's pad could restore.
+        Real room tone and soft onsets are kept.
         """
         try:
             import numpy as np
             frame = max(1, int(self.config.sample_rate * self.config.frame_ms / 1000))
             frame_bytes = frame * 2
-
-            def level(buf):
-                if len(buf) < frame_bytes:
-                    return None
-                samples = np.frombuffer(buf[:frame_bytes], dtype=np.int16)
-                return abs(samples.astype(np.float64)).mean()
-
-            start = None
             for index, buf in enumerate(frames):
-                loudness = level(buf)
-                if loudness is not None and loudness > 30.0:
-                    start = index
-                    break
-            if start is None:
-                return frames
-            lead = 0
-            while lead < COLD_OPEN_LEAD_FRAMES and start - lead - 1 >= 0:
-                loudness = level(frames[start - lead - 1])
-                if loudness is None or loudness < ROOM_TONE_MIN_LEVEL:
-                    break
-                lead += 1
-            return frames[start - lead:]
+                if len(buf) < frame_bytes:
+                    continue
+                samples = np.frombuffer(buf[:frame_bytes], dtype=np.int16)
+                if abs(samples.astype(np.float64)).mean() >= DIGITAL_SILENCE_LEVEL:
+                    return frames[index:]
+            return frames
         except Exception:
             return frames
 

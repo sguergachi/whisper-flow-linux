@@ -328,11 +328,16 @@ def test_spectral_subtract_cuts_steady_midband_noise():
     cleaned = denoise.spectral_subtract(noisy.astype(np.float32), RATE,
                                         noise_ref=ref.astype(np.float32))
 
-    freqs = np.fft.rfftfreq(noisy.size, 1 / RATE)
-    before = np.abs(np.fft.rfft(noisy.astype(float)))
-    after = np.abs(np.fft.rfft(cleaned.astype(float)))
+    # Measured on the stretch after the speech, where the whine is alone. The
+    # whole clip used to be measured, and its figure was flattered by a click
+    # at the very start: the overlap-add normalisation blew the first samples
+    # up to +-100000, and that garbage moved the band total.
+    seg = slice(int(1.7 * RATE), int(1.95 * RATE))
+    freqs = np.fft.rfftfreq(seg.stop - seg.start, 1 / RATE)
+    before = np.abs(np.fft.rfft(noisy[seg].astype(float)))
+    after = np.abs(np.fft.rfft(cleaned[seg].astype(float)))
     band = (freqs > 950) & (freqs < 1050)
-    assert after[band].sum() < before[band].sum() * 0.7, (
+    assert after[band].sum() < before[band].sum() * 0.4, (
         "1kHz stationary noise should be reduced by spectral subtraction")
 
 
@@ -523,3 +528,28 @@ def test_normalize_speech_lifts_under_music_peak():
     # Capped gain: modest lift, never multi-rail.
     assert speech_after >= speech_before * 0.95
     assert int(np.abs(after_speech).max()) < 32000
+
+
+# ------------------------------------------- the edges of overlap-add
+def test_spectral_subtraction_does_not_blow_up_the_first_samples():
+    """The squared windows sum to almost nothing at the very start, and
+    dividing by that gain turned an rms of 659 into 44453 in the first eight
+    samples: a click that clipped, and set the peak the later normalisation
+    reads to decide there is nothing left to lift."""
+    rate = 16000
+    rng = np.random.default_rng(0)
+    n = rate * 2
+    t = np.arange(n) / rate
+    x = (np.sin(2 * np.pi * 300 * t) * 1500 * (t > 0.3)
+         + rng.normal(0, 40, n)).astype(np.int16)
+    y = denoise.spectral_subtract(x, rate, noise_ref=x[:int(0.25 * rate)])
+    assert np.abs(y[:16]).max() < 400, "the start must not click"
+    assert np.abs(y).max() < np.abs(x).max() * 1.2
+
+
+def test_spectral_subtraction_leaves_the_tail_alone_not_silenced():
+    rate = 16000
+    rng = np.random.default_rng(1)
+    x = rng.normal(0, 300, rate).astype(np.int16)
+    y = denoise.spectral_subtract(x, rate, noise_ref=x[:3000])
+    assert np.abs(y[-8:]).max() > 0, "the last samples were zeroed"

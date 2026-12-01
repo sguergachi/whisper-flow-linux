@@ -12,6 +12,7 @@ latency of roughly one pass interval; the benefit is that committed text is as
 good as the final transcript, so live mode does not trade away accuracy.
 """
 
+import difflib
 import os
 import re
 import tempfile
@@ -67,19 +68,63 @@ DIVERGED_MIN_SHARE = 0.3
 LIVE_MAX_CONSECUTIVE_FAILURES = 2
 
 
+# Whisper's non-speech tags - [BLANK_AUDIO], [MUSIC], [ Silence ] - turn up
+# among real words in a pass. A whole-utterance tag is dealt with downstream;
+# one in the middle of a sentence was simply typed.
+_TAG = re.compile(r"\[[^\]]{1,40}\]")
+
+# How far past the words already typed a match may reach and still count as
+# "this is what was typed". A match further on is a coincidence (the same small
+# word later in a longer hypothesis) and would make the aligner skip untyped
+# words in between.
+ALIGN_SLACK = 2
+
+
+def _word_key(word: str) -> str:
+    """A word as spoken: case and punctuation are whisper's to revise."""
+    return re.sub(r"\W", "", word).lower()
+
+
 def _same_word(a: str, b: str) -> bool:
-    """Equal as spoken words: case and punctuation are whisper's to revise."""
-    return (re.sub(r"\W", "", a).lower() == re.sub(r"\W", "", b).lower())
+    return _word_key(a) == _word_key(b)
 
 
 def _common_prefix(a: list[str], b: list[str]) -> int:
-    """Number of leading words the two hypotheses agree on."""
+    """Number of leading words the two hypotheses agree on.
+
+    On the words as spoken, not the strings: "you." and "you," are the same
+    word, and a comma that flaps from pass to pass must not stop a sentence
+    from ever settling.
+    """
     n = 0
     for x, y in zip(a, b):
-        if x != y:
+        if not _same_word(x, y):
             break
         n += 1
     return n
+
+
+def _aligned_end(typed: list[str], target: list[str]) -> int:
+    """How many leading words of `target` are already on screen.
+
+    Located by what was said, not by how many words were typed. Whisper
+    revises earlier words, sometimes into a different number of them ("want
+    to" -> "wanna", "can not" -> "cannot"), and indexing the new hypothesis by
+    the count of typed words then skipped real words or dropped the end of the
+    sentence. What is typed cannot be taken back, so all that can be done is to
+    continue after the last word it still matches.
+    """
+    if not typed or not target:
+        return 0
+    typed_keys = [_word_key(w) for w in typed]
+    target_keys = [_word_key(w) for w in target]
+    matcher = difflib.SequenceMatcher(None, typed_keys, target_keys,
+                                      autojunk=False)
+    end = 0
+    for _, b, size in matcher.get_matching_blocks():
+        if size and b + size <= len(typed) + ALIGN_SLACK:
+            end = max(end, b + size)
+    return end
 
 
 class LiveTranscriber:
@@ -114,7 +159,8 @@ class LiveTranscriber:
         self._thread = None
 
         self._prev: list[str] = []       # previous pass's full hypothesis
-        self._committed: list[str] = []  # words already typed
+        self._typed: list[str] = []      # words actually typed, in order
+        self._tail_refused = False
         self._emitted_any = False
         self._delivered_any = False
         self._delivery_failures = 0
@@ -190,6 +236,12 @@ class LiveTranscriber:
                 ratio = elapsed_pass / audio_seconds
                 self._pass_ratio = ratio if self._pass_ratio is None else (
                     0.5 * self._pass_ratio + 0.5 * ratio)
+            if text is None:
+                # Blank, filtered, or failed. The pass after it must not be
+                # judged against the one before it: two passes with a gap
+                # between them are not consecutive, and agreement between them
+                # says nothing about what a pass in the gap would have heard.
+                self._break_agreement()
             if text is not None:
                 # What Whisper was actually given, not what was recorded:
                 # the lead-in before the first word is silence that the trim
@@ -264,6 +316,10 @@ class LiveTranscriber:
                 except OSError:
                     pass
 
+    def _break_agreement(self) -> None:
+        with self._emit_lock:
+            self._prev = []
+
     def _commit(self, text: str, may_type: bool = True):
         with self._emit_lock:
             if self._closed:
@@ -275,29 +331,34 @@ class LiveTranscriber:
         # by another copy of the same sentence agree on the extras, and
         # those extras get typed. The closing pass is often a single copy;
         # by then the earlier copies are already in the window.
-        text = collapse_repetition(text)
+        text = collapse_repetition(_TAG.sub(" ", text))
         words = text.split()
         agreed = _common_prefix(self._prev, words)
-        self._prev = words
+        # A pass over too little audio is not a pass to agree with. It used to
+        # be remembered anyway, so the first pass long enough to type from
+        # "agreed" with a fragment of the opening that was too short to trust -
+        # and typed it: the gate only held if the longer pass happened to
+        # correct the start. It is forgotten, and agreement begins with the
+        # first two passes that are each long enough.
+        self._prev = words if may_type else []
         if not may_type:
-            return      # too little audio to trust yet; see MIN_COMMIT_SECONDS
+            return
 
         # Hold the trailing word back even when it agrees. A word at the end of
         # a hypothesis has no right-hand context yet, so it is where whisper
         # still adds or changes punctuation ("you." becoming "you,"). One more
         # word of audio settles it, at the cost of one interval of latency.
         agreed = min(agreed, max(0, len(words) - HOLD_BACK_WORDS))
-
-        if agreed > len(self._committed):
-            new = words[len(self._committed):agreed]
-            # Committed only once they have actually been typed. It means
-            # "the user has these already", and it is what finalize()
-            # subtracts to find the tail - so counting a refused delivery as
-            # committed dropped those words from the live pass *and* from the
-            # closing one. Left uncommitted they are simply offered again on
-            # the next pass, and the closing transcript covers them anyway.
-            if self._send(new):
-                self._committed = words[:agreed]
+        target = words[:agreed]
+        new = target[_aligned_end(self._typed, target):]
+        # Recorded only once they have actually been typed. It means "the user
+        # has these already", and it is what finalize() subtracts to find the
+        # tail - so counting a refused delivery as typed dropped those words
+        # from the live pass *and* from the closing one. Left unrecorded they
+        # are simply offered again on the next pass, and the closing
+        # transcript covers them anyway.
+        if new and self._send(new):
+            self._typed.extend(new)
 
     def _send(self, words: list[str]) -> bool:
         """Type words, reporting whether they arrived.
@@ -394,11 +455,18 @@ class LiveTranscriber:
             self._closed = True
             if not final_text:
                 return
-            words = collapse_repetition(final_text).split()
+            words = collapse_repetition(_TAG.sub(" ", final_text)).split()
             self._check_divergence(words)
-            if len(words) > len(self._committed):
-                self._send(words[len(self._committed):])
-                self._committed = words
+            tail = words[_aligned_end(self._typed, words):]
+            if tail:
+                if self._send(tail):
+                    self._typed.extend(tail)
+                else:
+                    # Refused (focus moved, the target went away). Not counted
+                    # as typed, and said so: it used to be recorded as typed
+                    # anyway, and the dictation reported success with the
+                    # end of it nowhere.
+                    self._tail_refused = True
 
     def _check_divergence(self, final_words: list[str]) -> None:
         """Note when what was typed live is not what the closing pass heard.
@@ -410,18 +478,19 @@ class LiveTranscriber:
         over the correct transcript instead of leaving the user to find the
         junk. Caller must hold _emit_lock.
         """
-        overlap = min(len(self._committed), len(final_words))
-        if not overlap:
+        if not self._typed or not final_words:
             return
-        different = sum(1 for typed, final in zip(self._committed, final_words)
-                        if not _same_word(typed, final))
+        matcher = difflib.SequenceMatcher(
+            None, [_word_key(w) for w in self._typed],
+            [_word_key(w) for w in final_words], autojunk=False)
+        matched = sum(size for _, _, size in matcher.get_matching_blocks())
+        different = len(self._typed) - matched
         if (different >= DIVERGED_MIN_WORDS
-                and different / overlap >= DIVERGED_MIN_SHARE):
+                and different / len(self._typed) >= DIVERGED_MIN_SHARE):
             self._diverged = True
             log(f"[LIVE] the closing transcript disagrees with what was "
-                f"typed ({different} of {overlap} words): typed "
-                f"{' '.join(self._committed[:overlap])!r}, heard "
-                f"{' '.join(final_words[:overlap])!r}")
+                f"typed ({different} of {len(self._typed)} words): typed "
+                f"{' '.join(self._typed)!r}, heard {' '.join(final_words)!r}")
 
     @property
     def diverged(self) -> bool:
@@ -435,13 +504,13 @@ class LiveTranscriber:
         Distinguishes "nothing was said" from "everything was said and the
         typing was rejected", which look identical to the user otherwise.
         """
-        return self._delivery_aborted or bool(
-            self._delivery_failures and not self._delivered_any)
+        return (self._delivery_aborted or self._tail_refused or bool(
+            self._delivery_failures and not self._delivered_any))
 
     @property
     def committed_text(self) -> str:
         with self._emit_lock:
-            return " ".join(self._committed)
+            return " ".join(self._typed)
 
     def stop(self):
         """Tear down without emitting anything further."""

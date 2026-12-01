@@ -556,10 +556,20 @@ def spectral_subtract(samples: np.ndarray, rate: int,
         out[start:start + n_fft] += rebuilt * window
         weight[start:start + n_fft] += window * window
 
-    weight = np.maximum(weight, 1e-8)
-    out = out / weight
+    # Overlap-add normalisation, where the windows actually overlap. At the
+    # very start (and past the last whole frame) the Hann windows sum to almost
+    # nothing, so dividing by that gain blew the first samples up by 1/window:
+    # an rms of 659 became 44453 in the first eight samples, clipping, and the
+    # click set the peak that tells the later normalisation there is nothing
+    # left to lift. Those edge samples keep the unprocessed signal instead - a
+    # few milliseconds of untouched audio - and the tail is no longer zeroed.
+    #
+    # With a half-hop overlap the squared Hann windows sum to between 0.5 and 1
+    # everywhere inside the clip, so a quarter is comfortably "covered".
+    covered = weight >= 0.25
+    out = np.where(covered, out / np.maximum(weight, 0.25), x[:out.size])
     out = out[:samples.size]
-    return out
+    return out.astype(np.float32)
 
 
 def bass_ratio(samples: np.ndarray, rate: int) -> float:

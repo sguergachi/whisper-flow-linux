@@ -13,6 +13,7 @@ good as the final transcript, so live mode does not trade away accuracy.
 """
 
 import os
+import re
 import tempfile
 import threading
 import time
@@ -43,10 +44,32 @@ MIN_PASS_INTERVAL = 0.35
 # everything, it just arrives at the end rather than word by word.
 LIVE_PASS_BUDGET = 20.0
 
+# Nothing is typed from a pass over less audio than this. Whisper is least
+# reliable on the first second or two of an utterance - the opening word is
+# clipped by the capture and the trim, and it has no context to lean on - and
+# it is consistently wrong there: two passes over the same first second agree
+# on the same fragments ("C o the W fr"), which is all LocalAgreement asks for.
+# Keystrokes cannot be recalled and the closing pass only appends past what is
+# already typed, so a bad opening stays for good. The passes still run and
+# still feed the agreement, so the first words are typed one pass later, once
+# there is audio around them to settle them.
+MIN_COMMIT_SECONDS = 2.0
+
+# What counts as the closing transcript disagreeing with what was typed: at
+# least this many words differing, and at least this share of the overlap.
+# One word ("to"/"two") is whisper revising itself and not worth a warning.
+DIVERGED_MIN_WORDS = 2
+DIVERGED_MIN_SHARE = 0.3
+
 # Failed live passes in a row before giving up for the same reason. One
 # failure can be a hiccup; two, over audio that only gets longer, is a
 # backend that cannot keep up with this dictation.
 LIVE_MAX_CONSECUTIVE_FAILURES = 2
+
+
+def _same_word(a: str, b: str) -> bool:
+    """Equal as spoken words: case and punctuation are whisper's to revise."""
+    return (re.sub(r"\W", "", a).lower() == re.sub(r"\W", "", b).lower())
 
 
 def _common_prefix(a: list[str], b: list[str]) -> int:
@@ -102,6 +125,7 @@ class LiveTranscriber:
         # duplicating words at the end of a dictation.
         self._emit_lock = threading.Lock()
         self._closed = False
+        self._diverged = False
 
         # Long-form pacing state. Every pass re-decodes the whole utterance
         # so far, so its cost grows with the recording: a backend that
@@ -167,7 +191,8 @@ class LiveTranscriber:
                 self._pass_ratio = ratio if self._pass_ratio is None else (
                     0.5 * self._pass_ratio + 0.5 * ratio)
             if text is not None:
-                self._commit(text)
+                self._commit(text, may_type=(
+                    audio_seconds <= 0 or audio_seconds >= MIN_COMMIT_SECONDS))
             if getattr(self, "_last_pass_failed", False):
                 self._consecutive_failures += 1
                 if (self._consecutive_failures
@@ -231,13 +256,13 @@ class LiveTranscriber:
                 except OSError:
                     pass
 
-    def _commit(self, text: str):
+    def _commit(self, text: str, may_type: bool = True):
         with self._emit_lock:
             if self._closed:
                 return  # finalize already had the last word
-            self._commit_locked(text)
+            self._commit_locked(text, may_type)
 
-    def _commit_locked(self, text: str):
+    def _commit_locked(self, text: str, may_type: bool = True):
         # Collapse before agreement, not after. Two passes that each grew
         # by another copy of the same sentence agree on the extras, and
         # those extras get typed. The closing pass is often a single copy;
@@ -246,6 +271,8 @@ class LiveTranscriber:
         words = text.split()
         agreed = _common_prefix(self._prev, words)
         self._prev = words
+        if not may_type:
+            return      # too little audio to trust yet; see MIN_COMMIT_SECONDS
 
         # Hold the trailing word back even when it agrees. A word at the end of
         # a hypothesis has no right-hand context yet, so it is where whisper
@@ -360,9 +387,38 @@ class LiveTranscriber:
             if not final_text:
                 return
             words = collapse_repetition(final_text).split()
+            self._check_divergence(words)
             if len(words) > len(self._committed):
                 self._send(words[len(self._committed):])
                 self._committed = words
+
+    def _check_divergence(self, final_words: list[str]) -> None:
+        """Note when what was typed live is not what the closing pass heard.
+
+        The closing pass sees the whole utterance with full conditioning, so
+        where it disagrees with the typed words it is the one to believe -
+        but the typed words cannot be taken back, and only the tail past them
+        is typed. All that can be done is to say so, so the caller can hand
+        over the correct transcript instead of leaving the user to find the
+        junk. Caller must hold _emit_lock.
+        """
+        overlap = min(len(self._committed), len(final_words))
+        if not overlap:
+            return
+        different = sum(1 for typed, final in zip(self._committed, final_words)
+                        if not _same_word(typed, final))
+        if (different >= DIVERGED_MIN_WORDS
+                and different / overlap >= DIVERGED_MIN_SHARE):
+            self._diverged = True
+            log(f"[LIVE] the closing transcript disagrees with what was "
+                f"typed ({different} of {overlap} words): typed "
+                f"{' '.join(self._committed[:overlap])!r}, heard "
+                f"{' '.join(final_words[:overlap])!r}")
+
+    @property
+    def diverged(self) -> bool:
+        """True when the typed words and the closing transcript disagree."""
+        return self._diverged
 
     @property
     def delivery_failed(self) -> bool:

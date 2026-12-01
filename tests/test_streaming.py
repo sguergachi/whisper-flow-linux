@@ -507,3 +507,91 @@ def test_words_that_could_not_be_typed_are_not_counted_as_committed():
     live.finalize("one two three")
     assert "".join(typed) == "one two three", (
         "the closing transcript did not make up for the refused chunk")
+
+
+# ------------------------------------------- a bad opening must not be typed
+def _seconds(n):
+    """Frames holding n seconds of 16 kHz PCM16 audio."""
+    return [b"\x00\x00" * 16000] * int(n)
+
+
+def _drive(lt, hypotheses_by_seconds):
+    """Offer audio of each length in turn, one pass each, and wait for it."""
+    seen = []
+    lt._transcribe = lambda path: seen.append(path) or hypotheses[len(seen) - 1]
+    hypotheses = [text for _, text in hypotheses_by_seconds]
+    lt.start()
+    for index, (seconds, _) in enumerate(hypotheses_by_seconds, 1):
+        lt.offer(_seconds(seconds))
+        deadline = time.monotonic() + 5
+        while len(seen) < index and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.15)        # let the commit land and the cadence pass
+    lt.quiesce()
+
+
+def test_nothing_is_typed_from_the_first_second_of_audio():
+    """The opening is where whisper is least reliable and most consistently
+    wrong: two passes over the same first second agree on the same fragments,
+    and agreement is all that licenses typing."""
+    typed = []
+    lt = _transcriber(typed)
+    _drive(lt, [(1, "C o the W fr there's"), (1, "C o the W fr there's")])
+    assert typed == []
+
+
+def test_the_words_are_typed_once_there_is_audio_around_them():
+    """Held, not dropped: the quiet passes still feed the agreement, so the
+    first words come out one pass later rather than never."""
+    typed = []
+    lt = _transcriber(typed)
+    _drive(lt, [(1, "can you check"), (1, "can you check if there's"),
+                (3, "can you check if there's anything"),
+                (3, "can you check if there's anything we can")])
+    assert "".join(typed).startswith("can you check if")
+
+
+def test_a_quiet_pass_still_feeds_the_agreement():
+    typed = []
+    lt = _transcriber(typed)
+    lt._commit("one two three", may_type=False)
+    assert typed == []
+    lt._commit("one two three four", may_type=True)
+    assert "".join(typed) == "one two three"
+
+
+def test_a_closing_transcript_that_disagrees_with_the_typing_is_flagged():
+    """What the screenshot showed: junk typed live, the right words after."""
+    typed = []
+    lt = _transcriber(typed)
+    lt._commit("C o the W fr there's")
+    lt._commit("C o the W fr there's anything")
+    lt.finalize("Can you check if there's anything we can do to speed up")
+    assert lt.diverged
+
+
+def test_whisper_revising_one_word_is_not_a_disagreement():
+    typed = []
+    lt = _transcriber(typed)
+    lt._commit("I want to go home now")
+    lt._commit("I want to go home now please")
+    lt.finalize("I want two go home now please.")
+    assert not lt.diverged
+
+
+def test_punctuation_and_case_are_not_a_disagreement():
+    typed = []
+    lt = _transcriber(typed)
+    lt._commit("hello there my friend how")
+    lt._commit("hello there my friend how are")
+    lt.finalize("Hello, there, my friend. How are you?")
+    assert not lt.diverged
+
+
+def test_a_dictation_that_agreed_throughout_is_not_flagged():
+    typed = []
+    lt = _transcriber(typed)
+    for hypothesis in ("a b", "a b c", "a b c d"):
+        lt._commit(hypothesis)
+    lt.finalize("a b c d e")
+    assert not lt.diverged

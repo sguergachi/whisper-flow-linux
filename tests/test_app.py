@@ -367,6 +367,62 @@ def test_the_live_flow_really_does_shorten_its_passes(monkeypatch):
     assert seen["timeout"] == app_module.LIVE_TIMEOUT
 
 
+def _live_flow(monkeypatch, tmp_path, diverged):
+    """The live flow with a finished recording and a stand-in transcriber."""
+    from unittest.mock import Mock
+
+    from whisper_flow import app as app_module
+
+    audio = tmp_path / "said.wav"
+    audio.write_bytes(b"RIFF")
+
+    class Recorder:
+        def record_push_to_talk(self, *a, **kw):
+            return str(audio)
+
+        def prepare_frames(self, frames):
+            return frames
+
+    class FakeLive:
+        committed_text = "C o the W fr"
+        delivery_failed = False
+
+        def __init__(self, **kw): self.diverged = diverged
+        def start(self): pass
+        def stop(self): pass
+        def offer(self, frames): pass
+        def quiesce(self): pass
+        def finalize(self, text): pass
+
+    monkeypatch.setattr(app_module, "LiveTranscriber", FakeLive)
+    flow = app_module.WhisperFlow.__new__(app_module.WhisperFlow)
+    flow.transcription_service = Mock()
+    flow.system_manager = Mock()
+    flow.audio_recorder = Recorder()
+    flow.config = Mock(sample_rate=16000, live_interval=0.9)
+    flow._transcribe_allowing_for_a_whisper = lambda path: (
+        "Can you check if there's anything we can do to speed up?")
+    return flow
+
+
+def test_a_live_typing_disagreement_hands_over_the_right_transcript(
+        monkeypatch, tmp_path):
+    """The typed words cannot be taken back; the correct ones must not be
+    lost with them."""
+    flow = _live_flow(monkeypatch, tmp_path, diverged=True)
+    assert flow.run_voice_flow_push_to_talk_live("super+alt", Mock()) is True
+    flow.system_manager.copy_to_clipboard.assert_called_once_with(
+        "Can you check if there's anything we can do to speed up?")
+    assert "clipboard" in flow.system_manager.notify.call_args.args[0]
+
+
+def test_an_agreeing_live_dictation_leaves_the_clipboard_alone(
+        monkeypatch, tmp_path):
+    flow = _live_flow(monkeypatch, tmp_path, diverged=False)
+    flow.run_voice_flow_push_to_talk_live("super+alt", Mock())
+    flow.system_manager.copy_to_clipboard.assert_not_called()
+
+
 def test_the_overlay_is_shown_only_once_capture_has_started(monkeypatch):
     """It reads as "speak now", so it must not appear while the mic opens."""
     from unittest.mock import Mock

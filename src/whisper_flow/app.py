@@ -585,6 +585,15 @@ class WhisperFlow:
             final_text = self._transcribe_allowing_for_a_whisper(audio_file)
             live.finalize(final_text)
 
+            if live.diverged and final_text:
+                # What was typed while speaking is not what the full
+                # transcript says, and typing cannot be undone from here.
+                # The right text is not lost: it is on the clipboard.
+                self.system_manager.copy_to_clipboard(final_text)
+                self.system_manager.notify(
+                    "Live typing got some words wrong - the corrected "
+                    "transcript is on your clipboard (select the text and paste)")
+
             if not final_text and not live.committed_text:
                 log("Transcription produced nothing")
                 return False

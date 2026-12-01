@@ -109,7 +109,7 @@ _mark("gtk imported")
 
 from . import (envfile, restart, settings_def,  # noqa: E402
                settings_single, wayland_blur)
-from .backend import LocalBackend  # noqa: E402
+from .backend import GPU_MODELS, LocalBackend  # noqa: E402
 from .config import Config, reload_config  # noqa: E402
 from .logging import log, set_logging_enabled  # noqa: E402
 from .version import build_version  # noqa: E402
@@ -1559,6 +1559,10 @@ class SettingsWindow(Adw.ApplicationWindow):
                 check.set_group(group_leader)
             if name == self._current_model:
                 check.set_active(True)
+            if item["gpu_only"] and item["installed"]:
+                # On disk, but nothing to run it on yet: choosing it fetches
+                # the GPU engine.
+                check.connect("toggled", self._gpu_model_chosen, name)
             if not item["installed"]:
                 # Stay visible but refuse the choice: an insensitive radio is
                 # so dim on dark theme it looks like the row has none. The
@@ -1702,7 +1706,12 @@ class SettingsWindow(Adw.ApplicationWindow):
             row.add_suffix(bar)
         return row
 
-    def _start_engine_download(self):
+    def _gpu_model_chosen(self, check: Gtk.CheckButton, name: str) -> None:
+        if check.get_active() and self.backend.needs_gpu_upgrade():
+            self._toast("Getting the GPU engine for it")
+            self._start_engine_download(name)
+
+    def _start_engine_download(self, model: str = "ggml-large-v3-turbo"):
         """Fetch the cuBLAS engine, keeping whatever model is already here.
 
         install() compares the engine on disk against the one this machine
@@ -1715,27 +1724,26 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._working = True
         self._downloading_model = "engine"
         self._download_cancel = threading.Event()
-        # Hide this Download, show X; disable the others.
+        # Progress and cancel show on the engine row and on the model's own
+        # row: chosen from the model list, the engine row has no bar of its
+        # own, and the download ran with nothing on screen.
+        mine = {"engine", model}
+        self._downloading_keys = mine
         for key, btn in self._download_buttons.items():
-            if key == "engine":
+            if key in mine:
                 btn.set_visible(False)
             else:
                 btn.set_sensitive(False)
-        cancel = self._cancel_buttons.get("engine")
-        if cancel:
-            cancel.set_visible(True)
-        # Keep the other cancel buttons hidden.
         for key, btn in self._cancel_buttons.items():
-            if key != "engine":
-                btn.set_visible(False)
-        bar = self._progress_bars.get("engine")
-        if bar:
-            bar.set_visible(True)
-            bar.set_fraction(0.0)
+            btn.set_visible(key in mine)
+        for key in mine:
+            bar = self._progress_bars.get(key)
+            if bar:
+                bar.set_visible(True)
+                bar.set_fraction(0.0)
 
         # The bundled default is base.en. This button is the GPU model,
         # large-v3-turbo, not a faster copy of whatever is already selected.
-        model = "ggml-large-v3-turbo"
         cancel_evt = self._download_cancel
 
         def work():
@@ -1757,6 +1765,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._working = False
         self._download_cancel = None
         self._downloading_model = None
+        self._downloading_keys = None
         for btn in self._download_buttons.values():
             btn.set_visible(True)
             btn.set_sensitive(True)
@@ -1769,9 +1778,8 @@ class SettingsWindow(Adw.ApplicationWindow):
                 self._toast(f"Could not install the GPU engine: {err}")
             else:
                 self._toast("GPU engine download failed")
-            # Hide stale bar on failure/cancel.
-            bar = self._progress_bars.get("engine")
-            if bar:
+            # Hide stale bars on failure/cancel.
+            for bar in self._progress_bars.values():
                 bar.set_visible(False)
             return
         self._rebuild_speech_page()
@@ -2692,13 +2700,19 @@ class SettingsWindow(Adw.ApplicationWindow):
     def _cancel_download(self, model: str):
         """Ask the current download to stop; the button becomes X while downloading."""
         evt = self._download_cancel
-        if evt is None or self._downloading_model != model:
+        keys = getattr(self, "_downloading_keys", None) or {self._downloading_model}
+        if evt is None or model not in keys:
             return
         evt.set()
         self._toast("Cancelling download...")
 
     def _start_download(self, model: str):
         if self._working:
+            return
+        # A GPU model is no use on the CPU engine: fetch the engine with it,
+        # in the one download the Install GPU engine button runs.
+        if model in GPU_MODELS and self.backend.needs_gpu_upgrade():
+            self._start_engine_download(model)
             return
         self._working = True
         self._downloading_model = model
@@ -2737,6 +2751,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._working = False
         self._download_cancel = None
         self._downloading_model = None
+        self._downloading_keys = None
         for btn in self._download_buttons.values():
             btn.set_visible(True)
             btn.set_sensitive(True)

@@ -128,6 +128,28 @@ elif scenario == "models":
     from whisper_flow.backend import MODELS, model_kind
     # Parakeet is offered only where our worker is installed; here it is not.
     assert set(w._model_checks) == {m for m in MODELS if model_kind(m) == "whisper"}
+elif scenario == "gpu_model_fetches_engine":
+    # Choosing a GPU model on a machine still on the CPU engine fetches the
+    # engine, not just the weights; a CPU model downloads as before.
+    w.backend.needs_gpu_upgrade = lambda: True
+    engine, plain = [], []
+    w._start_engine_download = lambda model="ggml-large-v3-turbo": engine.append(model)
+    real_install = w.backend.install
+    w.backend.install = lambda model, **kw: plain.append(model) or False
+    w._start_download("ggml-large-v3-turbo")
+    assert engine == ["ggml-large-v3-turbo"], engine
+    w._start_download("ggml-small.en-q8_0")
+    assert engine == ["ggml-large-v3-turbo"]
+    assert pump(lambda: plain == ["ggml-small.en-q8_0"]), plain
+    # Already on disk: selecting it is enough to start the engine fetch.
+    check = Gtk.CheckButton()
+    check.set_active(True)
+    w._gpu_model_chosen(check, "ggml-large-v3-turbo")
+    assert engine == ["ggml-large-v3-turbo"] * 2, engine
+    w.backend.needs_gpu_upgrade = lambda: False
+    w._gpu_model_chosen(check, "ggml-large-v3-turbo")
+    assert len(engine) == 2, "a GPU engine already here: nothing to fetch"
+    w.backend.install = real_install
 elif scenario == "save":
     w._rows["live_interval"].set_value(1.4)
     w._on_save()
@@ -838,6 +860,11 @@ def test_rows_load_the_running_config(tmp_path):
 
 def test_a_checkbutton_exists_per_known_model(tmp_path):
     result = _run(tmp_path, "models")
+    assert "OK" in result.stdout, result.stderr
+
+
+def test_choosing_a_gpu_model_fetches_the_gpu_engine(tmp_path):
+    result = _run(tmp_path, "gpu_model_fetches_engine")
     assert "OK" in result.stdout, result.stderr
 
 

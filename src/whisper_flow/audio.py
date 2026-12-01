@@ -82,17 +82,6 @@ HOT_MIC_ANYWHERE = False
 # flush against it clips the opening consonant.
 TRIM_PAD_MS = 150
 
-# Past this much audio a live pass stops re-conditioning the whole prefix.
-# Conditioning is linear in the audio with a large constant - profiling,
-# gating and spectral work over the full history on every pass measured
-# seconds per pass by a minute in, growing with the recording, on the same
-# CPU the decode itself needs - so past thirty seconds it became a second
-# transcription running alongside the first. The light path keeps the
-# cheap, length-critical part (silence trim, so whisper is not handed
-# growing stretches of room tone to encode) and leaves conditioning to
-# the closing pass, which runs it once over the finished clip.
-LIVE_PREPARE_FULL_SECONDS = 30.0
-
 # The HUD's level file is a stream of packed int32s, so it has to be opened as
 # bytes. os.open on Windows defaults to text mode, where the CRT puts a \r in
 # front of every \n it is handed - and one byte of a packed level is 0x0A about
@@ -1495,66 +1484,56 @@ class AudioRecorder:
             log(f"[AUDIO] could not measure noise floor: {e}")
             return None, None
 
+    def _plain_boost(self, audio: bytes) -> bytes:
+        """High-pass and peak-normalise: the conditioning a dictation is sent in.
+
+        A *plain* boost, not whisper-lift: that one's 40x speech-frame gain and
+        pre-emphasis amplifies a music or nature bed into the transcript
+        ([MUSIC]/[SOUND] tags in every noisy-room failure), where this keeps the
+        voice-to-room ratio the microphone heard and is what actually recovers
+        quiet speech. The rescue chain in _transcribe_allowing_for_a_whisper
+        escalates only when Whisper still returns blank.
+
+        Shared by the live passes and the closing one, so that whisper hears
+        the same audio at both. They were conditioned differently - live ran
+        the full enhance() with its spectral subtraction, gate and lift
+        whenever it judged the room noisy, the closing pass the plain boost -
+        and a word typed from the one could not be the word the other heard.
+        """
+        samples = np.frombuffer(audio, dtype=np.int16)
+        base, _ = denoise.high_pass(samples, self.config.sample_rate,
+                                    cutoff_hz=denoise.HIGHPASS_HZ)
+        peak = float(np.abs(base).max())
+        if peak <= 1.0:
+            return audio
+        gain = min(denoise.PLAIN_BOOST_MAX_GAIN,
+                   denoise.PLAIN_BOOST_TARGET * 32767.0 / peak)
+        return np.clip(base * gain, -32768, 32767).astype(np.int16).tobytes()
+
     def prepare_frames(self, frames: list) -> list:
         """Condition frames for a live transcription pass.
 
-        Floor/SNR are re-estimated as the prefix grows so café noise can
-        latch rescue within ~SNR_LATCH_MIN_MS after HUD (speak now). Once
-        latched, rescue stays on for the rest of the utterance so the path
-        does not flap. Final save re-evaluates the full clip retroactively.
+        The same as the closing pass is sent in - trim, high-pass, plain boost -
+        and nothing that depends on a judgement about the room made from a
+        prefix. The rescue path used to latch from the first second of audio and
+        stay on for the whole dictation, so the beginning was conditioned
+        differently from pass to pass and from the final transcript, and
+        agreement between passes (which is what licenses typing) meant less.
         """
         if not frames:
             return frames
-        # A cold-opened stream's leading digital silence must not shape the
-        # live floor or the rescue latch either - see _save_wav_file.
+        # A cold-opened stream's leading digital silence: see _save_wav_file.
         frames = self._skip_cold_open_silence(frames)
         if not frames:
             return frames
-        duration = sum(len(frame) for frame in frames) / (
-            2 * self.config.sample_rate) if self.config.sample_rate else 0.0
-        if duration > LIVE_PREPARE_FULL_SECONDS:
-            if not getattr(self, "_live_prepare_light_logged", False):
-                self._live_prepare_light_logged = True
-                log(f"[AUDIO] live conditioning light past "
-                    f"{LIVE_PREPARE_FULL_SECONDS:.0f}s of audio; full "
-                    f"conditioning runs once on the closing pass")
-            return self.trim_frames(frames)
-        floor = None
-        noise_ref = None
-        rescue = False
-        smart = bool(getattr(self.config, "smart_voice_amplification", True))
-        if smart:
-            floor, noise_ref = self._room_tone_from_frames(frames)
-            raw = np.frombuffer(b"".join(frames), dtype=np.int16)
-            if self._rescue_latched:
-                rescue = True
-                if floor is not None and self._latched_floor is not None:
-                    floor = min(floor, self._latched_floor)
-                elif self._latched_floor is not None:
-                    floor = self._latched_floor
-            elif denoise.is_low_snr(
-                    raw, self.config.sample_rate, floor=floor,
-                    min_ms=denoise.SNR_LATCH_MIN_MS):
-                self._rescue_latched = True
-                self._latched_floor = floor
-                rescue = True
-                log(f"[AUDIO] low-SNR latched mid-dictation "
-                    f"(floor={floor or 0:.0f}); rescue for rest of utterance")
         frames = self.trim_frames(frames)
-        if not frames or not smart:
+        if not frames or not getattr(
+                self.config, "smart_voice_amplification", True):
             return frames
         try:
-            samples = np.frombuffer(b"".join(frames), dtype=np.int16)
-            cleaned = denoise.enhance(
-                samples, self.config.sample_rate,
-                floor=floor,
-                noise_ref=noise_ref,
-                live=True,
-                force_rescue=True if rescue else False,
-            )
-            return [cleaned.tobytes()]
+            return [self._plain_boost(b"".join(frames))]
         except Exception as e:
-            log(f"[AUDIO] smart voice amplify skipped: {e}")
+            log(f"[AUDIO] live boost skipped: {e}")
             return frames
 
     def _save_wav_file(self, output_path: str, frames: list):
@@ -1607,24 +1586,7 @@ class AudioRecorder:
         raw_trimmed = audio
         if smart and audio:
             try:
-                samples = np.frombuffer(audio, dtype=np.int16)
-                # First pass is a *plain* boost: high-pass + peak-normalise.
-                # Whisper-lift's 40x speech-frame gain plus pre-emphasis is a
-                # destructive operation that, over a music or nature bed,
-                # amplifies the bed into the transcript ([MUSIC]/[SOUND] tags
-                # in every noisy-room failure). The spectrum-preserving boost
-                # keeps the voice/room ratio the mic heard and is what
-                # actually recovers quiet speech; the rescue chain in
-                # _transcribe_allowing_for_a_whisper escalates only when
-                # Whisper still returns blank.
-                base, _ = denoise.high_pass(samples, self.config.sample_rate,
-                                            cutoff_hz=denoise.HIGHPASS_HZ)
-                peak = float(np.abs(base).max())
-                if peak > 1.0:
-                    gain = min(denoise.PLAIN_BOOST_MAX_GAIN,
-                               denoise.PLAIN_BOOST_TARGET * 32767.0 / peak)
-                    audio = np.clip(base * gain, -32768, 32767
-                                    ).astype(np.int16).tobytes()
+                audio = self._plain_boost(audio)
             except Exception as e:
                 log(f"[AUDIO] smart voice amplify skipped: {e}")
 

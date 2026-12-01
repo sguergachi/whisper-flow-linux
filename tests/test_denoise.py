@@ -553,3 +553,24 @@ def test_spectral_subtraction_leaves_the_tail_alone_not_silenced():
     x = rng.normal(0, 300, rate).astype(np.int16)
     y = denoise.spectral_subtract(x, rate, noise_ref=x[:3000])
     assert np.abs(y[-8:]).max() > 0, "the last samples were zeroed"
+
+
+def test_the_fft_convolution_agrees_with_the_direct_sum():
+    rng = np.random.default_rng(5)
+    signal = rng.normal(0, 1000, 20000).astype(np.float32)
+    kernel = (0.97 ** np.arange(1500)).astype(np.float32)
+    direct = np.convolve(signal, kernel)
+    fast = denoise._convolve(np.tile(signal, 4), kernel)[:direct.size]
+    # The tiled input differs after the first copy; compare the first 20000.
+    assert np.allclose(direct[:20000], fast[:20000], rtol=1e-3, atol=1.0)
+
+
+def test_high_pass_is_fast_on_long_audio():
+    import time
+
+    rng = np.random.default_rng(6)
+    x = rng.normal(0, 800, 16000 * 90).astype(np.int16)
+    started = time.monotonic()
+    y, _ = denoise.high_pass(x, 16000)
+    assert time.monotonic() - started < 0.8, "90s must not take seconds"
+    assert y.size == x.size

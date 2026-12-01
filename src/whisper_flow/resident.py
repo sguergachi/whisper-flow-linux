@@ -51,6 +51,9 @@ class ResidentWorker:
         self.process = None
         self._stderr = None
         self.ready = False
+        # Requests given up on that the worker is still decoding, whose replies
+        # have yet to arrive. See transcribe(abandonable=True).
+        self._abandoned = 0
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             self._stderr = open(log_path, "ab")
@@ -179,8 +182,38 @@ class ResidentWorker:
         )
         return header + language + prompt + pcm.tobytes()
 
+    def _drain_abandoned(self, deadline: float) -> None:
+        """Wait out requests that were given up on, discarding their replies.
+
+        The worker decodes one request at a time and speaks in unnumbered
+        replies, so a request that is abandoned still has a reply coming, and
+        whatever is sent next would read it as its own. Wait for each. A worker
+        that never answers is wedged, and the caller's deadline then kills it,
+        exactly as before.
+        """
+        while self._abandoned > 0:
+            try:
+                self._response(deadline - time.monotonic())
+            except TimeoutError:
+                raise
+            except Exception:
+                # The abandoned decode failed or the pipe closed. A worker that
+                # is gone is not to be sent anything; one that merely answered
+                # with an error has still answered.
+                if not self.alive:
+                    raise
+            self._abandoned -= 1
+
     def transcribe(self, audio_path, config, timeout=180, prompt=None,
-                   temperature=None) -> str:
+                   temperature=None, abandonable=False) -> str:
+        """Decode one clip.
+
+        `abandonable` is for a live pass: a result that is only worth having if
+        it is quick. If it runs out of time the worker is left to finish and its
+        reply is discarded before the next request, instead of being killed -
+        killing it threw away the model and the GPU context, and the closing
+        pass, which is the one that matters, found nothing to talk to.
+        """
         deadline = time.monotonic() + timeout
         request = self._request(audio_path, config, prompt, temperature)
         if not self._lock.acquire(timeout=max(0, deadline - time.monotonic())):
@@ -188,6 +221,7 @@ class ResidentWorker:
         try:
             if not self.alive:
                 raise RuntimeError("Speech worker is not running")
+            self._drain_abandoned(deadline)
             # A frozen child can block a pipe write. Keep that write off the
             # caller, so the same deadline covers sending PCM and decoding it.
             def write():
@@ -203,6 +237,14 @@ class ResidentWorker:
             threading.Thread(target=write, daemon=True,
                              name="whisper-flow-worker-write").start()
             return self._response(deadline - time.monotonic()).strip()
+        except TimeoutError:
+            if abandonable and self.alive:
+                # Its reply is still coming; it is discarded before the next
+                # request is sent, so it cannot become anyone's transcript.
+                self._abandoned += 1
+                raise
+            self.stop()
+            raise
         except Exception:
             # Never let a late reply to a timed-out request become the next
             # recording's transcript. A failed exchange invalidates the child.

@@ -534,11 +534,16 @@ def _write_music_capture(tmp_path):
            + rng.normal(0, 180, t.size)).astype(np.int16)
     last = audio_debug.last_dir(tmp_path)
     last.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(last / "raw_trimmed.wav"), "wb") as f:
-        f.setnchannels(1)
-        f.setsampwidth(2)
-        f.setframerate(rate)
-        f.writeframes(sig.tobytes())
+    # The capture of THIS recording: raw_trimmed and sent in last/, and the very
+    # same audio as the file being transcribed (the retries trust last/ only
+    # when its sent.wav is the clip they were handed).
+    for target in (last / "raw_trimmed.wav", last / "sent.wav",
+                   tmp_path / "x.wav"):
+        with wave.open(str(target), "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(rate)
+            f.writeframes(sig.tobytes())
     return rate, seconds
 
 
@@ -824,3 +829,61 @@ def test_a_long_blank_recording_gets_one_retry_not_the_cascade(tmp_path):
 
     assert flow._transcribe_allowing_for_a_whisper(str(path)) is None
     assert calls == ["boost"]
+
+
+# ------------------------------------------- a retry never reads the last dictation
+def test_the_retries_do_not_read_the_previous_dictations_audio(tmp_path):
+    """Replacing audio-debug/last can fail on Windows, leaving the previous
+    recording in it; the retry then sent that audio to whisper and typed its
+    words for a silent clip."""
+    import wave
+
+    import numpy as np
+
+    from whisper_flow import app as app_module
+    from whisper_flow import audio_debug
+
+    def write(path, samples):
+        with wave.open(str(path), "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(16000)
+            f.writeframes(np.asarray(samples, dtype=np.int16).tobytes())
+
+    last = audio_debug.last_dir(tmp_path)
+    last.mkdir(parents=True)
+    write(last / "sent.wav", np.ones(8000) * 900)            # the OLD dictation
+    write(last / "raw_trimmed.wav", np.ones(8000) * 900)
+    this = tmp_path / "now.wav"
+    write(this, np.zeros(8000))                              # a silent clip
+
+    flow = app_module.WhisperFlow.__new__(app_module.WhisperFlow)
+    flow.config = Mock(config_dir=tmp_path)
+    fresh = flow._fresh_last_dir(str(this))
+    assert not (fresh / "raw_trimmed.wav").exists()
+
+
+def test_the_retries_do_read_the_capture_of_this_recording(tmp_path):
+    import wave
+
+    import numpy as np
+
+    from whisper_flow import app as app_module
+    from whisper_flow import audio_debug
+
+    def write(path):
+        with wave.open(str(path), "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(16000)
+            f.writeframes((np.ones(8000) * 500).astype(np.int16).tobytes())
+
+    last = audio_debug.last_dir(tmp_path)
+    last.mkdir(parents=True)
+    write(last / "sent.wav")
+    write(last / "raw_trimmed.wav")
+    this = tmp_path / "now.wav"
+    write(this)
+    flow = app_module.WhisperFlow.__new__(app_module.WhisperFlow)
+    flow.config = Mock(config_dir=tmp_path)
+    assert flow._fresh_last_dir(str(this)) == last

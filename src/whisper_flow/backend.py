@@ -1504,12 +1504,13 @@ class LocalBackend:
                 return None
 
     def transcribe_resident(self, audio_path, timeout=180, prompt=None,
-                            temperature=None) -> str:
+                            temperature=None, abandonable=False) -> str:
         worker = self._resident
         if not worker or not worker.alive:
             raise RuntimeError("Cannot reach resident speech worker")
         try:
-            return worker.transcribe(audio_path, self.config, timeout, prompt, temperature)
+            return worker.transcribe(audio_path, self.config, timeout, prompt,
+                                     temperature, abandonable=abandonable)
         except Exception:
             if not worker.alive:
                 self._resident_failed = True

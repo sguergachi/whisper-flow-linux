@@ -454,19 +454,69 @@ def test_refresh_recovers_when_audio_was_down():
 
 
 # ------------------------------------------------------------- long-form
-def test_live_conditioning_goes_light_on_long_audio():
-    """Re-conditioning the whole prefix on every live pass measured
-    seconds per pass by a minute in, on the CPU the decode needs. Past
-    the threshold only the cheap silence trim runs live; the closing
-    pass conditions the finished clip once."""
+def _speech_clip(seconds=3.0, rate=16000, frame=480):
+    """Room tone, a burst of voiced-looking signal, room tone again."""
+    rng = np.random.default_rng(7)
+    n = int(rate * seconds)
+    tt = np.arange(n) / rate
+    audio = rng.normal(0, 25, n)
+    span = (tt >= 0.8) & (tt < seconds - 0.8)
+    audio[span] += (np.sin(2 * np.pi * 220 * tt[span]) * 2500
+                    + np.sin(2 * np.pi * 1300 * tt[span]) * 900)
+    audio = np.clip(audio, -32768, 32767).astype(np.int16)
+    return [audio[i:i + frame].tobytes()
+            for i in range(0, n - frame + 1, frame)]
+
+
+def test_a_live_pass_is_conditioned_exactly_like_the_closing_one(tmp_path):
+    """They were conditioned differently - live ran the full enhance() whenever
+    it judged the room noisy, the closing pass a plain boost - so a word typed
+    from one could not be the word the other heard."""
+    import wave
+
     recorder = _recorder()
-    recorder.config.trim_silence = True
     recorder.config.smart_voice_amplification = True
-    trimmed = [b"\x01\x00" * 480]
-    recorder.trim_frames = lambda frames: trimmed
-    # 31 seconds of audio in one frame-sized-per-30ms list.
-    frames = [b"\x00\x00" * 480 for _ in range(1034)]
-    assert recorder.prepare_frames(frames) is trimmed
+    recorder.config.trim_silence = True
+    recorder.config.speedup_audio = 1.0
+    recorder.config.config_dir = tmp_path
+    frames = _speech_clip()
+
+    live = b"".join(recorder.prepare_frames(frames))
+    out = tmp_path / "closing.wav"
+    recorder._save_wav_file(str(out), frames)
+    with wave.open(str(out), "rb") as wf:
+        closing = wf.readframes(wf.getnframes())
+    assert live == closing
+
+
+def test_live_conditioning_never_runs_the_aggressive_rescue(monkeypatch):
+    """The rescue path latched from the first second of audio and stayed on, so
+    the beginning was conditioned differently from pass to pass."""
+    from whisper_flow import denoise
+
+    recorder = _recorder()
+    recorder.config.smart_voice_amplification = True
+    recorder.config.trim_silence = True
+    called = []
+    monkeypatch.setattr(denoise, "enhance",
+                        lambda *a, **k: called.append(1) or a[0])
+    recorder.prepare_frames(_speech_clip())
+    assert called == []
+    assert recorder._rescue_latched is False
+
+
+def test_live_conditioning_is_cheap_on_long_audio():
+    """Nothing in it grows with the room: a high-pass and a peak, and the trim,
+    on the whole prefix every pass."""
+    import time
+
+    recorder = _recorder()
+    recorder.config.smart_voice_amplification = True
+    recorder.config.trim_silence = True
+    frames = _speech_clip(seconds=90.0)
+    started = time.monotonic()
+    recorder.prepare_frames(frames)
+    assert time.monotonic() - started < 2.0
 
 
 def test_push_to_talk_stops_at_the_max_duration():

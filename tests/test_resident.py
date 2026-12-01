@@ -61,6 +61,7 @@ while True:
         "normal": '    reply(f"{os.getpid()}:{count}:{language}:{prompt}:{h[2]}:{h[3]}")\n',
         "blank": '    reply("")\n',
         "stall": '    time.sleep(60)\n',
+        "slow_first": '    if count == 1: time.sleep(1.5)\n    reply(f"r{count}")\n',
         "exit": '    sys.exit(9)\n',
         "bad": '    sys.stdout.buffer.write(struct.pack("<4sII", b"WFR1", 999999999, 0))\n    sys.stdout.buffer.flush()\n',
     }[behavior])
@@ -236,3 +237,47 @@ def test_wrong_speech_on_both_gpu_paths_is_not_advertised_as_ready(windows_backe
     assert windows_backend.cli_mode()
     assert bad.stop.call_count == 2
     assert factory.call_count == 2
+
+
+# ---------------------------------------- a slow live pass is abandoned, not fatal
+def test_a_live_pass_that_runs_out_of_time_does_not_kill_the_worker(
+        tmp_path, audio, config):
+    """Killing it threw away the model and the GPU context, and the closing
+    pass - the one that matters - found nothing to talk to."""
+    worker = child(tmp_path, "slow_first")
+    try:
+        with pytest.raises(TimeoutError):
+            worker.transcribe(audio, config, timeout=0.3, abandonable=True)
+        assert worker.alive, "a slow live pass must not cost the worker"
+        # The next request waits out the abandoned decode, discards its reply,
+        # and gets its own answer rather than the late one.
+        assert worker.transcribe(audio, config, timeout=10) == "r2"
+    finally:
+        worker.stop()
+
+
+def test_a_closing_pass_that_runs_out_of_time_still_invalidates_the_worker(
+        tmp_path, audio, config):
+    """Only a live pass is worth abandoning; a timed-out exchange the caller
+    needed leaves a reply that could become the next transcript."""
+    worker = child(tmp_path, "slow_first")
+    try:
+        with pytest.raises(TimeoutError):
+            worker.transcribe(audio, config, timeout=0.3)
+        assert not worker.alive
+    finally:
+        worker.stop()
+
+
+def test_a_worker_that_never_answers_an_abandoned_pass_is_still_retired(
+        tmp_path, audio, config):
+    worker = child(tmp_path, "stall")
+    try:
+        with pytest.raises(TimeoutError):
+            worker.transcribe(audio, config, timeout=0.3, abandonable=True)
+        assert worker.alive
+        with pytest.raises(TimeoutError):
+            worker.transcribe(audio, config, timeout=0.5)
+        assert not worker.alive            # wedged: killed, as it always was
+    finally:
+        worker.stop()

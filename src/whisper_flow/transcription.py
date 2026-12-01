@@ -33,6 +33,12 @@ def _token_key(word: str) -> str:
     return _TOKEN_NOISE.sub("", word).casefold()
 
 
+_NUMBER_WORDS = frozenset((
+    "zero oh one two three four five six seven eight nine ten eleven twelve "
+    "thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty "
+    "thirty forty fifty sixty seventy eighty ninety hundred thousand").split())
+
+
 def _repeat_threshold(unit_len: int) -> int:
     """How many consecutive copies count as a decoder loop, not speech.
 
@@ -102,6 +108,10 @@ def _collapse_word_loop(words: list[str]) -> list[str]:
             unit = keys[i:i + unit_len]
             if not any(unit):
                 continue
+            # A run of numbers is a count or a phone number, not a decoder
+            # stuck on a phrase: "5 5 5 5 5", "one two one two one two".
+            if all(k.isdigit() or k in _NUMBER_WORDS for k in unit if k):
+                continue
             copies = 1
             pos = i + unit_len
             while pos + unit_len <= n and keys[pos:pos + unit_len] == unit:
@@ -141,6 +151,43 @@ _HALLUCINATION = re.compile(
     r"[\s\*\]\)\}\"'.,!?]*$",
     re.IGNORECASE,
 )
+
+
+# Whole-transcript phrases Whisper invents on silence and also that people say:
+# "Thank you." is the classic hallucination on an empty clip and also a complete
+# dictation. The text cannot tell them apart; the audio can.
+_AMBIGUOUS_PHRASE = re.compile(
+    r"^[\s\*\[\(\{\"']*(thank you|thanks|you)[\s\*\]\)\}\"'.,!?]*$",
+    re.IGNORECASE)
+
+
+def wav_has_speech(path: str) -> bool:
+    """Whether a clip holds sustained voice rather than silence or a steady hiss.
+
+    Relative, not absolute: the clip sent for decoding has been peak-normalised,
+    so a silent room is as loud as a conversation. Voice is what rises well
+    above the clip's own floor for a third of a second or more.
+    """
+    try:
+        with wave.open(str(path), "rb") as wf:
+            rate = wf.getframerate()
+            data = wf.readframes(wf.getnframes())
+        import numpy as np
+
+        samples = np.frombuffer(data, dtype=np.int16).astype(np.float64)
+        frame = max(1, int(rate * 0.03))
+        count = samples.size // frame
+        if count < 10:
+            return False
+        rms = np.sqrt((samples[:count * frame].reshape(count, frame) ** 2)
+                      .mean(axis=1))
+        floor = max(float(np.percentile(rms, 20)), 1.0)
+        voiced = rms > floor * 4.0
+        # Sustained: at least eleven frames (a third of a second) above it, and
+        # not merely a click in a quiet clip.
+        return bool(voiced.sum() >= 11 and float(np.percentile(rms, 90)) > 200.0)
+    except Exception:
+        return False
 
 
 def is_hallucination(text: str | None) -> bool:
@@ -313,6 +360,13 @@ class TranscriptionService:
                 if text and text != "[BLANK_AUDIO]" and not is_hallucination(text):
                     return text
                 if text and is_hallucination(text):
+                    # "Thank you." is Whisper's favourite thing to say to an
+                    # empty clip - and something a person says. With real
+                    # voice in the audio it is the dictation.
+                    if (_AMBIGUOUS_PHRASE.match(text)
+                            and wav_has_speech(audio_path)):
+                        log(f"Kept {text!r}: the clip holds sustained voice")
+                        return text
                     log(f"Hallucination transcript discarded: {text!r}")
                     return None
 
@@ -351,7 +405,13 @@ class TranscriptionService:
             if backend is None:
                 raise RuntimeError("Cannot reach resident speech worker")
             return backend.transcribe_resident(
-                audio_path, timeout=timeout, prompt=prompt, temperature=temperature)
+                audio_path, timeout=timeout, prompt=prompt,
+                temperature=temperature,
+                # A live pass names a short timeout of its own; only the
+                # closing pass is handed the recording-scaled one. A live
+                # pass that runs out of time is abandoned, not worth the
+                # worker.
+                abandonable=timeout <= LIVE_TIMEOUT)
         inference_url = f"{self.local_url}/inference"
 
         # Sized per request rather than once at startup: the server takes

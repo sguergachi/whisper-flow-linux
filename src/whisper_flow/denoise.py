@@ -157,6 +157,22 @@ class SignalProfile:
     music_like: bool = False  # continuous bed that never lets the room rest
 
 
+def _convolve(signal: np.ndarray, kernel: np.ndarray) -> np.ndarray:
+    """Full convolution, by FFT once the direct sum would be slow.
+
+    The high-pass kernel is over a thousand taps, and np.convolve multiplies
+    every sample by every tap: ninety seconds of audio took two seconds, per
+    live pass, on the thread that is also deciding what to type. The FFT does
+    the same sum in a few percent of that, and agrees to float precision.
+    """
+    if signal.size * kernel.size < 4_000_000:
+        return np.convolve(signal, kernel)
+    full = signal.size + kernel.size - 1
+    size = 1 << (full - 1).bit_length()
+    spectrum = np.fft.rfft(signal, size) * np.fft.rfft(kernel, size)
+    return np.fft.irfft(spectrum, size)[:full].astype(np.float32)
+
+
 def high_pass(samples: np.ndarray, rate: int, state=None, cutoff_hz: float = HIGHPASS_HZ):
     """One-pole high-pass that can be run over a stream in pieces.
 
@@ -183,7 +199,7 @@ def high_pass(samples: np.ndarray, rate: int, state=None, cutoff_hz: float = HIG
 
     dx = np.diff(x, prepend=np.float32(previous_x))
     weights = alpha ** np.arange(span, dtype=np.float32)
-    y = np.convolve(dx, weights)[:x.size] * alpha
+    y = _convolve(dx, weights)[:x.size] * alpha
     # Whatever the filter was already carrying, decaying across this chunk.
     decay = (previous_y * alpha) * weights
     y[:decay.size] += decay[:y.size]

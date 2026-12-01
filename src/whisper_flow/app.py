@@ -178,7 +178,7 @@ class WhisperFlow:
         try:
             import wave as _wave
 
-            last = audio_debug.last_dir(config.config_dir)
+            last = self._fresh_last_dir(audio_file)
             source = last / "raw_untrimmed.wav"
             if not source.is_file():
                 source = last / "raw_trimmed.wav"
@@ -253,7 +253,7 @@ class WhisperFlow:
             import wave as _wave
             from . import denoise as denoise_mod
 
-            last = audio_debug.last_dir(config.config_dir)
+            last = self._fresh_last_dir(audio_file)
             source = last / "raw_trimmed.wav"
             if not source.is_file():
                 source = Path(audio_file)
@@ -300,6 +300,33 @@ class WhisperFlow:
             log(f"[VOICE] whisper-lift retry failed: {e}")
             return None
 
+    def _fresh_last_dir(self, audio_file: str) -> Path:
+        """The saved capture of THIS recording, or a directory that is not there.
+
+        The retries re-read the raw capture from audio-debug/last/. That folder
+        is replaced for every recording, but replacing it can fail - on
+        Windows, a file in it that something has open stops the old folder
+        being removed - and then it still holds the previous dictation. The
+        retry then sent that audio to whisper and typed its words for a silent
+        clip. It is trusted only if what it holds as `sent.wav` is the audio
+        about to be retried; otherwise the answer is a path that does not
+        exist, and every caller already falls back to the file it was handed.
+        """
+        last = audio_debug.last_dir(self.config.config_dir)
+        stale = last / "__not-this-recording__"
+        try:
+            import wave as _wave
+
+            def pcm(path):
+                with _wave.open(str(path), "rb") as wf:
+                    return wf.getparams()[:3], wf.readframes(wf.getnframes())
+
+            if pcm(last / "sent.wav") == pcm(audio_file):
+                return last
+        except Exception:
+            pass
+        return stale
+
     def _copy_debug_wav(self, src: str, name: str) -> None:
         try:
             import shutil
@@ -317,7 +344,7 @@ class WhisperFlow:
         if not bool(getattr(config, "smart_voice_amplification", True)):
             return None
         try:
-            last = audio_debug.last_dir(config.config_dir)
+            last = self._fresh_last_dir(audio_file)
             # Prefer raw_trimmed (voice + room, no prior gate). Fall back to
             # the file Whisper already rejected.
             source = last / "raw_trimmed.wav"
@@ -398,7 +425,7 @@ class WhisperFlow:
             import wave as _wave
             from . import denoise as denoise_mod
 
-            last = audio_debug.last_dir(config.config_dir)
+            last = self._fresh_last_dir(audio_file)
             source = last / "raw_trimmed.wav"
             if not source.is_file():
                 source = Path(audio_file)

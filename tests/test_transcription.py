@@ -337,3 +337,72 @@ def test_a_looped_filler_is_rejected_as_a_hallucination(
 
     monkeypatch.setattr(transcription_module.requests, "post", fake_post)
     assert service.transcribe_audio(_wav(tmp_path / "a.wav", 3.0)) is None
+
+
+# ------------------------------------------- "Thank you." and counted numbers
+def _clip(path, voiced: bool, seconds=2.0, rate=16000):
+    import wave
+
+    import numpy as np
+
+    rng = np.random.default_rng(3)
+    n = int(rate * seconds)
+    tt = np.arange(n) / rate
+    sig = rng.normal(0, 60, n)
+    if voiced:
+        span = (tt > 0.4) & (tt < 1.6)
+        sig[span] += np.sin(2 * np.pi * 200 * tt[span]) * 4000
+    sig = np.clip(sig, -32768, 32767).astype(np.int16)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(sig.tobytes())
+    return str(path)
+
+
+def _service(text):
+    from unittest.mock import Mock
+
+    from whisper_flow.transcription import TranscriptionService
+
+    service = TranscriptionService(Mock(local_whisper_url="http://x"))
+    service._transcribe_local = lambda *a, **k: text
+    return service
+
+
+def test_thank_you_on_an_empty_clip_is_still_discarded(tmp_path):
+    """Whisper's favourite thing to say to silence."""
+    assert _service("Thank you.").transcribe_audio(
+        _clip(tmp_path / "quiet.wav", voiced=False), max_retries=1) is None
+
+
+def test_thank_you_with_real_voice_in_the_clip_is_the_dictation(tmp_path):
+    """It is also a complete thing to say, and it was being deleted."""
+    assert _service("Thank you.").transcribe_audio(
+        _clip(tmp_path / "said.wav", voiced=True), max_retries=1) == "Thank you."
+
+
+def test_other_non_speech_tags_are_discarded_whatever_the_audio(tmp_path):
+    """Only the phrases a person might actually say are given the benefit of
+    the doubt."""
+    assert _service("[MUSIC]").transcribe_audio(
+        _clip(tmp_path / "v.wav", voiced=True), max_retries=1) is None
+    assert _service("Silence").transcribe_audio(
+        _clip(tmp_path / "v2.wav", voiced=True), max_retries=1) is None
+
+
+def test_a_count_is_not_a_decoder_loop():
+    from whisper_flow.transcription import collapse_repetition
+
+    assert collapse_repetition("5 5 5 5 5") == "5 5 5 5 5"
+    assert collapse_repetition(
+        "one two one two one two one two") == "one two one two one two one two"
+
+
+def test_a_words_loop_is_still_collapsed():
+    from whisper_flow.transcription import collapse_repetition
+
+    assert collapse_repetition(
+        "see you later see you later see you later see you later"
+    ) == "see you later"

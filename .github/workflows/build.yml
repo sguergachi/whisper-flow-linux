@@ -480,6 +480,71 @@ jobs:
             throw "the frozen GTK runtime is broken (exit $($p.ExitCode))"
           }
 
+      - name: Time the overlay (informational)
+        # Real Windows numbers for the one wait users feel most: how long the
+        # frozen overlay takes to be ready, and from a press to its first
+        # drawn frame. Nothing else in this repo can measure it - the overlay
+        # is a separate process, the cost is the frozen runtime loading, and
+        # there is no Windows machine in the development loop. Never fails the
+        # build; the figures are in this step's log, with the overlay's own
+        # per-stage marks, for whoever is deciding what to cut.
+        #
+        # Warm, not cold: the exe was written and run moments ago, so its
+        # files are in the cache. A first launch after a boot is slower than
+        # anything printed here, by the time the disk takes to read them.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "packaging/windows/dist/whisper-flow/whisper-flow.exe").Path
+          $logDir = Join-Path $env:USERPROFILE ".config/whisper-flow"
+          $hudLog = Join-Path $logDir "hud.log"
+          function Read-Shared($path) {
+            try {
+              $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite,Delete')
+              try { return (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Dispose() }
+            } catch { return "" }
+          }
+          function Wait-For($test, $seconds) {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            while ($sw.Elapsed.TotalSeconds -lt $seconds) {
+              if (& $test) { return $true }
+              Start-Sleep -Milliseconds 5
+            }
+            return $false
+          }
+          foreach ($run in 1..3) {
+            Remove-Item $hudLog -ErrorAction SilentlyContinue
+            $ready = Join-Path $env:RUNNER_TEMP "hud-$run.ready"
+            $level = Join-Path $env:RUNNER_TEMP "hud-$run.levels"
+            Remove-Item $ready -ErrorAction SilentlyContinue
+            New-Item -ItemType File -Force $level | Out-Null
+            $psi = New-Object Diagnostics.ProcessStartInfo($exe, "--hud")
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardInput = $true
+            $psi.CreateNoWindow = $true
+            $psi.Environment["WHISPER_FLOW_HUD_RESIDENT"] = "1"
+            $psi.Environment["WHISPER_FLOW_HUD_TIMING"] = "1"
+            $psi.Environment["WHISPER_FLOW_HUD_READY_FILE"] = $ready
+            $psi.Environment["GSK_RENDERER"] = "cairo"
+            $psi.Environment["NO_AT_BRIDGE"] = "1"
+            $psi.Environment["PYTHONSAFEPATH"] = "1"
+            $start = [Diagnostics.Stopwatch]::StartNew()
+            $p = [Diagnostics.Process]::Start($psi)
+            $isReady = Wait-For { Test-Path $ready } 90
+            $readyMs = $start.ElapsedMilliseconds
+            if (-not $isReady) { Write-Host "run ${run}: overlay never became ready"; $p.Kill(); continue }
+            $press = [Diagnostics.Stopwatch]::StartNew()
+            $p.StandardInput.WriteLine("prepare - 0 $level")
+            $p.StandardInput.Flush()
+            $drew = Wait-For { (Read-Shared $hudLog) -match "first draw" } 30
+            $drawMs = $press.ElapsedMilliseconds
+            Write-Host ("run ${run}: process start -> ready {0} ms; press -> first frame {1} ms (drew: {2})" -f $readyMs, $drawMs, $drew)
+            Start-Sleep -Milliseconds 300
+            if ($run -eq 1) { Write-Host "--- overlay's own marks, run 1 ---"; Write-Host (Read-Shared $hudLog) }
+            $p.StandardInput.Close()
+            if (-not $p.WaitForExit(5000)) { $p.Kill() }
+          }
+
       - name: Bundle the speech engine and a model
         # So the app transcribes the moment it is installed, with no network
         # and no setup step.

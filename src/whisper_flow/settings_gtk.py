@@ -1398,7 +1398,10 @@ class SettingsWindow(Adw.ApplicationWindow):
                 ordered.setdefault(field.group, []).append(field)
 
         for name, fields in ordered.items():
-            group = Adw.PreferencesGroup(title=name)
+            # A group that is advanced through and through (the engine) is one
+            # collapsed row named for it, not a heading over a lone expander.
+            hidden = all(field.advanced for field in fields)
+            group = Adw.PreferencesGroup() if hidden else Adw.PreferencesGroup(title=name)
             description = settings_def.GROUP_HELP.get((section, name), "")
             if description:
                 group.set_description(description)
@@ -1421,8 +1424,9 @@ class SettingsWindow(Adw.ApplicationWindow):
             # rate belongs with the microphone, not with a watchdog timer.
             advanced = [field for field in fields if field.advanced]
             if advanced:
-                expander = Adw.ExpanderRow(title="Advanced")
-                if settings_def.ADVANCED_HELP:
+                expander = (Adw.ExpanderRow(title=name, subtitle="Advanced")
+                            if hidden else Adw.ExpanderRow(title="Advanced"))
+                if settings_def.ADVANCED_HELP and not hidden:
                     expander.set_subtitle(settings_def.ADVANCED_HELP)
                 for field in advanced:
                     expander.add_row(self._build_row(field))
@@ -1512,7 +1516,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             in_use = "None yet - download one below. "
         model_group = Adw.PreferencesGroup(
             title="Speech model",
-            description=in_use + "Bigger is slower and more accurate.")
+            description=in_use.strip())
         page.add(model_group)
         model_group.add(self._engine_row())
 

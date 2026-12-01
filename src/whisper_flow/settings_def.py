@@ -51,50 +51,6 @@ GROUP_HELP = {
 ADVANCED_HELP = ""
 
 FIELDS = (
-    # ---------------------------------------------------------------- Speech
-    Field("manage_local_server", "WHISPER_FLOW_MANAGE_LOCAL_SERVER",
-          "Run engine locally", "Speech", "bool",
-          group="Engine"),
-    Field("local_whisper_url", "WHISPER_FLOW_LOCAL_WHISPER_URL",
-          "Server URL", "Speech",
-          help="Empty uses the built-in one",
-          group="Engine"),
-    Field("local_server_port", "WHISPER_FLOW_LOCAL_SERVER_PORT",
-          "Port", "Speech", "int", 1024, 65535,
-          group="Engine", advanced=True),
-    Field("local_engine_transport", "WHISPER_FLOW_LOCAL_ENGINE_TRANSPORT",
-          "Local engine", "Speech", "choice", choices=("auto", "server"),
-          help="Auto keeps the model loaded",
-          group="Engine", advanced=True),
-    Field("fast_encoder", "WHISPER_FLOW_FAST_ENCODER",
-          "Fast encoder", "Speech", "bool",
-          help="Faster, less accurate",
-          group="Engine", advanced=True),
-
-    # Decode knobs passed through per request. Expert because each one was
-    # measured against real captures: beam search trades one hallucination
-    # for another, and suppress-nst replaces tags with word fillers.
-    Field("beam_size", "WHISPER_FLOW_BEAM_SIZE",
-          "Beam search width", "Speech", "int", 1, 16,
-          help="1 is fastest",
-          group="Engine", advanced=True),
-    Field("best_of", "WHISPER_FLOW_BEST_OF",
-          "Best-of candidates", "Speech", "int", 1, 16,
-          group="Engine", advanced=True),
-    Field("repeat_decode", "WHISPER_FLOW_REPEAT_DECODE",
-          "Retry unsure audio", "Speech", "choice",
-          choices=("final", "always", "off"),
-          help="Final keeps live typing fast",
-          group="Engine"),
-    Field("no_speech_thold", "WHISPER_FLOW_NO_SPEECH_THOLD",
-          "No-speech threshold", "Speech", "float", 0.0, 1.0,
-          help="Lower tries harder",
-          group="Engine", advanced=True),
-    Field("suppress_nst", "WHISPER_FLOW_SUPPRESS_NST",
-          "Hide non-speech tags", "Speech", "bool",
-          help="May paste filler words",
-          group="Engine", advanced=True),
-
     # --------------------------------------------------------------- Hotkeys
     # Three bindings, two behaviours. Push-to-talk is hold-to-speak.
     # Auto-transcribe and the spare "command" binding are both single-press
@@ -167,6 +123,51 @@ FIELDS = (
     Field("max_recording_duration", "WHISPER_FLOW_MAX_RECORDING_DURATION",
           "Max recording (s)", "Dictation", "float", 60.0, 1800.0,
           group="Stopping"),
+
+    # The engine: kept out of sight. Its defaults are what nearly everyone
+    # wants, so it sits collapsed at the foot of Dictation.
+    Field("manage_local_server", "WHISPER_FLOW_MANAGE_LOCAL_SERVER",
+          "Run engine locally", "Dictation", "bool",
+          group="Engine", advanced=True),
+    Field("local_whisper_url", "WHISPER_FLOW_LOCAL_WHISPER_URL",
+          "Server URL", "Dictation",
+          help="Empty uses the built-in one",
+          group="Engine", advanced=True),
+    Field("local_server_port", "WHISPER_FLOW_LOCAL_SERVER_PORT",
+          "Port", "Dictation", "int", 1024, 65535,
+          group="Engine", advanced=True),
+    Field("local_engine_transport", "WHISPER_FLOW_LOCAL_ENGINE_TRANSPORT",
+          "Local engine", "Dictation", "choice", choices=("auto", "server"),
+          help="Auto keeps the model loaded",
+          group="Engine", advanced=True),
+    Field("fast_encoder", "WHISPER_FLOW_FAST_ENCODER",
+          "Fast encoder", "Dictation", "bool",
+          help="Faster, less accurate",
+          group="Engine", advanced=True),
+
+    # Decode knobs passed through per request. Expert because each one was
+    # measured against real captures: beam search trades one hallucination
+    # for another, and suppress-nst replaces tags with word fillers.
+    Field("beam_size", "WHISPER_FLOW_BEAM_SIZE",
+          "Beam search width", "Dictation", "int", 1, 16,
+          help="1 is fastest",
+          group="Engine", advanced=True),
+    Field("best_of", "WHISPER_FLOW_BEST_OF",
+          "Best-of candidates", "Dictation", "int", 1, 16,
+          group="Engine", advanced=True),
+    Field("repeat_decode", "WHISPER_FLOW_REPEAT_DECODE",
+          "Retry unsure audio", "Dictation", "choice",
+          choices=("final", "always", "off"),
+          help="Final keeps live typing fast",
+          group="Engine", advanced=True),
+    Field("no_speech_thold", "WHISPER_FLOW_NO_SPEECH_THOLD",
+          "No-speech threshold", "Dictation", "float", 0.0, 1.0,
+          help="Lower tries harder",
+          group="Engine", advanced=True),
+    Field("suppress_nst", "WHISPER_FLOW_SUPPRESS_NST",
+          "Hide non-speech tags", "Dictation", "bool",
+          help="May paste filler words",
+          group="Engine", advanced=True),
 
     # --------------------------------------------------------------- General
     Field("notifications_enabled", "WHISPER_FLOW_NOTIFICATIONS_ENABLED",

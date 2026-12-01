@@ -183,15 +183,23 @@ def test_each_group_keeps_a_readable_number_of_ordinary_rows():
     assert not too_long, f"groups needing a split: {too_long}"
 
 
-def test_advanced_fields_sit_in_a_group_that_also_has_ordinary_ones():
-    """Otherwise a group renders as a title over a lone Advanced expander."""
+def test_an_all_advanced_group_is_one_collapsed_row():
+    """Not a heading over a lone Advanced expander: the window folds such a
+    group (the engine) into a single expander named for it."""
     from collections import defaultdict
 
     kinds = defaultdict(set)
     for field in settings_def.FIELDS:
         kinds[(field.section, field.group)].add(field.advanced)
-    orphans = [key for key, seen in kinds.items() if seen == {True}]
-    assert not orphans, f"only-advanced groups: {orphans}"
+    hidden = {key for key, seen in kinds.items() if seen == {True}}
+    assert hidden == {("Dictation", "Engine")}
+    source = (Path(__file__).resolve().parents[1]
+              / "src/whisper_flow/settings_gtk.py").read_text(encoding="utf-8")
+    assert 'Adw.ExpanderRow(title=name, subtitle="Advanced")' in source
+
+
+def test_the_engine_settings_are_out_of_the_speech_page():
+    assert not [f.key for f in settings_def.FIELDS if f.section == "Speech"]
 
 
 def test_group_help_refers_to_groups_that_exist():

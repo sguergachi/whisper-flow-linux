@@ -1036,3 +1036,93 @@ def test_without_a_listener_typing_leaves_super_alone(system_win, monkeypatch):
         assert not any(e.union.ki.wVk in system_win.WIN_KEYS for e in events)
     finally:
         system_win._injected_down.clear()
+
+
+# ------------------------------------------------- browsers get a paste
+def _browser(system_win, monkeypatch, cls="chrome_widgetwin_1"):
+    monkeypatch.setattr(system_win, "start_menu_in_front", lambda: False)
+    monkeypatch.setattr(system_win, "_insert_via_messages", lambda text: False)
+    monkeypatch.setattr(system_win, "focused_control", lambda: 7)
+    monkeypatch.setattr(system_win, "foreground_window", lambda: 7)
+    monkeypatch.setattr(system_win, "window_class_name", lambda hwnd: cls)
+    monkeypatch.setattr(system_win, "raise_overlay", lambda: None)
+
+
+def _clipboard(monkeypatch, answer, *, sends=True):
+    """Stand in for clipboard_win.paste; it calls send() as the real one does."""
+    from whisper_flow import clipboard_win
+
+    calls = []
+
+    def paste(text, send, timeout=None):
+        calls.append(text)
+        if answer is not None and sends:
+            send()
+        return answer
+
+    monkeypatch.setattr(clipboard_win, "paste", paste)
+    return calls
+
+
+def test_a_browser_window_is_pasted_into_not_typed_at(system_win, monkeypatch):
+    """A burst of keystrokes loses letters in React/Lexical editors: "That's
+    not cor that we  testi" for "That's not correct, that we are testing"."""
+    _no_modifiers_held(system_win, monkeypatch)
+    sent = _batches(system_win, monkeypatch)
+    _browser(system_win, monkeypatch)
+    calls = _clipboard(monkeypatch, True)
+
+    assert system_win.type_text(" that we are testing") is True
+    assert calls == [" that we are testing"]
+    keys = [event.union.ki for batch in sent for event in batch]
+    assert not [k for k in keys if k.dwFlags & system_win.KEYEVENTF_UNICODE]
+    assert [k.wVk for k in keys if not k.dwFlags & system_win.KEYEVENTF_KEYUP
+            and k.wVk in (system_win.VK_CONTROL, system_win.VK_V)] == [
+        system_win.VK_CONTROL, system_win.VK_V]
+
+
+def test_firefox_and_edge_hosts_count_as_browsers(system_win, monkeypatch):
+    for cls in ("chrome_renderwidgethosthwnd", "mozillawindowclass"):
+        _browser(system_win, monkeypatch, cls)
+        assert system_win._pastes_better() is True
+    _browser(system_win, monkeypatch, "notepad")
+    assert system_win._pastes_better() is False
+
+
+def test_a_clipboard_that_cannot_be_borrowed_is_typed_instead(system_win,
+                                                               monkeypatch):
+    _no_modifiers_held(system_win, monkeypatch)
+    sent = _batches(system_win, monkeypatch)
+    _browser(system_win, monkeypatch)
+    _clipboard(monkeypatch, None)
+
+    assert system_win.type_text("hi") is True
+    assert [event for batch in sent for event in batch
+            if event.union.ki.dwFlags & system_win.KEYEVENTF_UNICODE]
+
+
+def test_a_paste_nobody_read_is_reported_not_retyped(system_win, monkeypatch):
+    """Typing it as well could put the words in twice if the app reads late."""
+    _no_modifiers_held(system_win, monkeypatch)
+    sent = _batches(system_win, monkeypatch)
+    _browser(system_win, monkeypatch)
+    _clipboard(monkeypatch, False)
+
+    assert system_win.type_text("hi") is False
+    assert not [event for batch in sent for event in batch
+                if event.union.ki.dwFlags & system_win.KEYEVENTF_UNICODE]
+
+
+def test_nothing_is_owed_when_the_paste_was_never_sent(system_win, monkeypatch):
+    """Building the Ctrl+V batch records the hotkey's modifiers as pressed
+    back; a paste refused before sending must not leave that record."""
+    monkeypatch.setattr(system_win._user32, "GetAsyncKeyState",
+                        lambda vk: 0x8000 if vk == system_win.VK_MENU else 0)
+    _batches(system_win, monkeypatch)
+    _browser(system_win, monkeypatch)
+    _clipboard(monkeypatch, None)
+    monkeypatch.setattr(system_win, "_type_via_sendinput", lambda text: True)
+    monkeypatch.setattr(system_win, "_injected_down", set())
+
+    system_win.type_text("hi")
+    assert system_win._injected_down == set()

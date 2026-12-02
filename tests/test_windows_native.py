@@ -50,6 +50,64 @@ def test_system_manager_reaches_the_windows_clipboard(tmp_path):
     assert _read_clipboard() == text
 
 
+# ------------------------------------------------- paste, then put it back
+def _paste_and_read(text, timeout=2.0):
+    """Paste through the real clipboard, read by another thread like an app."""
+    import threading
+
+    from whisper_flow import clipboard_win
+
+    got = []
+
+    def ctrl_v():
+        reader = threading.Thread(target=lambda: got.append(_read_clipboard()))
+        reader.start()
+        return True
+
+    result = clipboard_win.paste(text, ctrl_v, timeout=timeout)
+    return result, got
+
+
+def test_a_paste_hands_over_the_text_and_puts_the_clipboard_back():
+    from whisper_flow import clipboard_win, system_win
+
+    assert system_win.copy_to_clipboard("what the user had copied ✂")
+    result, got = _paste_and_read(" that we are testing")
+    assert result is True
+    assert got == [" that we are testing"]
+    time.sleep(clipboard_win.RESTORE_AFTER_S + 0.5)
+    assert _read_clipboard() == "what the user had copied ✂"
+
+
+def test_back_to_back_pastes_restore_the_users_copy_not_a_chunk():
+    from whisper_flow import clipboard_win, system_win
+
+    assert system_win.copy_to_clipboard("the user's own")
+    for chunk in ("one", " two", " three"):
+        result, got = _paste_and_read(chunk)
+        assert (result, got) == (True, [chunk])
+    time.sleep(clipboard_win.RESTORE_AFTER_S + 0.5)
+    assert _read_clipboard() == "the user's own"
+
+
+def test_something_copied_meanwhile_is_not_overwritten():
+    from whisper_flow import clipboard_win, system_win
+
+    assert system_win.copy_to_clipboard("before")
+    assert _paste_and_read("chunk")[0] is True
+    assert system_win.copy_to_clipboard("copied during the dictation")
+    time.sleep(clipboard_win.RESTORE_AFTER_S + 0.5)
+    assert _read_clipboard() == "copied during the dictation"
+
+
+def test_a_paste_nothing_reads_is_reported():
+    from whisper_flow import clipboard_win, system_win
+
+    assert system_win.copy_to_clipboard("before")
+    assert clipboard_win.paste("unread", lambda: True, timeout=0.3) is False
+    clipboard_win.paster().flush()
+
+
 def _read_clipboard() -> str:
     """Read CF_UNICODETEXT back.
 

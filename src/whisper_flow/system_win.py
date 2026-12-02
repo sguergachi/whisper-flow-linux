@@ -7,8 +7,9 @@ physical keys still down. Alt-up/down churn became menu accelerators, the
 Start menu, and closed windows.
 
 Text is inserted without the keyboard when the focused control allows it
-(EM_REPLACESEL on Edit/RichEdit). Everything else goes through one atomic
-SendInput batch: spoil, release modifiers, Unicode characters, restore the
+(EM_REPLACESEL on Edit/RichEdit). A browser engine gets a paste, with the
+clipboard put back after (clipboard_win). Everything else goes through one
+atomic SendInput batch: spoil, release modifiers, Unicode characters, restore the
 hotkey keys, spoil again. One batch means nothing can land between those
 steps.
 
@@ -73,6 +74,12 @@ EDIT_CLASSES = frozenset({
     "richedit50w",
     "richeditd2dpt",
 })
+
+# Browser engines: Chrome, Edge, every Electron app (Teams, Slack, VS Code,
+# Discord), and Firefox. Text goes into these as a paste - see
+# clipboard_win for why a burst of keystrokes loses letters in them.
+BROWSER_CLASS_PREFIXES = ("chrome_widgetwin", "chrome_renderwidgethosthwnd",
+                          "mozillawindowclass")
 
 # The shell processes that own the Start menu and its search box. Matched by
 # executable rather than by window class or title: every UWP app is a
@@ -1073,9 +1080,51 @@ def type_text(text: str) -> bool:
         # have opened Start between words; keep the pill on top either way.
         raise_overlay()
         return True
+    if _pastes_better():
+        pasted = _paste_via_clipboard(text)
+        if pasted is not None:
+            raise_overlay()
+            return pasted
     ok = _type_via_sendinput(text)
     raise_overlay()
     return ok
+
+
+def _pastes_better() -> bool:
+    """Whether the window being typed into is a browser engine."""
+    for hwnd in (focused_control(), foreground_window()):
+        if window_class_name(hwnd).startswith(BROWSER_CLASS_PREFIXES):
+            return True
+    return False
+
+
+def _paste_via_clipboard(text: str):
+    """Paste text as one insertion and put the clipboard back after.
+
+    None when the clipboard could not be borrowed (nothing was sent), so the
+    caller types instead.
+    """
+    try:
+        from . import clipboard_win
+    except Exception:
+        return None
+    with _hotkeys_blinded():
+        held = tuple(vk for vk in MODIFIERS
+                     if _user32.GetAsyncKeyState(vk) & HELD_MASK)
+
+        def ctrl_v() -> bool:
+            # Built only when it is sent: building it records the hotkey's
+            # modifiers as pressed back on the user's behalf.
+            return _send(_atomic_type_events(text, held, paste=True))
+
+        try:
+            pasted = clipboard_win.paste(text, ctrl_v)
+        except Exception as e:
+            log(f"[WIN] paste failed, typing instead: {e}")
+            return None
+    if pasted is not None:
+        _note(f"pasted {len(text)} character(s) via the clipboard")
+    return pasted
 
 
 def _utf16_units(ch: str):

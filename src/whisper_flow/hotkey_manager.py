@@ -55,6 +55,11 @@ class HotkeyBinding:
     callback_release: Callable[[], None] | None = None
     priority: int = 0  # Higher priority = checked first
     description: str = ""
+    # The chord as the user wrote it. Order matters to the portal: a
+    # modifiers-only chord is registered with its last modifier as the key,
+    # so "super+alt" and "alt+super" are different key sequences, and
+    # sorting the parsed set loses which one the user chose.
+    raw: str = ""
 
 
 # Single-press bindings of one or two modifiers fire on every chord that
@@ -64,6 +69,12 @@ class HotkeyBinding:
 # command hotkey and is distinctive enough to be real.
 _MODS_ONLY = frozenset({"ctrl", "cmd", "alt", "shift"})
 _MAX_SAFE_MODIFIER_ONLY_KEYS = 2
+
+# A portal bind that failed once is retried on the heal path, but not on
+# every ten-second heartbeat: on a compositor that asks the user each time,
+# that would be a dialog every ten seconds. Five minutes is short enough
+# that a portal that was merely not ready at login recovers by itself.
+PORTAL_RETRY_SECONDS = 300.0
 
 
 class HotkeyManager:
@@ -132,6 +143,7 @@ class HotkeyManager:
         # daemon for user notification ("pending"/"bound"/"fallback").
         self.status_callback: Callable[[str, str], None] | None = None
         self._portal_failed = False
+        self._portal_retry_at = 0.0
 
         log("[HOTKEY] HotkeyManager initialized")
 
@@ -237,6 +249,7 @@ class HotkeyManager:
             if current is None or current.keys != key_set:
                 log("[HOTKEY] hotkey set changed, portal gets a fresh attempt")
                 self._portal_failed = False
+                self._portal_retry_at = 0.0
         if (mode == HotkeyMode.SINGLE_PRESS and mods_only
                 and len(key_set) <= _MAX_SAFE_MODIFIER_ONLY_KEYS):
             # Nothing non-modifier in the chord (the layout-switch shortcut
@@ -253,6 +266,7 @@ class HotkeyManager:
             callback_release=callback_release,
             priority=priority,
             description=description,
+            raw=keys,
         )
         self.active_bindings[name] = binding
         log(
@@ -264,6 +278,34 @@ class HotkeyManager:
         """Start the hotkey listener."""
         with self._lifecycle_lock:
             self._start_locked()
+
+    def restart_listener(self) -> bool:
+        """Replace the backend listener and report whether one is now alive.
+
+        ``start()`` is deliberately a no-op while ``is_running`` is true,
+        and that is exactly the state a dead listener leaves behind: the
+        manager believes it is running while its backend thread is gone.
+        The daemon's auto-heal called ``start()`` and therefore logged a
+        revival that never happened, every fifteen seconds, forever. This
+        is the entry point that can actually bring the listener back, both
+        when it died under a running manager and when setup never managed
+        to start one at all.
+
+        Never raises: a backend that cannot start is reported as False, so
+        the caller can retry on its own schedule.
+        """
+        with self._lifecycle_lock:
+            try:
+                if self.is_running:
+                    self._restart_listener_locked()
+                else:
+                    self._start_locked()
+            except Exception as e:
+                log(f"[HOTKEY] Listener restart failed: {e}")
+            try:
+                return bool(self._listener_alive())
+            except Exception:
+                return False
 
     def _start_locked(self) -> None:
         if self.is_running:
@@ -404,6 +446,10 @@ class HotkeyManager:
         The observer never consumes anything, so holding its chord turns
         injected text into shortcuts and live mode stays off there.
         """
+        if self._portal_failed and time.monotonic() >= self._portal_retry_at:
+            log("[HOTKEY] retrying the portal backend after an earlier "
+                "failure")
+            self._portal_failed = False
         if not self._portal_failed:
             try:
                 self._start_portal()
@@ -411,10 +457,26 @@ class HotkeyManager:
             except Exception as exc:
                 log(f"[HOTKEY] portal backend unavailable ({exc}), "
                     "falling back to the fail-open observer")
+                # A synchronous failure (no Gio, no portal service) must
+                # not be retried on every heartbeat either; the heal path
+                # is the place that retries, on the same five-minute clock.
+                self._portal_failed = True
+                self._portal_retry_at = (
+                    time.monotonic() + PORTAL_RETRY_SECONDS)
         else:
             log("[HOTKEY] portal previously failed, using fail-open observer")
+        try:
+            self._start_evdev()
+        except Exception as exc:
+            # The observer needs a readable keyboard device. A remote
+            # desktop session, an unplugged USB keyboard or a dropped
+            # Bluetooth link leaves none, and then the portal was the only
+            # backend that could have worked. Say so instead of leaving a
+            # manager that looks alive with no listener behind it.
+            log(f"[HOTKEY] fail-open observer unavailable ({exc})")
+            self._report_backend_status("unavailable", str(exc))
+            raise
         self._report_backend_status("fallback", "portal unavailable")
-        self._start_evdev()
 
     def _start_portal(self) -> None:
         """Bind Wayland hotkeys as compositor-consumed global shortcuts."""
@@ -427,7 +489,10 @@ class HotkeyManager:
                 listener, "on_emergency"):
             listener.on_emergency = self._emergency_callback
         for name, binding in self.active_bindings.items():
-            key_str = "+".join(sorted(binding.keys))
+            # The raw chord, not the sorted key set: the portal turns the
+            # last modifier of a modifiers-only chord into the key, so the
+            # order the user wrote is part of the binding.
+            key_str = binding.raw or "+".join(sorted(binding.keys))
             release_cb = (binding.callback_release
                           if binding.mode == HotkeyMode.PUSH_TO_TALK else None)
             listener.register_hotkey(
@@ -474,6 +539,7 @@ class HotkeyManager:
                 getattr(listener, "backend_name", None) != "portal"):
             return
         self._portal_failed = True
+        self._portal_retry_at = time.monotonic() + PORTAL_RETRY_SECONDS
         log(f"[HOTKEY] falling back to the fail-open observer ({reason})")
         try:
             self._evdev_listener = None
@@ -1030,7 +1096,14 @@ class HotkeyManager:
                     on_release=self._on_key_release,
                 )
                 self.keyboard_listener.start()
-            log("[HOTKEY] Keyboard listener restarted successfully")
+            # "Started" is not "working": the observer raises when no
+            # keyboard can be read, and the portal can still fail its bind.
+            # Claim success only for a listener that is actually up, so the
+            # log matches what the user experiences.
+            if self._listener_alive():
+                log("[HOTKEY] Keyboard listener restarted")
+            else:
+                log("[HOTKEY] Keyboard listener restart left no live backend")
 
         except Exception as e:
             log(f"[HOTKEY] Failed to restart keyboard listener: {e}")

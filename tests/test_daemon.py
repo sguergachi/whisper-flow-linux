@@ -1480,12 +1480,26 @@ def test_dead_listener_is_revived_once_then_throttled(temp_config_dir):
     daemon, mock_manager = _idle_daemon(temp_config_dir)
     daemon.hotkey_manager = Mock()
     daemon.hotkey_manager.is_alive.return_value = False
+    daemon.hotkey_manager.restart_listener.return_value = True
     daemon._hotkeys_set_up = True
     assert daemon._maybe_heal_hotkeys() is True
-    daemon.hotkey_manager.start.assert_called_once()
+    daemon.hotkey_manager.restart_listener.assert_called_once()
     # Immediate second pass: throttled, no new attempt.
     assert daemon._maybe_heal_hotkeys() is False
-    assert daemon.hotkey_manager.start.call_count == 1
+    assert daemon.hotkey_manager.restart_listener.call_count == 1
+
+
+def test_heal_reports_failure_when_no_listener_comes_back(temp_config_dir):
+    """``start()`` used to no-op while is_running stayed true, and the
+    daemon logged "revived" over a listener that never returned."""
+    daemon, _ = _idle_daemon(temp_config_dir)
+    daemon.hotkey_manager = Mock()
+    daemon.hotkey_manager.is_alive.return_value = False
+    daemon.hotkey_manager.restart_listener.return_value = False
+    daemon._hotkeys_set_up = True
+    assert daemon._maybe_heal_hotkeys() is False
+    daemon.hotkey_manager.restart_listener.assert_called_once()
+    daemon.hotkey_manager.start.assert_not_called()
 
 
 def test_live_listener_is_left_alone(temp_config_dir):
@@ -1526,12 +1540,12 @@ def test_failed_revive_reports_and_retries_later(temp_config_dir):
     daemon, _ = _idle_daemon(temp_config_dir)
     daemon.hotkey_manager = Mock()
     daemon.hotkey_manager.is_alive.return_value = False
-    daemon.hotkey_manager.start.side_effect = RuntimeError("still busy")
+    daemon.hotkey_manager.restart_listener.return_value = False
     daemon._hotkeys_set_up = True
     assert daemon._maybe_heal_hotkeys() is False
     # Throttled even on failure: one attempt per window.
     assert daemon._maybe_heal_hotkeys() is False
-    assert daemon.hotkey_manager.start.call_count == 1
+    assert daemon.hotkey_manager.restart_listener.call_count == 1
 
 
 # ------------------------------------------------- never block the hotkey

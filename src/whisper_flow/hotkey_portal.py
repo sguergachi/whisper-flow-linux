@@ -173,23 +173,40 @@ class PortalBindPlan:
     def bind_response_ok(self, response: int, results: dict) -> dict[str, str]:
         """Validate a BindShortcuts response.
 
-        Returns shortcut id -> trigger description. All-or-nothing: any
-        requested shortcut missing or left without a trigger fails the whole
-        bind, so the manager falls back to one uniform backend instead of a
-        mix where some hotkeys stream and others buffer.
+        Returns shortcut id -> trigger description. A shortcut the portal
+        did not mention at all fails the whole bind, so the manager falls
+        back to one uniform backend instead of a mix where some hotkeys
+        stream and others buffer.
+
+        An empty ``trigger_description`` is not a failure. KDE registers the
+        shortcut with KGlobalAccel and still reports it empty: its portal
+        calls ``setShortcut`` and serialises the reply before the action's
+        key list is populated. Treating that as "unbound" made every KDE
+        session fall back to the evdev observer - which sees nothing at all
+        when the keyboard is absent (remote desktop, unplugged USB, a
+        Bluetooth drop), so the hotkey died for good. The requested trigger
+        is the best label available, and the bind itself is proven by the
+        portal having returned the shortcut at all.
         """
         if response != RESPONSE_SUCCESS:
             raise PortalBindError(
                 f"portal BindShortcuts refused (response {response})")
-        bound = {}
+        reported: dict[str, str] = {}
         for shortcut_id, info in ((results or {}).get("shortcuts") or []):
-            trigger = (info or {}).get("trigger_description")
-            if trigger:
-                bound[shortcut_id] = trigger
-        missing = [sid for sid, _t, _d in self.bindings if sid not in bound]
+            reported[shortcut_id] = (
+                (info or {}).get("trigger_description") or "").strip()
+        missing = [sid for sid, _t, _d in self.bindings
+                   if sid not in reported]
         if missing:
             raise PortalBindError(
                 "portal left shortcuts unbound: " + ", ".join(missing))
+        bound = {}
+        for shortcut_id, preferred, _description in self.bindings:
+            trigger = reported[shortcut_id] or preferred
+            if not trigger:
+                raise PortalBindError(
+                    "portal left shortcuts unbound: " + shortcut_id)
+            bound[shortcut_id] = trigger
         return bound
 
 
@@ -599,6 +616,14 @@ class PortalHotkeyListener:
             except PortalBindError as exc:
                 self._fail(str(exc))
                 return
+            silent = [
+                sid for sid, info in ((results or {}).get("shortcuts") or [])
+                if not ((info or {}).get("trigger_description") or "").strip()
+            ]
+            if silent:
+                _log.info(
+                    "[HOTKEY] portal returned no trigger for %s; keeping the "
+                    "requested chord", ", ".join(silent))
             state["done"] = True
             with self._lock:
                 self._bound = True

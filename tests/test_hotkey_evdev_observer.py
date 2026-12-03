@@ -285,6 +285,19 @@ def test_device_discovery_is_readonly_and_excludes_virtual_devices(monkeypatch):
 
     assert observer._find_keyboard_devices() == ["/dev/input/event3"]
     assert all(device.closed for device in devices.values())
+    # The skip reasons are what turn "no keyboard devices" into something
+    # a user or a log reader can act on.
+    summary = observer._discovery_summary()
+    assert "virtual bus" in summary
+    assert "20 key(s)" in summary
+
+
+def test_start_names_the_missing_keyboard_in_its_error(monkeypatch):
+    observer = EvdevHotkeyObserver()
+    monkeypatch.setattr(evdev, "list_devices", lambda: [])
+
+    with pytest.raises(RuntimeError, match="no input devices found"):
+        observer.start()
 
 
 def test_opening_keyboards_never_grabs_them(monkeypatch):

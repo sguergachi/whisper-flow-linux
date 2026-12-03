@@ -778,6 +778,9 @@ class WhisperFlowDaemon:
             self.notify("Global shortcuts unavailable - using basic hotkeys "
                         "(no live preview; assign keys in System Settings "
                         "for the full experience)")
+        elif state == "unavailable":
+            log(f"[DAEMON] hotkeys unavailable: {detail}")
+            self.notify(f"Hotkeys are not working: {detail}")
 
     def _handle_hotkey_press(self, mode: str):
         """Handle hotkey press with queuing support."""
@@ -3351,13 +3354,27 @@ Use 'whisper-flow stop' to exit daemon
                 return False
             self._last_hotkey_heal = now
             log("[DAEMON] hotkey manager dead, auto-healing")
+            # ``start()`` refuses to do anything while the manager believes
+            # it is running, which is precisely the state a dead listener
+            # leaves behind. It logged "revived" over a listener that never
+            # came back. ``restart_listener`` replaces the backend and
+            # reports whether one is alive afterwards.
+            restart = getattr(hm, "restart_listener", None)
             try:
-                hm.start()
-                log("[DAEMON] hotkey manager revived")
-                return True
+                if callable(restart):
+                    revived = bool(restart())
+                else:
+                    hm.start()
+                    revived = bool(hm.is_alive())
             except Exception as he:
                 log(f"[DAEMON] hotkey auto-heal failed: {he}")
                 return False
+            if revived:
+                log("[DAEMON] hotkey manager revived")
+            else:
+                log("[DAEMON] hotkey auto-heal left no live listener; "
+                    "will retry")
+            return revived
         except Exception:
             return False
 

@@ -131,10 +131,26 @@ def test_bind_response_rejects_denial_and_partial_binds():
         _plan().bind_response_ok(0, {"shortcuts": [
             ("transcribe", {"trigger_description": "Meta+Alt"}),
         ]})
+
+
+def test_bind_response_keeps_the_requested_trigger_when_none_is_reported():
+    """KDE registers the shortcut with KGlobalAccel and still reports an
+    empty description. Reading that as "unbound" sent the app to the evdev
+    observer, which sees nothing when no keyboard device is present (remote
+    desktop, unplugged USB), and hotkeys died for the whole session."""
+    bound = _plan().bind_response_ok(0, {"shortcuts": [
+        ("transcribe", {"trigger_description": "Meta+Alt"}),
+        ("auto_transcribe", {"trigger_description": ""}),
+    ]})
+    assert bound["transcribe"] == "Meta+Alt"
+    assert bound["auto_transcribe"] == "CTRL+ALT+space"
+
+
+def test_bind_response_rejects_a_shortcut_with_no_trigger_at_all():
+    plan = PortalBindPlan([("transcribe", None, "Push-to-talk")])
     with pytest.raises(PortalBindError):
-        _plan().bind_response_ok(0, {"shortcuts": [
-            ("transcribe", {"trigger_description": "Meta+Alt"}),
-            ("auto_transcribe", {"trigger_description": ""}),
+        plan.bind_response_ok(0, {"shortcuts": [
+            ("transcribe", {"trigger_description": ""}),
         ]})
 
 

@@ -8,7 +8,6 @@ receiving the physical keyboard directly.
 
 from __future__ import annotations
 
-import logging
 import os
 import queue
 import select
@@ -37,13 +36,15 @@ CODE_ALIASES = {
 }
 
 BUS_VIRTUAL = 0x06
+# A keyboard advertises far more keys than a media-button or power-button
+# node does; this is what keeps a headset's volume keys from looking like a
+# keyboard.
+MIN_KEYBOARD_KEYS = 80
 RESCAN_SECONDS = 3.0
 RECONCILE_SECONDS = 1.0
 ESC_RESET_COUNT = 3
 ESC_RESET_WINDOW = 1.2
 DEBUG_KEYS = os.environ.get("WHISPER_FLOW_HOTKEY_DEBUG") == "1"
-
-log = logging.getLogger(__name__)
 
 
 class EvdevHotkeyObserver:
@@ -62,6 +63,8 @@ class EvdevHotkeyObserver:
         self._last_pump_at = 0.0
         self._esc_press_times: list[float] = []
         self._open_failures = []
+        self._discovery_total = 0
+        self._discovery_skips: list[str] = []
         self.escape_callback = None
         self.on_emergency = None
 
@@ -94,25 +97,53 @@ class EvdevHotkeyObserver:
         return frozenset(codes)
 
     def _find_keyboard_devices(self):
+        """Return the keyboard event paths, remembering why others failed.
+
+        The skip list is what makes "no keyboard devices" diagnosable. A
+        machine can have twenty input nodes and not one of them a keyboard
+        (remote-desktop input never appears in /dev/input at all), and the
+        old silent ``continue`` left the daemon reporting a bare sentence
+        with nothing to act on.
+        """
         devices = []
-        for path in evdev.list_devices():
+        skips: list[str] = []
+        paths = evdev.list_devices()
+        for path in paths:
             try:
                 # Enforce observation-only access at the file-descriptor
                 # boundary too.  python-evdev otherwise tries O_RDWR first,
                 # even if the caller never invokes a mutating operation.
                 dev = evdev.InputDevice(path, readonly=True)
+            except OSError as exc:
+                skips.append(f"{path}: {exc}")
+                continue
+            try:
                 # Never observe virtual injectors such as ydotool: dictated
                 # text must not feed back into the hotkey matcher.
                 if dev.info.bustype == BUS_VIRTUAL:
-                    dev.close()
+                    skips.append(f"{path}: virtual bus")
                     continue
                 caps = dev.capabilities()
-                if ecodes.EV_KEY in caps and len(caps[ecodes.EV_KEY]) >= 80:
+                keys = caps.get(ecodes.EV_KEY, [])
+                if len(keys) >= MIN_KEYBOARD_KEYS:
                     devices.append(path)
+                else:
+                    skips.append(f"{path}: {len(keys)} key(s)")
+            finally:
                 dev.close()
-            except OSError:
-                continue
+        self._discovery_total = len(paths)
+        self._discovery_skips = skips
         return devices
+
+    def _discovery_summary(self) -> str:
+        """One line naming why each input node was not a keyboard."""
+        total = self._discovery_total
+        if not total:
+            return "no input devices found"
+        head = ", ".join(self._discovery_skips[:6])
+        if len(self._discovery_skips) > 6:
+            head += f", +{len(self._discovery_skips) - 6} more"
+        return f"{total} input device(s), none usable: {head}"
 
     def _open_devices(self) -> bool:
         """Open parallel readers. This function must never call ``grab``."""
@@ -138,7 +169,9 @@ class EvdevHotkeyObserver:
         if self._running:
             return
         if not self._open_devices():
-            raise RuntimeError("Cannot open any keyboard devices for observation")
+            raise RuntimeError(
+                "Cannot open any keyboard devices for observation "
+                f"({self._discovery_summary()})")
         self._running = True
         self._last_pump_at = time.monotonic()
         self._dispatch_thread = threading.Thread(
@@ -160,8 +193,8 @@ class EvdevHotkeyObserver:
             name, kind, callback = item
             try:
                 callback()
-            except Exception:
-                log.exception("hotkey %s %s callback failed", name, kind)
+            except Exception as exc:
+                app_log(f"[HOTKEY] {name} {kind} callback failed: {exc}")
 
     def _read_loop(self):
         try:
@@ -172,10 +205,10 @@ class EvdevHotkeyObserver:
                 self._pump_current_devices()
                 self._close_devices()
                 self._reset_callback_state()
-        except Exception:
+        except Exception as exc:
             # A dead observer can disable hotkeys, but it cannot disable the
             # keyboard. The manager heartbeat will replace this thread.
-            log.exception("keyboard observer stopped")
+            app_log(f"[HOTKEY] keyboard observer stopped: {exc}")
         finally:
             self._close_devices()
 
@@ -198,8 +231,8 @@ class EvdevHotkeyObserver:
                     pass
                 except OSError:
                     return
-                except Exception:
-                    log.exception("error reading keyboard observer")
+                except Exception as exc:
+                    app_log(f"[HOTKEY] error reading keyboard observer: {exc}")
 
             now = time.monotonic()
             if now >= next_reconcile:

@@ -697,3 +697,172 @@ class TestHotkeyManager:
         manager._evdev_listener = Mock()
         manager._evdev_listener.is_alive.side_effect = OSError("gone")
         assert manager.is_alive() is False
+
+    def test_restart_listener_replaces_a_dead_backend(self):
+        """``start()`` no-ops while is_running, so a dead listener stayed
+        dead: the daemon's heal logged "revived" every fifteen seconds."""
+        pytest.importorskip("evdev")
+        manager = HotkeyManager()
+        manager._portal_failed = True
+        built = []
+
+        class Listener:
+            def __init__(self):
+                self.alive = True
+                built.append(self)
+
+            def register_hotkey(self, *args, **kwargs):
+                pass
+
+            def start(self):
+                self.alive = True
+
+            def is_alive(self):
+                return self.alive
+
+            def stop(self):
+                self.alive = False
+
+        with patch("whisper_flow.hotkey_manager._is_windows",
+                   return_value=False), \
+                patch("whisper_flow.hotkey_manager._is_wayland",
+                      return_value=True), \
+                patch("whisper_flow.hotkey_evdev_observer."
+                      "EvdevHotkeyObserver", Listener), \
+                patch.object(manager, "_start_heartbeat"):
+            manager.start()
+            first = manager._evdev_listener
+            first.alive = False
+            assert manager.is_alive() is False
+
+            assert manager.restart_listener() is True
+
+        assert len(built) == 2
+        assert manager._evdev_listener is built[1]
+        assert manager._evdev_listener is not first
+
+    def test_restart_listener_starts_after_a_failed_setup(self):
+        """Setup can fail before is_running is ever set; heal must start it."""
+        pytest.importorskip("evdev")
+        manager = HotkeyManager()
+        manager._portal_failed = True
+        built = []
+
+        class Listener:
+            def __init__(self):
+                built.append(self)
+
+            def register_hotkey(self, *args, **kwargs):
+                pass
+
+            def start(self):
+                pass
+
+            def is_alive(self):
+                return True
+
+            def stop(self):
+                pass
+
+        with patch("whisper_flow.hotkey_manager._is_windows",
+                   return_value=False), \
+                patch("whisper_flow.hotkey_manager._is_wayland",
+                      return_value=True), \
+                patch("whisper_flow.hotkey_evdev_observer."
+                      "EvdevHotkeyObserver", Listener), \
+                patch.object(manager, "_start_heartbeat"):
+            assert manager.is_running is False
+            assert manager.restart_listener() is True
+
+        assert len(built) == 1
+        assert manager.is_running is True
+
+    def test_portal_gets_the_chord_in_the_order_it_was_written(self):
+        """The last modifier of a modifiers-only chord is the key in the
+        portal's trigger, so sorting the parsed set turned ``super+alt``
+        into ``Alt+Super_L`` instead of ``Meta+Alt``."""
+        manager = HotkeyManager()
+        manager.register_hotkey(
+            "transcribe", "super+alt", HotkeyMode.PUSH_TO_TALK,
+            lambda: None)
+        seen = {}
+
+        class Listener:
+            def __init__(self, on_bind_complete=None):
+                pass
+
+            def register_hotkey(self, name, keys, *args, **kwargs):
+                seen[name] = keys
+
+            def start(self):
+                pass
+
+            def stop(self):
+                pass
+
+            def is_alive(self):
+                return True
+
+        with patch("whisper_flow.hotkey_portal.PortalHotkeyListener",
+                   Listener), \
+                patch.object(manager, "_start_heartbeat"):
+            manager._start_portal()
+
+        assert seen["transcribe"] == "super+alt"
+
+    def test_portal_is_retried_only_after_the_backoff(self, monkeypatch):
+        manager = HotkeyManager()
+        manager._portal_failed = True
+        manager._portal_retry_at = 1000.0
+
+        monkeypatch.setattr("whisper_flow.hotkey_manager.time.monotonic",
+                            lambda: 999.0)
+        with patch.object(manager, "_start_portal") as portal, \
+                patch.object(manager, "_start_evdev"):
+            manager._start_wayland_locked()
+            portal.assert_not_called()
+            assert manager._portal_failed is True
+
+        monkeypatch.setattr("whisper_flow.hotkey_manager.time.monotonic",
+                            lambda: 1001.0)
+        with patch.object(manager, "_start_portal") as portal, \
+                patch.object(manager, "_start_evdev"):
+            manager._start_wayland_locked()
+            portal.assert_called_once()
+            assert manager._portal_failed is False
+
+    def test_portal_start_failure_arms_the_retry_backoff(self):
+        manager = HotkeyManager()
+        with patch.object(manager, "_start_portal",
+                          side_effect=RuntimeError("no portal")), \
+                patch.object(manager, "_start_evdev"):
+            manager._start_wayland_locked()
+        assert manager._portal_failed is True
+        assert manager._portal_retry_at > time.monotonic()
+
+    def test_restart_listener_reports_a_backend_that_stays_dead(self):
+        pytest.importorskip("evdev")
+        manager = HotkeyManager()
+        manager._portal_failed = True
+        manager.is_running = True
+
+        class DeadListener:
+            def register_hotkey(self, *args, **kwargs):
+                pass
+
+            def start(self):
+                raise RuntimeError("no keyboard devices")
+
+            def is_alive(self):
+                return False
+
+            def stop(self):
+                pass
+
+        with patch("whisper_flow.hotkey_manager._is_windows",
+                   return_value=False), \
+                patch("whisper_flow.hotkey_manager._is_wayland",
+                      return_value=True), \
+                patch("whisper_flow.hotkey_evdev_observer."
+                      "EvdevHotkeyObserver", DeadListener):
+            assert manager.restart_listener() is False

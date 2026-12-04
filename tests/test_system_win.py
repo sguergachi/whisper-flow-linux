@@ -716,6 +716,72 @@ def test_a_super_held_outside_the_chord_is_left_alone(system_win, monkeypatch):
         system_win._injected_down.clear()
 
 
+def test_a_paste_while_the_chord_is_held_does_not_use_ctrl_v(
+        system_win, monkeypatch):
+    """Ctrl+V with the Windows key held is Win+Ctrl+V: the sound output page.
+
+    Releasing the key in the same batch does not stop it - the shell reads
+    the key the user is still holding - so the paste goes out as
+    Shift+Insert, which no Windows chord claims.
+    """
+    from whisper_flow import hotkey_win
+
+    class Listener:
+        @staticmethod
+        def triggered_keys():
+            return frozenset({hotkey_win.NAME_TO_VK["super"],
+                              hotkey_win.NAME_TO_VK["alt"]})
+
+        @staticmethod
+        def adopt_super_release():
+            return True
+
+    monkeypatch.setattr(hotkey_win, "_active_listener", Listener,
+                        raising=False)
+    system_win._injected_down.clear()
+    try:
+        events = system_win._atomic_type_events("", (), paste=True)
+        vks = [(e.union.ki.wVk, e.union.ki.dwFlags) for e in events]
+        assert (system_win.VK_CONTROL, 0) not in vks
+        assert (system_win.VK_V, 0) not in vks
+        assert (system_win.VK_SHIFT, 0) in vks
+        assert (system_win.VK_INSERT, 0) in vks
+        # The Windows key still comes out, wrapped in the no-op key.
+        up = vks.index((system_win.VK_LWIN, system_win.KEYEVENTF_KEYUP))
+        assert vks[0] == (system_win.VK_MENU_MASK, 0)
+        mask_up = vks.index((system_win.VK_MENU_MASK,
+                             system_win.KEYEVENTF_KEYUP))
+        assert up < mask_up
+        assert all(vk in system_win.WIN_KEYS
+                   and flags & system_win.KEYEVENTF_KEYUP
+                   for vk, flags in vks[1:mask_up])
+        assert not any(e.union.ki.wVk == system_win.VK_LWIN
+                       and e.union.ki.dwFlags == 0 for e in events)
+    finally:
+        system_win._injected_down.clear()
+
+
+def test_a_paste_without_a_listener_leaves_super_alone(system_win, monkeypatch):
+    """Nothing holds the chord, so it is not ours: the key is not touched.
+
+    Ctrl+V would still be Win+Ctrl+V with it down, so the paste is
+    Shift+Insert either way.
+    """
+    from whisper_flow import hotkey_win
+
+    monkeypatch.setattr(hotkey_win, "_active_listener", None, raising=False)
+    system_win._injected_down.clear()
+    try:
+        events = system_win._atomic_type_events(
+            "", (system_win.VK_LWIN,), paste=True)
+        vks = [(e.union.ki.wVk, e.union.ki.dwFlags) for e in events]
+        assert (system_win.VK_INSERT, 0) in vks
+        assert (system_win.VK_V, 0) not in vks
+        assert not any(vk in system_win.WIN_KEYS for vk, _ in vks)
+    finally:
+        system_win._injected_down.clear()
+
+
 def test_typing_that_takes_super_out_keeps_the_chord_held():
     """Else the listener reads the missing key as the user letting go."""
     from whisper_flow import hotkey_win

@@ -42,6 +42,7 @@ INJECTED_TAG = 0x5748464C
 
 VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN = 0x11, 0x12, 0x10, 0x5B, 0x5C
 VK_V = 0x56
+VK_INSERT = 0x2D
 VK_ESCAPE = 0x1B
 # Unassigned menu-mask key. VK_NONAME (0xFC) is reserved, rather than
 # documented as an ordinary unassigned key, and can be ignored by the shell.
@@ -934,7 +935,19 @@ def _unicode_events(text: str) -> list:
     return events
 
 
-def _paste_key_events() -> list:
+def _paste_key_events(*, insert: bool = False) -> list:
+    """Ctrl+V, or Shift+Insert when a held Windows key would make it Win+Ctrl+V.
+
+    Win+Ctrl+V is not a paste: it opens the sound output page of Quick
+    Settings, takes the paste, and leaves the words on the clipboard.
+    """
+    if insert:
+        return [
+            _key_event(VK_SHIFT, 0, 0),
+            _key_event(VK_INSERT, 0, 0),
+            _key_event(VK_INSERT, 0, KEYEVENTF_KEYUP),
+            _key_event(VK_SHIFT, 0, KEYEVENTF_KEYUP),
+        ]
     return [
         _key_event(VK_CONTROL, 0, 0),
         _key_event(VK_V, 0, 0),
@@ -968,12 +981,22 @@ def _atomic_type_events(text: str, held: tuple, *, paste: bool = False) -> list:
     out at the head of the batch, wrapped in the no-op key exactly as
     strip_super does, so none of the characters after it can be a Windows
     shortcut. Win+S opened Search under a live dictation that way.
+
+    A paste is the exception: with the Windows key held, Ctrl+V is
+    Win+Ctrl+V, the sound output page of Quick Settings. Releasing the key
+    in this batch does not stop that - the shell reads the key the user is
+    still holding - so while the chord is ours the paste goes out as
+    Shift+Insert, which no Windows chord claims.
     """
     wanted = _restorable(held)
     win_down = tuple(vk for vk in WIN_KEYS if vk in held)
-    if win_down and _may_take_super_out():
+    # `super_held` is True while the listener says a Super chord of ours is
+    # firing, whether or not the key is still in the state table we can read.
+    super_held = (paste or bool(win_down)) and _may_take_super_out()
+    win_keys = WIN_KEYS if (paste and super_held) else win_down
+    if win_keys and super_held:
         events = [_key_event(VK_MENU_MASK, 0, 0)]
-        events += [_key_event(vk, 0, KEYEVENTF_KEYUP) for vk in win_down]
+        events += [_key_event(vk, 0, KEYEVENTF_KEYUP) for vk in win_keys]
         events += [_key_event(VK_MENU_MASK, 0, KEYEVENTF_KEYUP)]
         log("[WIN] the Windows key was down again at typing time; took it "
             "out before the words")
@@ -981,7 +1004,7 @@ def _atomic_type_events(text: str, held: tuple, *, paste: bool = False) -> list:
         events = list(_spoil_events())
     events += [_key_event(vk, 0, KEYEVENTF_KEYUP) for vk in CLEAR_FOR_TYPE]
     if paste:
-        events += _paste_key_events()
+        events += _paste_key_events(insert=super_held or bool(win_down))
     else:
         events += _unicode_events(text)
     if wanted:
@@ -1142,14 +1165,15 @@ def send_paste(release_first: bool = True) -> bool:
     release_first is True for the stand-alone paste used when the whole
     transcript is delivered at once. The live type_text path builds its own
     atomic batch and does not call this.
+
+    Built through the typing batch rather than a bare Ctrl+V: with a
+    Windows key down that is Win+Ctrl+V, which opens the sound output page
+    of Quick Settings instead of pasting.
     """
-    if release_first:
-        held = release_modifiers()
-        try:
-            return _send(_paste_key_events())
-        finally:
-            restore_modifiers(held)
-    return _send(_paste_key_events())
+    del release_first        # the batch below always clears what it must
+    held = tuple(vk for vk in MODIFIERS
+                 if _user32.GetAsyncKeyState(vk) & HELD_MASK)
+    return _send(_atomic_type_events("", held, paste=True))
 
 
 CF_UNICODETEXT = 13

@@ -46,7 +46,7 @@ OLE_BOOKKEEPING = frozenset({"DataObject", "Ole Private Data"})
 
 # More than this on the clipboard is left alone rather than copied around.
 MAX_SAVED_BYTES = 32 * 1024 * 1024
-# How long an app has to take the text after Ctrl+V.
+# How long an app has to take the text after the paste keystroke.
 READ_TIMEOUT_S = 2.0
 # The clipboard is put back this long after the app last took the text. The
 # next live chunk usually arrives within it, and then the clipboard is
@@ -335,12 +335,12 @@ class Paster:
     # -- callers --------------------------------------------------------
 
     def paste(self, text: str, send, timeout: float = READ_TIMEOUT_S):
-        """Paste `text` with `send()` (Ctrl+V). True once the app took it.
+        """Paste `text` with `send()`. True once the app took it.
 
         None when the clipboard could not be borrowed and nothing was sent,
-        so the caller can type instead. False when Ctrl+V was sent and no app
-        read the text: then the clipboard is left holding it rather than put
-        back under an app that might still be about to read.
+        so the caller can type instead. False when the keystroke was sent and
+        no app read the text: then the clipboard is left holding it rather
+        than put back under an app that might still be about to read.
         """
         with self._lock:
             if not self._start():

@@ -998,8 +998,12 @@ def _atomic_type_events(text: str, held: tuple, *, paste: bool = False) -> list:
         events = [_key_event(VK_MENU_MASK, 0, 0)]
         events += [_key_event(vk, 0, KEYEVENTF_KEYUP) for vk in win_keys]
         events += [_key_event(VK_MENU_MASK, 0, KEYEVENTF_KEYUP)]
-        log("[WIN] the Windows key was down again at typing time; took it "
-            "out before the words")
+        if paste:
+            log("[WIN] a Super chord of ours is firing; took the Windows "
+                "key out ahead of the paste")
+        else:
+            log("[WIN] the Windows key was down again at typing time; "
+                "took it out before the words")
     else:
         events = list(_spoil_events())
     events += [_key_event(vk, 0, KEYEVENTF_KEYUP) for vk in CLEAR_FOR_TYPE]
@@ -1064,8 +1068,8 @@ def _type_via_sendinput(text: str) -> bool:
         if not copy_to_clipboard(text):
             return False
         # Try WM_PASTE via message first: it is not blocked by UIPI the
-        # same way synthetic Ctrl+V is, so an elevated window that refused
-        # Unicode injection can still be pasted into.
+        # same way synthetic keystrokes are, so an elevated window that
+        # refused Unicode injection can still be pasted into.
         if _paste_via_message():
             _note(f"pasted {len(text)} character(s) via WM_PASTE")
             return True
@@ -1073,10 +1077,11 @@ def _type_via_sendinput(text: str) -> bool:
         _note(f"pasted {len(text)} character(s) via SendInput")
         if _send(paste_events):
             return True
-        # Even Ctrl+V via SendInput can be blocked by UIPI. The text is
+        # Even a synthetic paste can be blocked by UIPI. The text is
         # already on the clipboard, so the user can paste manually; log
         # that and report failure so the caller can notify.
-        log("[WIN] both WM_PASTE and Ctrl+V blocked; text left on clipboard")
+        log("[WIN] both WM_PASTE and the synthetic paste were blocked; "
+            "text left on clipboard")
         return False
 
 
@@ -1135,13 +1140,14 @@ def _paste_via_clipboard(text: str):
         held = tuple(vk for vk in MODIFIERS
                      if _user32.GetAsyncKeyState(vk) & HELD_MASK)
 
-        def ctrl_v() -> bool:
+        def send_keys() -> bool:
             # Built only when it is sent: building it records the hotkey's
-            # modifiers as pressed back on the user's behalf.
-            return _send(_atomic_type_events(text, held, paste=True))
+            # modifiers as pressed back on the user's behalf. The batch
+            # ignores the text - a paste reads the clipboard.
+            return _send(_atomic_type_events("", held, paste=True))
 
         try:
-            pasted = clipboard_win.paste(text, ctrl_v)
+            pasted = clipboard_win.paste(text, send_keys)
         except Exception as e:
             log(f"[WIN] paste failed, typing instead: {e}")
             return None
@@ -1157,23 +1163,6 @@ def _utf16_units(ch: str):
     encoded = ch.encode("utf-16-le", errors="replace")
     return [int.from_bytes(encoded[i:i + 2], "little")
             for i in range(0, len(encoded), 2)]
-
-
-def send_paste(release_first: bool = True) -> bool:
-    """Ctrl+V, for the clipboard fallback path.
-
-    release_first is True for the stand-alone paste used when the whole
-    transcript is delivered at once. The live type_text path builds its own
-    atomic batch and does not call this.
-
-    Built through the typing batch rather than a bare Ctrl+V: with a
-    Windows key down that is Win+Ctrl+V, which opens the sound output page
-    of Quick Settings instead of pasting.
-    """
-    del release_first        # the batch below always clears what it must
-    held = tuple(vk for vk in MODIFIERS
-                 if _user32.GetAsyncKeyState(vk) & HELD_MASK)
-    return _send(_atomic_type_events("", held, paste=True))
 
 
 CF_UNICODETEXT = 13

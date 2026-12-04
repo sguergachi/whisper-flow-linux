@@ -56,9 +56,6 @@ class _FakeWin:
     def copy_to_clipboard(self, text):
         return True
 
-    def send_paste(self, release_first=True):
-        return True
-
     def window_center(self, hwnd):
         self.asked_center.append(hwnd)
         return self.centers.get(hwnd)

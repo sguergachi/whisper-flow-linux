@@ -8,7 +8,7 @@ from .audio import AudioRecorder
 from .boost import boost_wav, rescue_wav
 from .config import Config
 from .logging import log, set_logging_enabled
-from .streaming import LiveTranscriber
+from .streaming import AUDIO_SNAPSHOT_SECONDS, LiveTranscriber
 from .system import SystemManager
 from .transcription import (
     LIVE_TIMEOUT,
@@ -603,7 +603,11 @@ class WhisperFlow:
                 stop_event,
                 level_file=level_file,
                 on_tick=live.offer,
-                tick_seconds=self.config.live_interval,
+                # Faster than the pass interval on purpose: the pass
+                # cadence is the loop's business (see pass_cadence), and
+                # ticking at the interval made that setting also the age of
+                # the newest audio a pass could see.
+                tick_seconds=AUDIO_SNAPSHOT_SECONDS,
                 on_ready=on_ready,
             )
 

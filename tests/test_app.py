@@ -367,6 +367,46 @@ def test_the_live_flow_really_does_shorten_its_passes(monkeypatch):
     assert seen["timeout"] == app_module.LIVE_TIMEOUT
 
 
+def test_audio_snapshots_follow_the_clock_not_the_pass_interval(monkeypatch):
+    """A pass may only see audio as new as the last snapshot, so ticking at
+    the pass interval made that setting the latency floor as well."""
+    from unittest.mock import Mock
+
+    from whisper_flow import app as app_module
+    from whisper_flow.streaming import AUDIO_SNAPSHOT_SECONDS
+
+    seen = {}
+
+    class Recorder:
+        def record_push_to_talk(self, *a, **kw):
+            seen.update(kw)
+            return None
+
+        def prepare_frames(self, frames):
+            return frames
+
+    class FakeLive:
+        def __init__(self, **kw):
+            seen.update(kw)
+
+        def start(self): pass
+        def stop(self): pass
+        def offer(self, frames): pass
+
+    monkeypatch.setattr(app_module, "LiveTranscriber", FakeLive)
+
+    flow = app_module.WhisperFlow.__new__(app_module.WhisperFlow)
+    flow.transcription_service = Mock()
+    flow.system_manager = Mock()
+    flow.audio_recorder = Recorder()
+    flow.config = Mock(sample_rate=16000, live_interval=1.4)
+
+    flow.run_voice_flow_push_to_talk_live("super+alt", Mock())
+
+    assert seen["interval"] == 1.4                 # the setting still paces
+    assert seen["tick_seconds"] == AUDIO_SNAPSHOT_SECONDS
+
+
 def _live_flow(monkeypatch, tmp_path, diverged):
     """The live flow with a finished recording and a stand-in transcriber."""
     from unittest.mock import Mock

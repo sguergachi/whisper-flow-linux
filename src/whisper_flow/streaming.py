@@ -35,6 +35,29 @@ HOLD_BACK_WORDS = 1
 # transcribing the same audio continuously.
 MIN_PASS_INTERVAL = 0.35
 
+# How often the recorder hands the transcriber a snapshot of the audio so
+# far. This is deliberately shorter than any pass interval: the capture loop
+# used to tick at the configured interval itself, so that setting also
+# decided how stale the newest audio was and the transcriber could never run
+# a pass sooner than it, however fast the backend was. A snapshot is only a
+# list of frame references; pass_cadence() below still decides when one is
+# actually transcribed.
+AUDIO_SNAPSHOT_SECONDS = 0.2
+
+
+def pass_cadence(interval: float, elapsed: float) -> float:
+    """Seconds between the start of one live pass and the next.
+
+    Latency is about twice the cadence, so the pace has to follow the
+    machine: a fast backend should be asked again as soon as it has answered,
+    and a slow one is paced by its own duration because the sleep is then
+    zero. ``interval`` is the user's "Pass interval" and is a *minimum*, not
+    a cap - as a cap it could only ever speed passes up, so raising it did
+    nothing while lowering it was the only way to slow the loop down.
+    """
+    return max(MIN_PASS_INTERVAL, interval, elapsed)
+
+
 # A live pass slower than this is not live any more: the words it settles
 # arrive this long after they were spoken, and each pass re-decodes the
 # whole utterance so far, so the next one is slower still. Past this
@@ -142,7 +165,7 @@ def _aligned_end(typed: list[str], target: list[str]) -> int:
 class LiveTranscriber:
     """Runs transcription passes alongside recording and emits stable text."""
 
-    def __init__(self, transcribe, emit, sample_rate: int, interval: float = 0.9,
+    def __init__(self, transcribe, emit, sample_rate: int, interval: float = 0.5,
                  prepare=None, emit_final=None):
         """Initialize the live transcriber.
 
@@ -150,7 +173,7 @@ class LiveTranscriber:
             transcribe: Callable taking a wav path and returning text or None
             emit: Callable taking the newly committed text to type
             sample_rate: Sample rate of the incoming frames
-            interval: Minimum seconds between passes
+            interval: Minimum seconds between passes (see pass_cadence)
             prepare: Optional callable to condition frames before a pass runs,
                 used to strip silence. It must be deterministic on a given
                 prefix of audio: two passes over the same words have to agree
@@ -297,17 +320,15 @@ class LiveTranscriber:
 
             # Pace to the machine rather than to a fixed number. A word is
             # only typed once two passes agree on it, so latency is about
-            # twice the cadence - and waiting a flat 0.9s when a pass takes
-            # 0.25s spends most of that interval doing nothing.
+            # twice the cadence - and waiting a flat interval when a pass
+            # takes 0.1s spends most of that interval doing nothing.
             #
-            # The cadence is the pass's own duration, floored so a very fast
-            # backend does not transcribe continuously, and capped by the
-            # configured interval so it can still be slowed deliberately.
-            # A machine where a pass takes longer than the cap simply runs
-            # back to back, exactly as before: this cannot overload anything
-            # that was previously keeping up.
+            # The cadence is the configured minimum, the pass's own duration
+            # when that is longer (so a slow machine simply runs back to
+            # back), and never below the floor that keeps a very fast backend
+            # from transcribing continuously. See pass_cadence().
             elapsed = time.monotonic() - started
-            cadence = min(self._interval, max(MIN_PASS_INTERVAL, elapsed))
+            cadence = pass_cadence(self._interval, elapsed)
             remaining = cadence - elapsed
             if remaining > 0:
                 time.sleep(remaining)

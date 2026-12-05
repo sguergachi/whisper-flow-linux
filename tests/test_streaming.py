@@ -186,36 +186,46 @@ def test_a_live_pass_uses_one_attempt_and_a_short_timeout():
 
 # -------------------------------------------------------------- pass pacing
 def test_pacing_follows_the_machine_rather_than_a_fixed_wait():
-    """Latency is about twice the cadence, so a flat wait costs latency on a
-    fast backend and cannot help a slow one."""
-    from whisper_flow.streaming import MIN_PASS_INTERVAL
+    """Latency is about twice the cadence, so the pace follows the machine."""
+    from whisper_flow.streaming import pass_cadence
 
-    def cadence(pass_seconds, configured=0.9):
-        return min(configured, max(MIN_PASS_INTERVAL, pass_seconds))
+    # A fast backend is asked again at the configured minimum.
+    assert pass_cadence(0.5, 0.11) == pytest.approx(0.5)
+    # A slow one is paced by itself: the sleep is zero, passes run back to
+    # back exactly as they did before, so this cannot overload it.
+    assert pass_cadence(0.5, 2.00) == pytest.approx(2.00)
 
-    # A fast backend is repeated at the floor, not the configured interval.
-    assert cadence(0.10) == MIN_PASS_INTERVAL
-    assert cadence(0.25) == MIN_PASS_INTERVAL
-    # A mid-range one paces to itself.
-    assert cadence(0.60) == pytest.approx(0.60)
-    # A slow one is capped, so the sleep is zero and passes run back to back
-    # exactly as they did before - this cannot overload a struggling machine.
-    assert cadence(2.00) == pytest.approx(0.90)
+
+def test_raising_the_interval_actually_slows_live_typing():
+    """It used to be a cap, which can only speed passes up: 1.5 gave 0.35."""
+    from whisper_flow.streaming import pass_cadence
+
+    assert pass_cadence(1.5, 0.11) == pytest.approx(1.5)
+    assert pass_cadence(5.0, 0.11) == pytest.approx(5.0)
 
 
 def test_the_floor_is_not_so_low_that_it_transcribes_continuously():
-    from whisper_flow.streaming import MIN_PASS_INTERVAL
+    from whisper_flow.streaming import MIN_PASS_INTERVAL, pass_cadence
 
     assert 0.2 <= MIN_PASS_INTERVAL <= 0.5
+    # A setting below the floor cannot drive passes faster than the floor.
+    assert pass_cadence(0.3, 0.0) == pytest.approx(MIN_PASS_INTERVAL)
 
 
 def test_a_slow_pass_is_never_made_to_wait_further():
     """The sleep must be zero once a pass has already exceeded the cadence."""
-    from whisper_flow.streaming import MIN_PASS_INTERVAL
+    from whisper_flow.streaming import pass_cadence
 
-    configured, elapsed = 0.9, 1.5
-    cadence = min(configured, max(MIN_PASS_INTERVAL, elapsed))
-    assert cadence - elapsed <= 0
+    elapsed = 1.5
+    assert pass_cadence(0.9, elapsed) - elapsed <= 0
+
+
+def test_audio_snapshots_are_taken_more_often_than_passes_run():
+    """The recorder's tick used to be the pass interval, so a pass could
+    never see audio younger than it and the setting became the latency."""
+    from whisper_flow.streaming import AUDIO_SNAPSHOT_SECONDS, MIN_PASS_INTERVAL
+
+    assert AUDIO_SNAPSHOT_SECONDS < MIN_PASS_INTERVAL
 
 
 # ------------------------------------------------------- conditioning frames

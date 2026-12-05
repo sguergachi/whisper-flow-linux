@@ -254,8 +254,8 @@ class Config(BaseSettings):
         env="WHISPER_FLOW_LOCK_ON_TARGET",
     )
     live_interval: float = Field(
-        default=0.9,
-        description="Seconds between live transcription passes",
+        default=0.5,
+        description="Minimum seconds between live transcription passes",
         ge=0.3,
         le=5.0,
         env="WHISPER_FLOW_LIVE_INTERVAL",

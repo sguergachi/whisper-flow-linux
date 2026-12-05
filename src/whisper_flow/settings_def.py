@@ -102,6 +102,7 @@ FIELDS = (
           group="Where it goes"),
     Field("live_interval", "WHISPER_FLOW_LIVE_INTERVAL",
           "Pass interval (s)", "Dictation", "float", 0.3, 5.0,
+          help="Minimum; lower is snappier",
           group="While you speak"),
     Field("speedup_audio", "WHISPER_FLOW_SPEEDUP_AUDIO",
           "Audio speed", "Dictation", "float", 0.5, 3.0,

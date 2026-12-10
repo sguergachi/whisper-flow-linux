@@ -363,3 +363,76 @@ def test_it_is_not_restarted_under_a_hold(listener, monkeypatch):
     listener._press_triggered.add("transcribe")
     listener._revive_hook()
     listener._revive_hook()
+
+
+# ----------------------------------- events the hook never saw (review)
+def test_a_release_missed_behind_the_secure_desktop_does_not_complete_a_chord():
+    """Ctrl+Alt+Del with Alt down: its release is never seen. The next
+    Windows-key tap must open Start, not start a dictation."""
+    windows = set()
+    g = kh.ChordGate([frozenset({WIN, ALT})],
+                     windows_has_down=lambda vk: vk in windows)
+    windows.add(LALT)
+    g.on_key(LALT, up=False)
+    windows.discard(LALT)                   # let go where the hook is blind
+    windows.add(WIN)
+    assert g.on_key(WIN, up=False) == (False, [])
+    assert g.down == {WIN} and g.owned == set()
+
+
+def test_a_key_windows_still_has_down_still_counts():
+    windows = {LALT}
+    g = kh.ChordGate([frozenset({WIN, ALT})],
+                     windows_has_down=lambda vk: vk in windows)
+    g.on_key(LALT, up=False)
+    assert g.on_key(WIN, up=False) == (True, [LALT])
+
+
+def test_an_owned_key_windows_got_anyway_is_released_not_stranded():
+    """Key-repeat reached Windows while the hook was not called; swallowing
+    the release would leave the Windows key down for every app."""
+    windows = set()
+    g = kh.ChordGate([frozenset({WIN, ALT})],
+                     windows_has_down=lambda vk: vk in windows)
+    windows.add(WIN)                        # passed: not a hotkey yet
+    g.on_key(WIN, up=False)
+    assert g.on_key(LALT, up=False) == (True, [WIN])
+    windows.discard(WIN)                    # the helper's masked release
+    windows.add(WIN)                        # then a repeat that got past
+    assert g.on_key(WIN, up=True) == (True, [WIN])
+    assert g.on_key(LALT, up=True) == (True, [])
+
+
+def test_reset_forgets_a_hold_that_ended_behind_the_secure_desktop():
+    g = gate({WIN, ALT})
+    g.on_key(WIN, up=False)
+    g.on_key(LALT, up=False)
+    g.reset()
+    assert g.down == set() and g.owned == set()
+    assert g.on_key(LALT, up=False) == (False, [])   # a new press, passed
+
+
+def test_an_owned_hold_the_hook_stopped_seeing_ends_on_windows_state(
+        listener):
+    """An elevated window in front mid-hold: repeats reach Windows, so the
+    hold is read from Windows' state and ends when the user lets go."""
+    listener.register_hotkey("transcribe", "super+alt", lambda: None,
+                             lambda: None)
+    listener._hook.set(WIN, ALT)
+    listener._running = True
+    thread = threading.Thread(target=listener._poll_loop, daemon=True)
+    thread.start()
+    try:
+        time.sleep(0.1)
+        assert listener.hook_owns_hold()
+        listener._held_set.update({WIN, ALT})       # repeats get through
+        time.sleep(0.4)
+        assert not listener.hook_owns_hold()
+        assert listener._press_triggered == {"transcribe"}
+        listener._held_set.clear()                  # the user lets go
+        time.sleep(0.1)
+        assert listener._press_triggered == set()
+    finally:
+        listener._running = False
+        thread.join(timeout=2)
+    assert _kinds(listener) == ["press", "release"]

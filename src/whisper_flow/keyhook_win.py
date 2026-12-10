@@ -112,15 +112,38 @@ class ChordGate:
     `on_key` answers (swallow, release): whether to keep this event from
     Windows, and which keys - physical codes, as Windows saw them go down -
     to release in Windows now that a chord owns them.
+
+    The hook can miss events: nothing reaches it while the secure desktop
+    is up (Ctrl+Alt+Del, Win+L, a UAC prompt), and it may not be called
+    while an elevated window is in front. `windows_has_down` - Windows' own
+    key state, by physical code - is checked where a missed event would
+    otherwise do harm, and `reset` forgets everything when the secure
+    desktop has been up.
     """
 
-    def __init__(self, chords):
+    def __init__(self, chords, windows_has_down=None):
         self.chords = [frozenset(normalize(vk) for vk in c) for c in chords]
         self.watched = frozenset().union(*self.chords) if self.chords else (
             frozenset())
         self.down: set[int] = set()         # held by the user, normalised
         self.owned: set[int] = set()        # ours until physically let go
         self._physical: dict[int, int] = {}  # normalised -> code that went down
+        self._windows_has_down = windows_has_down
+
+    def reset(self) -> None:
+        """Forget every key: their releases may never have been seen."""
+        self.down.clear()
+        self.owned.clear()
+        self._physical.clear()
+
+    def _in_windows(self, key: int) -> bool | None:
+        check = self._windows_has_down
+        if check is None:
+            return None
+        try:
+            return bool(check(self._physical.get(key, key)))
+        except Exception:
+            return None
 
     def on_key(self, vk: int, up: bool) -> tuple[bool, list[int]]:
         key = normalize(vk)
@@ -131,6 +154,13 @@ class ChordGate:
             self._physical.pop(key, None)
             if key in self.owned:
                 self.owned.discard(key)
+                if self._in_windows(key):
+                    # Windows has it down after all: key-repeat reached it
+                    # while the hook was not being called. Swallowing this
+                    # release would leave it down for every app - a stuck
+                    # Windows key makes every keystroke a shortcut - so it
+                    # is released, masked, instead.
+                    return True, [vk]
                 return True, []
             return False, []
         if key in self.owned:
@@ -138,6 +168,18 @@ class ChordGate:
         self.down.add(key)
         self._physical.setdefault(key, vk)
         complete = [c for c in self.chords if c <= self.down]
+        if complete:
+            # A key the hook saw go down but never saw come up - the user let
+            # go behind the secure desktop - would complete the chord on its
+            # own the next time the rest is pressed. Not owned yet, so
+            # Windows' own state is the truth for it.
+            stale = {k for k in self.down - self.owned - {key}
+                     if self._in_windows(k) is False}
+            if stale:
+                self.down -= stale
+                for k in stale:
+                    self._physical.pop(k, None)
+                complete = [c for c in self.chords if c <= self.down]
         if not complete:
             return False, []
         newly = frozenset().union(*complete) - self.owned
@@ -163,6 +205,7 @@ def _run_hook(chords) -> int:
     LLKHF_UP = 0x80
     WM_QUIT = 0x0012
     WM_APP_RELEASE = 0x8001
+    WM_APP_RESET = 0x8002
     INPUT_KEYBOARD = 1
     KEYEVENTF_KEYUP = 0x0002
     LRESULT = ctypes.c_ssize_t
@@ -226,9 +269,9 @@ def _run_hook(chords) -> int:
     def complain(text: str) -> None:
         write_handle(STD_ERROR, text + "\n")
 
-    # Above normal, so a busy machine never keeps the desktop's input
-    # waiting on this callback. It does almost nothing, so this costs
-    # nothing either.
+    # High priority, so a busy machine never keeps the desktop's input
+    # waiting on this callback. The process sleeps in GetMessage except for
+    # the microseconds each key event takes, so this costs nothing else.
     try:
         kernel32.GetCurrentProcess.restype = w.HANDLE
         kernel32.SetPriorityClass.argtypes = [w.HANDLE, w.DWORD]
@@ -236,7 +279,10 @@ def _run_hook(chords) -> int:
     except Exception:
         pass
 
-    gate = ChordGate(chords)
+    user32.GetAsyncKeyState.restype = ctypes.c_short
+    user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    gate = ChordGate(chords, windows_has_down=lambda vk: bool(
+        user32.GetAsyncKeyState(vk) & 0x8000))
     out: queue.Queue = queue.Queue()
     releases: list[int] = []
     releases_lock = threading.Lock()
@@ -280,6 +326,42 @@ def _run_hook(chords) -> int:
         array = (INPUT * len(events))(*events)
         user32.SendInput(len(events), array, ctypes.sizeof(INPUT))
 
+    def watch_desktop():
+        """Reset the gate after the secure desktop has had the input.
+
+        Ctrl+Alt+Del, Win+L and UAC prompts switch the input desktop, and
+        no hook sees a key while they have it - including the user letting
+        go of the hotkey. Without this the helper would go on reporting a
+        hold that ended behind it, and the dictation with it.
+        """
+        DESKTOP_READOBJECTS = 0x0001
+        user32.OpenInputDesktop.restype = w.HANDLE
+        user32.OpenInputDesktop.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+        user32.CloseDesktop.argtypes = [w.HANDLE]
+        user32.GetUserObjectInformationW.argtypes = [
+            w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD,
+            ctypes.POINTER(w.DWORD)]
+        name = ctypes.create_unicode_buffer(64)
+        away = False
+        while True:
+            time.sleep(0.25)
+            here = False
+            desktop = user32.OpenInputDesktop(0, False, DESKTOP_READOBJECTS)
+            if desktop:
+                try:
+                    needed = w.DWORD()
+                    if user32.GetUserObjectInformationW(
+                            desktop, 2, name, ctypes.sizeof(name),
+                            ctypes.byref(needed)):      # UOI_NAME
+                        here = name.value.lower() == "default"
+                finally:
+                    user32.CloseDesktop(desktop)
+            if not here:
+                away = True
+            elif away:
+                away = False
+                user32.PostThreadMessageW(thread_id, WM_APP_RESET, 0, 0)
+
     def callback(code, wparam, lparam):
         if code == 0:
             try:
@@ -313,12 +395,19 @@ def _run_hook(chords) -> int:
         return 1
     threading.Thread(target=writer, daemon=True).start()
     threading.Thread(target=watch_parent, daemon=True).start()
+    threading.Thread(target=watch_desktop, daemon=True).start()
     out.put_nowait("R")
     msg = w.MSG()
     try:
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == WM_APP_RELEASE:
                 send_releases()
+            elif msg.message == WM_APP_RESET:
+                if gate.down:
+                    gate.reset()
+                    out.put_nowait(encode_state(gate.down))
+                    complain("the secure desktop had the keyboard; "
+                             "forgot the keys held before it")
     finally:
         user32.UnhookWindowsHookEx(hook)
         out.put_nowait(None)
@@ -439,6 +528,7 @@ class KeyHook:
         except Exception:
             try:
                 process.kill()
+                process.wait(timeout=2)
             except Exception:
                 pass
 

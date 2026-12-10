@@ -263,6 +263,7 @@ class WinHotkeyListener:
         self._hook_blind = False
         self._hook_seen_change = 0.0
         self._hook_restarts = 0
+        self._leak_since = None
         self._hook_gone_at = None
 
     @staticmethod
@@ -340,7 +341,14 @@ class WinHotkeyListener:
                 # over - which ends the dictation rather than stranding it.
                 self._hook_hold = False
                 return set()
+            if _suppressed():
+                return set(hook.state)
+            polled = {VK_ALIASES.get(vk, vk)
+                      for vk in watched if get(vk) & HELD_MASK}
+            if self._owned_keys_leaked(polled & self.triggered_keys()):
+                return polled
             return set(hook.state)
+        self._leak_since = None
         polled = {VK_ALIASES.get(vk, vk)
                   for vk in watched if get(vk) & HELD_MASK}
         if alive:
@@ -372,6 +380,34 @@ class WinHotkeyListener:
                  self._hook_restarts, HOOK_RESTARTS)
         self._hook_blind = False
         hook.start()
+
+    def _owned_keys_leaked(self, leaked: set) -> bool:
+        """Whether Windows has a key of an owned hold down: the hook is blind.
+
+        While the helper owns the hold it swallows every event of those
+        keys, key-repeat included, so Windows cannot have one down - except
+        for the moment between the chord completing and the helper's
+        release. Longer than that, the hook is not being called (an elevated
+        window came to the front, or Windows removed the hook), and only
+        Windows' own state will ever show the user letting go. So the hold
+        is read from it from here on, with the polling path's handling.
+        """
+        if not leaked:
+            self._leak_since = None
+            return False
+        now = time.monotonic()
+        if self._leak_since is None:
+            self._leak_since = now
+            return False
+        if now - self._leak_since < HOOK_BLIND_AFTER_S:
+            return False
+        self._leak_since = None
+        self._hook_hold = False
+        self._hook_blind = True
+        log.info("[KEYHOOK] Windows has the held hotkey's keys down - the key "
+                 "helper is not seeing the keyboard; reading key state for "
+                 "the rest of this hold")
+        return True
 
     def _check_hook_sight(self, unseen: set, hook) -> None:
         """Notice when Windows has a key down the helper never heard of."""

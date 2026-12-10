@@ -745,7 +745,7 @@ def test_a_paste_while_the_chord_is_held_does_not_use_ctrl_v(
         assert (system_win.VK_CONTROL, 0) not in vks
         assert (system_win.VK_V, 0) not in vks
         assert (system_win.VK_SHIFT, 0) in vks
-        assert (system_win.VK_INSERT, 0) in vks
+        assert (system_win.VK_INSERT, system_win.KEYEVENTF_EXTENDEDKEY) in vks
         # The Windows key still comes out, wrapped in the no-op key.
         up = vks.index((system_win.VK_LWIN, system_win.KEYEVENTF_KEYUP))
         assert vks[0] == (system_win.VK_MENU_MASK, 0)
@@ -775,11 +775,27 @@ def test_a_paste_without_a_listener_leaves_super_alone(system_win, monkeypatch):
         events = system_win._atomic_type_events(
             "", (system_win.VK_LWIN,), paste=True)
         vks = [(e.union.ki.wVk, e.union.ki.dwFlags) for e in events]
-        assert (system_win.VK_INSERT, 0) in vks
+        assert (system_win.VK_INSERT, system_win.KEYEVENTF_EXTENDEDKEY) in vks
         assert (system_win.VK_V, 0) not in vks
         assert not any(vk in system_win.WIN_KEYS for vk, _ in vks)
     finally:
         system_win._injected_down.clear()
+
+
+def test_shift_insert_is_the_navigation_insert_not_the_numpad_one(system_win):
+    """Without the extended flag VK_INSERT is numpad 0/Ins, and with Num Lock
+    on Windows cancels Shift for it: the app got a bare Insert, which turned
+    on overtype mode instead of pasting."""
+    events = system_win._paste_key_events(insert=True)
+    keys = [(e.union.ki.wVk, e.union.ki.wScan, e.union.ki.dwFlags)
+            for e in events]
+    ext, up = system_win.KEYEVENTF_EXTENDEDKEY, system_win.KEYEVENTF_KEYUP
+    assert keys == [
+        (system_win.VK_SHIFT, 0, 0),
+        (system_win.VK_INSERT, 0x52, ext),
+        (system_win.VK_INSERT, 0x52, ext | up),
+        (system_win.VK_SHIFT, 0, up),
+    ]
 
 
 def test_typing_that_takes_super_out_keeps_the_chord_held():

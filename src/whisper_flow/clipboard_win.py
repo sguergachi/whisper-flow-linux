@@ -20,6 +20,12 @@ What is put back: every format that is plain memory, byte for byte. A
 clipboard holding something that cannot be copied that way (a metafile,
 owner-drawn data, something huge) is not touched at all: `paste` returns None
 and the caller types instead, as it always did.
+
+A paste nobody reads in time is withdrawn, not left lying on the clipboard.
+Live typing offers words it could not deliver again on the next pass, so a
+paste keystroke that reached a busy app late used to put them in twice.
+Withdrawn, the text renders as nothing: a keystroke that arrives late pastes
+nothing, and the words are owed exactly once.
 """
 
 from __future__ import annotations
@@ -52,6 +58,12 @@ READ_TIMEOUT_S = 2.0
 # next live chunk usually arrives within it, and then the clipboard is
 # simply handed over again rather than restored and taken in between.
 RESTORE_AFTER_S = 0.5
+# After a paste nobody read, the user's clipboard waits this long instead:
+# the keystroke may still be sitting in a busy app's input queue, and if it
+# is read after the clipboard comes back it pastes the user's clipboard into
+# their document. A later paste that is read proves the queue has moved past
+# it (an app reads its input in order), and restores on the short delay.
+RESTORE_AFTER_UNREAD_S = 5.0
 
 WM_RENDERFORMAT = 0x0305
 WM_RENDERALLFORMATS = 0x0306
@@ -192,7 +204,18 @@ class Paster:
         self._lock = threading.Lock()       # one paste or restore at a time
         self._text: str | None = None       # what WM_RENDERFORMAT hands out
         self._taken = threading.Event()
+        # Rendering and withdrawing the text exclude each other, so a read
+        # racing the timeout is either the paste landing or nothing at all.
+        self._render_lock = threading.Lock()
         self._saved: list[tuple[int, bytes]] | None = None
+        # True from handing the text over until the user's clipboard is put
+        # back: while it is, the clipboard is ours and must not be mistaken
+        # for theirs.
+        self._lent = False
+        # A withdrawn paste whose keystroke has not been seen arriving. Until
+        # it is, nothing new is offered: the stale keystroke would read it
+        # and paste it, and the keystroke sent for it would paste it again.
+        self._outstanding = False
         self._timer: threading.Timer | None = None
         self._result = None
 
@@ -262,13 +285,24 @@ class Paster:
         return self._api.DefWindowProcW(hwnd, msg, wparam, lparam)
 
     def _render(self) -> None:
-        text = self._text
-        if text is None:
-            return
-        handle = self._api.to_global((text + "\0").encode("utf-16-le"))
-        if handle and not self._api.SetClipboardData(CF_UNICODETEXT, handle):
-            self._api.GlobalFree(handle)
-        self._taken.set()
+        with self._render_lock:
+            text = self._text
+            if text is None:
+                # Withdrawn: the reader gets no text at all. A read now is the
+                # late keystroke of a paste that timed out, and it is spent.
+                self._outstanding = False
+                return
+            handle = self._api.to_global((text + "\0").encode("utf-16-le"))
+            if handle and not self._api.SetClipboardData(CF_UNICODETEXT,
+                                                         handle):
+                self._api.GlobalFree(handle)
+            self._taken.set()
+
+    def _withdraw(self) -> bool:
+        """Stop offering the text. True if it was read after all."""
+        with self._render_lock:
+            self._text = None
+            return self._taken.is_set()
 
     def _snapshot(self) -> list[tuple[int, bytes]] | None:
         """Copy the clipboard as it is. Caller has it open."""
@@ -300,10 +334,16 @@ class Paster:
         if not api.OpenClipboard(hwnd):
             return None
         try:
-            if self._saved is None or api.GetClipboardOwner() != hwnd:
-                self._saved = self._snapshot()
-                if self._saved is None:
+            # Still holding the text from the last paste: what is on the
+            # clipboard is ours, and the user's is already saved. Copying it
+            # would save the dictation as "the user's clipboard" - and reading
+            # our own delayed text renders it, which counted as the app
+            # taking the next paste before any keystroke was sent.
+            if not (self._lent and api.GetClipboardOwner() == hwnd):
+                saved = self._snapshot()
+                if saved is None:
                     return None
+                self._saved = saved
             if not api.EmptyClipboard():
                 return None
             api.SetClipboardData(CF_UNICODETEXT, None)
@@ -311,6 +351,7 @@ class Paster:
                 handle = api.to_global(data)
                 if handle and not api.SetClipboardData(fmt, handle):
                     api.GlobalFree(handle)
+            self._lent = True
             return True
         finally:
             api.CloseClipboard()
@@ -318,6 +359,8 @@ class Paster:
     def _restore(self) -> None:
         api, hwnd, saved = self._api, self._hwnd, self._saved
         self._saved = None
+        self._lent = False
+        self._outstanding = False
         if saved is None or not api.OpenClipboard(hwnd):
             return
         try:
@@ -338,12 +381,19 @@ class Paster:
         """Paste `text` with `send()`. True once the app took it.
 
         None when the clipboard could not be borrowed and nothing was sent,
-        so the caller can type instead. False when the keystroke was sent and
-        no app read the text: then the clipboard is left holding it rather
-        than put back under an app that might still be about to read.
+        so the caller can type instead. False when the text did not arrive:
+        the keystroke could not be sent, or no app read the text in time. It
+        is then withdrawn, so a keystroke that reaches the app late pastes
+        nothing and the caller may offer the words again.
         """
         with self._lock:
             if not self._start():
+                return None
+            if self._outstanding:
+                # Typed instead (None): typing leaves the clipboard alone,
+                # so the stale keystroke still finds nothing to paste.
+                log("[PASTE] an earlier paste was never read and its "
+                    "keystroke may still arrive; typing this instead")
                 return None
             if self._timer:
                 self._timer.cancel()
@@ -358,18 +408,26 @@ class Paster:
                     "put back; typing instead")
                 return None
             if not send():
-                self._schedule_restore()
+                # A batch SendInput cut short may still have carried the
+                # keystroke, so the text is withdrawn here too.
+                if self._withdraw():
+                    self._schedule_restore()
+                    return True
+                self._outstanding = True
+                self._schedule_restore(RESTORE_AFTER_UNREAD_S)
                 return False
-            if not self._taken.wait(timeout):
-                self._saved = None          # not restored: see the docstring
+            if not self._taken.wait(timeout) and not self._withdraw():
                 log(f"[PASTE] nothing read the text within {timeout:.1f}s; "
-                    f"it is left on the clipboard")
+                    f"withdrew it, so a late keystroke pastes nothing")
+                self._outstanding = True
+                self._schedule_restore(RESTORE_AFTER_UNREAD_S)
                 return False
             self._schedule_restore()
             return True
 
-    def _schedule_restore(self) -> None:
-        self._timer = threading.Timer(RESTORE_AFTER_S, self._restore_now)
+    def _schedule_restore(self, delay: float | None = None) -> None:
+        self._timer = threading.Timer(
+            RESTORE_AFTER_S if delay is None else delay, self._restore_now)
         self._timer.daemon = True
         self._timer.start()
 

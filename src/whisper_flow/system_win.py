@@ -30,6 +30,7 @@ import time
 from .logging import log
 
 INPUT_KEYBOARD = 1
+KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 HELD_MASK = 0x8000      # high bit of GetAsyncKeyState means currently down
@@ -43,6 +44,12 @@ INJECTED_TAG = 0x5748464C
 VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN = 0x11, 0x12, 0x10, 0x5B, 0x5C
 VK_V = 0x56
 VK_INSERT = 0x2D
+# The Insert key of the navigation block, which is an extended key (E0 52).
+# Sent without the flag, VK_INSERT is the numpad's 0/Ins key instead, and with
+# Num Lock on Windows cancels Shift for a numpad key so it can act as the
+# navigation key: the app gets a bare Insert. That toggled overtype mode in
+# the editor being dictated into, and the paste never happened.
+SCAN_INSERT = 0x52
 VK_ESCAPE = 0x1B
 # Unassigned menu-mask key. VK_NONAME (0xFC) is reserved, rather than
 # documented as an ordinary unassigned key, and can be ignored by the shell.
@@ -942,10 +949,12 @@ def _paste_key_events(*, insert: bool = False) -> list:
     Settings, takes the paste, and leaves the words on the clipboard.
     """
     if insert:
+        # The extended Insert, not the numpad one: see SCAN_INSERT.
         return [
             _key_event(VK_SHIFT, 0, 0),
-            _key_event(VK_INSERT, 0, 0),
-            _key_event(VK_INSERT, 0, KEYEVENTF_KEYUP),
+            _key_event(VK_INSERT, SCAN_INSERT, KEYEVENTF_EXTENDEDKEY),
+            _key_event(VK_INSERT, SCAN_INSERT,
+                       KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
             _key_event(VK_SHIFT, 0, KEYEVENTF_KEYUP),
         ]
     return [
@@ -1136,21 +1145,26 @@ def _paste_via_clipboard(text: str):
         from . import clipboard_win
     except Exception:
         return None
-    with _hotkeys_blinded():
-        held = tuple(vk for vk in MODIFIERS
-                     if _user32.GetAsyncKeyState(vk) & HELD_MASK)
 
-        def send_keys() -> bool:
-            # Built only when it is sent: building it records the hotkey's
-            # modifiers as pressed back on the user's behalf. The batch
-            # ignores the text - a paste reads the clipboard.
+    def send_keys() -> bool:
+        # Built only when it is sent: building it records the hotkey's
+        # modifiers as pressed back on the user's behalf. The batch ignores
+        # the text - a paste reads the clipboard.
+        #
+        # The listener is blinded for the keystroke, not for the wait that
+        # follows it. Blinding the whole paste kept it from seeing the user
+        # let go for as long as the app took to read - up to two seconds,
+        # every live chunk - so the recording ran on past the release.
+        with _hotkeys_blinded():
+            held = tuple(vk for vk in MODIFIERS
+                         if _user32.GetAsyncKeyState(vk) & HELD_MASK)
             return _send(_atomic_type_events("", held, paste=True))
 
-        try:
-            pasted = clipboard_win.paste(text, send_keys)
-        except Exception as e:
-            log(f"[WIN] paste failed, typing instead: {e}")
-            return None
+    try:
+        pasted = clipboard_win.paste(text, send_keys)
+    except Exception as e:
+        log(f"[WIN] paste failed, typing instead: {e}")
+        return None
     if pasted is not None:
         _note(f"pasted {len(text)} character(s) via the clipboard")
     return pasted

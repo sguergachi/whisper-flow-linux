@@ -1136,7 +1136,7 @@ def _clipboard(monkeypatch, answer, *, sends=True):
 
     calls = []
 
-    def paste(text, send, timeout=None):
+    def paste(text, send, timeout=None, readers=None):
         calls.append(text)
         if answer is not None and sends:
             send()
@@ -1207,4 +1207,66 @@ def test_nothing_is_owed_when_the_paste_was_never_sent(system_win, monkeypatch):
     monkeypatch.setattr(system_win, "_injected_down", set())
 
     system_win.type_text("hi")
+    assert system_win._injected_down == set()
+
+
+# ------------------------------------- a hold the key helper owns
+def _owned_hold(monkeypatch):
+    from whisper_flow import hotkey_win
+
+    class Listener:
+        @staticmethod
+        def hook_owns_hold():
+            return True
+
+        @staticmethod
+        def triggered_keys():
+            return frozenset({hotkey_win.NAME_TO_VK["super"],
+                              hotkey_win.NAME_TO_VK["alt"]})
+
+        @staticmethod
+        def adopt_super_release():
+            raise AssertionError("an owned hold has no Windows key to adopt")
+
+    monkeypatch.setattr(hotkey_win, "_active_listener", Listener,
+                        raising=False)
+
+
+def test_an_owned_hold_types_the_words_and_nothing_else(system_win,
+                                                        monkeypatch):
+    """Windows has none of the hotkey's keys down: no release, no no-op
+    key, nothing pressed back - just the characters."""
+    _owned_hold(monkeypatch)
+    system_win._injected_down.clear()
+    events = system_win._atomic_type_events("hi", ())
+    flags = [e.union.ki.dwFlags for e in events]
+    assert all(f & system_win.KEYEVENTF_UNICODE for f in flags)
+    assert len(events) == 4
+    assert system_win._injected_down == set()
+
+
+def test_an_owned_hold_pastes_with_ctrl_v(system_win, monkeypatch):
+    """No Windows key is down, so Ctrl+V is a paste, not the sound menu."""
+    _owned_hold(monkeypatch)
+    events = system_win._atomic_type_events("", (), paste=True)
+    vks = [(e.union.ki.wVk, e.union.ki.dwFlags) for e in events]
+    assert vks == [(system_win.VK_CONTROL, 0), (system_win.VK_V, 0),
+                   (system_win.VK_V, system_win.KEYEVENTF_KEYUP),
+                   (system_win.VK_CONTROL, system_win.KEYEVENTF_KEYUP)]
+
+
+def test_an_owned_hold_lets_go_of_a_stray_modifier_and_keeps_it_up(
+        system_win, monkeypatch):
+    """A Shift the user happens to hold is released, masked, and not ours to
+    press back."""
+    _owned_hold(monkeypatch)
+    system_win._injected_down.clear()
+    events = system_win._atomic_type_events("a", (system_win.VK_SHIFT,))
+    vks = [(e.union.ki.wVk, e.union.ki.dwFlags) for e in events]
+    up = system_win.KEYEVENTF_KEYUP
+    assert vks[:3] == [(system_win.VK_MENU_MASK, 0),
+                       (system_win.VK_SHIFT, up),
+                       (system_win.VK_MENU_MASK, up)]
+    assert not any(vk == system_win.VK_SHIFT and not f & up
+                   for vk, f in vks)
     assert system_win._injected_down == set()

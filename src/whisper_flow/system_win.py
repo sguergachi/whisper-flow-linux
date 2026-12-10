@@ -1,7 +1,12 @@
 """Typing, clipboard and notifications on Windows.
 
-Live dictation types while the push-to-talk modifiers are still held. The
-old path released those modifiers, typed with SendInput, and pressed them
+Live dictation types while the push-to-talk keys are still held. Normally
+the key helper (keyhook_win) owns them for the hold: Windows never sees them
+down, and a chunk is just its characters, or a plain Ctrl+V. Everything
+below about releasing, restoring and spoiling modifiers is the fallback for
+a hold the helper does not own (see _owned_hold_events).
+
+The old path released those modifiers, typed with SendInput, and pressed them
 back - three separate injections that Windows could interleave with the
 physical keys still down. Alt-up/down churn became menu accelerators, the
 Start menu, and closed windows.
@@ -965,6 +970,39 @@ def _paste_key_events(*, insert: bool = False) -> list:
     ]
 
 
+def _hook_owns_hold() -> bool:
+    try:
+        from . import hotkey_win
+    except Exception:
+        return False
+    try:
+        return bool(hotkey_win.hook_owns_hold())
+    except Exception:
+        return False
+
+
+def _owned_hold_events(text: str, held: tuple, *, paste: bool) -> list:
+    """The batch for a hold the key helper owns: the words, and nothing else.
+
+    The helper keeps the hotkey's keys out of Windows for the whole hold, so
+    there is nothing to release first and nothing to press back after. Only
+    a modifier Windows has down anyway - one the user is holding that is not
+    part of the hotkey - is let go first, wrapped in the no-op key so the
+    release is not a lone tap, and it is not pressed back: it is not ours.
+    """
+    stray = [vk for vk in CLEAR_FOR_TYPE + WIN_KEYS if vk in held]
+    events = []
+    if stray:
+        events += [_key_event(VK_MENU_MASK, 0, 0)]
+        events += [_key_event(vk, 0, KEYEVENTF_KEYUP) for vk in stray]
+        events += [_key_event(VK_MENU_MASK, 0, KEYEVENTF_KEYUP)]
+    if paste:
+        events += _paste_key_events(insert=any(vk in WIN_KEYS for vk in held))
+    else:
+        events += _unicode_events(text)
+    return events
+
+
 def _may_take_super_out() -> bool:
     try:
         from . import hotkey_win
@@ -996,7 +1034,12 @@ def _atomic_type_events(text: str, held: tuple, *, paste: bool = False) -> list:
     in this batch does not stop that - the shell reads the key the user is
     still holding - so while the chord is ours the paste goes out as
     Shift+Insert, which no Windows chord claims.
+
+    All of that is for a hold the key helper does not own. When it does,
+    Windows has none of the hotkey's keys down: see _owned_hold_events.
     """
+    if _hook_owns_hold():
+        return _owned_hold_events(text, held, paste=paste)
     wanted = _restorable(held)
     win_down = tuple(vk for vk in WIN_KEYS if vk in held)
     # `super_held` is True while the listener says a Super chord of ours is
@@ -1135,6 +1178,28 @@ def _pastes_better() -> bool:
     return False
 
 
+def _paste_readers() -> frozenset[int]:
+    """The processes a paste keystroke sent now would reach.
+
+    The focused control's as well as the window's: a WebView2 app (the new
+    Teams and Outlook) shows its page in a child window that belongs to the
+    browser process hosting it, and that is the process that reads.
+    """
+    pids = set()
+    for hwnd in (foreground_window(), focused_control()):
+        if not hwnd:
+            continue
+        try:
+            pid = wintypes.DWORD()
+            _user32.GetWindowThreadProcessId(wintypes.HWND(hwnd),
+                                             ctypes.byref(pid))
+            if pid.value:
+                pids.add(int(pid.value))
+        except Exception:
+            pass
+    return frozenset(pids)
+
+
 def _paste_via_clipboard(text: str):
     """Paste text as one insertion and put the clipboard back after.
 
@@ -1161,7 +1226,8 @@ def _paste_via_clipboard(text: str):
             return _send(_atomic_type_events("", held, paste=True))
 
     try:
-        pasted = clipboard_win.paste(text, send_keys)
+        pasted = clipboard_win.paste(text, send_keys,
+                                     readers=_paste_readers())
     except Exception as e:
         log(f"[WIN] paste failed, typing instead: {e}")
         return None

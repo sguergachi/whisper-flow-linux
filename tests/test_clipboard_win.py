@@ -194,3 +194,57 @@ def test_a_copy_made_between_pastes_is_the_one_kept(board):
     paster.paste("two", lambda: clip.app_reads() and True, timeout=0.05)
     paster.flush()
     assert clip.app_reads() == "copied mid-dictation"
+
+
+def _readers(board, target_pid=500):
+    """The board, with whoever opens the clipboard identified by process."""
+    clip, paster = board
+    clip.reader = None
+    clip.GetOpenClipboardWindow = lambda: clip.reader
+    clip.pids = {1: target_pid, 2: 999}
+    paster._api.window_pid = lambda hwnd: clip.pids.get(hwnd, 0)
+
+    def read_as(hwnd):
+        clip.reader = hwnd
+        try:
+            return clip.app_reads()
+        finally:
+            clip.reader = None
+
+    return clip, paster, read_as
+
+
+def test_a_clipboard_monitor_is_given_nothing_and_cannot_fake_the_paste(
+        board):
+    """A monitor reading first used to count as the paste landing: the
+    clipboard went back under the app, which then pasted the user's own."""
+    clip, paster, read_as = _readers(board)
+    got = {}
+
+    def keystroke():
+        got["monitor"] = read_as(2)
+        return True
+
+    assert paster.paste("hello", keystroke, timeout=0.01,
+                        readers={500}) is False
+    assert got["monitor"] is None
+
+
+def test_the_target_app_still_gets_it_after_a_monitor_looked(board):
+    clip, paster, read_as = _readers(board)
+    got = {}
+
+    def keystroke():
+        got["monitor"] = read_as(2)
+        got["app"] = read_as(1)
+        return True
+
+    assert paster.paste("hello", keystroke, timeout=0.05,
+                        readers={500}) is True
+    assert got == {"monitor": None, "app": "hello"}
+
+
+def test_a_reader_without_a_window_is_not_refused(board):
+    clip, paster, read_as = _readers(board)
+    assert paster.paste("hello", lambda: read_as(None) == "hello",
+                        timeout=0.05, readers={500}) is True

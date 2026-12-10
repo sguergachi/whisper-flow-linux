@@ -26,6 +26,15 @@ Live typing offers words it could not deliver again on the next pass, so a
 paste keystroke that reached a busy app late used to put them in twice.
 Withdrawn, the text renders as nothing: a keystroke that arrives late pastes
 nothing, and the words are owed exactly once.
+
+Only the app being pasted into is given the text. A clipboard monitor - a
+clipboard manager, remote-desktop sync, security software - reads the
+clipboard the moment it changes, and that read used to count as the paste
+landing: the clipboard went back while the real app had not read yet, and
+the user's own clipboard was pasted into their document. Whoever has the
+clipboard open when Windows asks for the text is checked against the
+process the keystroke went to; anyone else is given nothing, and the text
+stays waiting for the app.
 """
 
 from __future__ import annotations
@@ -142,6 +151,10 @@ class _Win32:
         self.SetClipboardData = sig(u.SetClipboardData, w.HANDLE, w.UINT,
                                     w.HANDLE)
         self.GetClipboardOwner = sig(u.GetClipboardOwner, w.HWND)
+        self.GetOpenClipboardWindow = sig(u.GetOpenClipboardWindow, w.HWND)
+        self.GetWindowThreadProcessId = sig(
+            u.GetWindowThreadProcessId, w.DWORD, w.HWND,
+            ctypes.POINTER(w.DWORD))
         self.RegisterClipboardFormatW = sig(u.RegisterClipboardFormatW,
                                             w.UINT, w.LPCWSTR)
         self.GetClipboardFormatNameW = sig(u.GetClipboardFormatNameW,
@@ -168,6 +181,13 @@ class _Win32:
         finally:
             self.GlobalUnlock(handle)
         return handle
+
+    def window_pid(self, hwnd) -> int:
+        from ctypes import wintypes as w
+
+        pid = w.DWORD()
+        self.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return int(pid.value)
 
     def format_name(self, fmt: int) -> str:
         if fmt < 0xC000:                # only registered formats have names
@@ -218,6 +238,9 @@ class Paster:
         self._outstanding = False
         self._timer: threading.Timer | None = None
         self._result = None
+        # The processes the paste keystroke goes to: the only readers given
+        # the text. None when the caller could not say (anyone may read).
+        self._readers: frozenset[int] | None = None
 
     # -- the window thread ----------------------------------------------
 
@@ -292,11 +315,32 @@ class Paster:
                 # late keystroke of a paste that timed out, and it is spent.
                 self._outstanding = False
                 return
+            if not self._reader_allowed():
+                return      # a monitor, not the app: it gets nothing
             handle = self._api.to_global((text + "\0").encode("utf-16-le"))
             if handle and not self._api.SetClipboardData(CF_UNICODETEXT,
                                                          handle):
                 self._api.GlobalFree(handle)
             self._taken.set()
+
+    def _reader_allowed(self) -> bool:
+        """Whether whoever is reading the clipboard now is the paste's app.
+
+        Unknown counts as allowed: a reader that opened the clipboard
+        without a window cannot be told apart, and refusing it could leave
+        the real app with nothing.
+        """
+        readers = self._readers
+        if not readers:
+            return True
+        try:
+            hwnd = self._api.GetOpenClipboardWindow()
+            if not hwnd:
+                return True
+            pid = self._api.window_pid(hwnd)
+        except Exception:
+            return True
+        return not pid or pid in readers
 
     def _withdraw(self) -> bool:
         """Stop offering the text. True if it was read after all."""
@@ -377,7 +421,8 @@ class Paster:
 
     # -- callers --------------------------------------------------------
 
-    def paste(self, text: str, send, timeout: float = READ_TIMEOUT_S):
+    def paste(self, text: str, send, timeout: float = READ_TIMEOUT_S,
+              readers=None):
         """Paste `text` with `send()`. True once the app took it.
 
         None when the clipboard could not be borrowed and nothing was sent,
@@ -399,6 +444,7 @@ class Paster:
                 self._timer.cancel()
                 self._timer = None
             self._text = text
+            self._readers = frozenset(readers) if readers else None
             self._taken.clear()
             self._result = None
             self._api.SendMessageW(self._hwnd, WM_APP_TAKE, 0, 0)
@@ -459,6 +505,6 @@ def paster() -> Paster:
         return _paster
 
 
-def paste(text: str, send, timeout: float = READ_TIMEOUT_S):
+def paste(text: str, send, timeout: float = READ_TIMEOUT_S, readers=None):
     """See Paster.paste."""
-    return paster().paste(text, send, timeout)
+    return paster().paste(text, send, timeout, readers)

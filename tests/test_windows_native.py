@@ -108,7 +108,7 @@ def test_a_paste_nothing_reads_is_reported():
     clipboard_win.paster().flush()
 
 
-def _read_clipboard() -> str:
+def _read_clipboard(hwnd=None) -> str:
     """Read CF_UNICODETEXT back.
 
     The signatures matter as much here as in the code under test: without
@@ -128,7 +128,7 @@ def _read_clipboard() -> str:
     kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
     kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
 
-    if not user32.OpenClipboard(None):
+    if not user32.OpenClipboard(hwnd):
         return ""
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
@@ -143,6 +143,250 @@ def _read_clipboard() -> str:
             kernel32.GlobalUnlock(handle)
     finally:
         user32.CloseClipboard()
+
+
+def test_a_refused_reader_leaves_the_text_for_the_app():
+    """What the reader check relies on: an owner that does not render for one
+    reader is asked again by the next. A clipboard monitor is given nothing,
+    and the app reading after it still gets the text."""
+    import ctypes
+    import ctypes.wintypes as wintypes
+    import threading
+
+    from whisper_flow import clipboard_win, system_win
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.CreateWindowExW.restype = wintypes.HWND
+    user32.CreateWindowExW.argtypes = [
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+    user32.DestroyWindow.argtypes = [wintypes.HWND]
+
+    assert system_win.copy_to_clipboard("before")
+    paster = clipboard_win.paster()
+    got = []
+
+    def keystroke():
+        def reader():
+            window = user32.CreateWindowExW(
+                0, "STATIC", None, 0, 0, 0, 0, 0,
+                wintypes.HWND(-3), None, None, None)      # message-only
+            try:
+                got.append(_read_clipboard(window))       # not the app
+                paster._readers = None                    # now the app reads
+                got.append(_read_clipboard(window))
+            finally:
+                user32.DestroyWindow(window)
+
+        thread = threading.Thread(target=reader)
+        thread.start()
+        thread.join(5)
+        return True
+
+    # A process id nobody has: this test's own reads are the monitor's.
+    result = clipboard_win.paste("hello", keystroke, timeout=1.0,
+                                 readers={0x7FFFFFF0})
+    paster.flush()
+    assert got == ["", "hello"]
+    assert result is True
+
+
+# ------------------------------------------------- the key helper owns it
+VK_LWIN, VK_LMENU, VK_MENU = 0x5B, 0xA4, 0x12
+
+
+def _hand(vk, up=False):
+    """A key event as the user's hand makes it: no tag of ours on it."""
+    from whisper_flow import system_win
+
+    return system_win.INPUT(
+        type=system_win.INPUT_KEYBOARD,
+        union=system_win._INPUTunion(ki=system_win.KEYBDINPUT(
+            wVk=vk, wScan=0,
+            dwFlags=system_win.KEYEVENTF_KEYUP if up else 0,
+            time=0, dwExtraInfo=0)))
+
+
+def _press(*events):
+    import ctypes
+
+    from whisper_flow import system_win
+
+    array = (system_win.INPUT * len(events))(*events)
+    sent = system_win._user32.SendInput(len(events), array,
+                                        ctypes.sizeof(system_win.INPUT))
+    assert sent == len(events)
+
+
+def _windows_has_down(vk) -> bool:
+    import ctypes
+
+    return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
+
+
+def _until(predicate, timeout=3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+def _let_go():
+    """Leave the runner's keyboard as we found it, whatever happened."""
+    from whisper_flow import system_win
+
+    system_win._send([system_win._key_event(system_win.VK_MENU_MASK, 0, 0),
+                      system_win._key_event(VK_LMENU, 0,
+                                            system_win.KEYEVENTF_KEYUP),
+                      system_win._key_event(VK_LWIN, 0,
+                                            system_win.KEYEVENTF_KEYUP),
+                      system_win._key_event(system_win.VK_MENU_MASK, 0,
+                                            system_win.KEYEVENTF_KEYUP)])
+    if system_win.start_menu_in_front():
+        system_win.dismiss_start_menu()
+
+
+def test_the_key_helper_owns_a_held_hotkey():
+    """Win+Alt held: Windows sees neither key down, key-repeat included,
+    while the helper still reports the user's hands exactly."""
+    from whisper_flow import system_win
+    from whisper_flow.keyhook_win import KeyHook
+
+    hook = KeyHook([frozenset({VK_LWIN, VK_MENU})], log=print)
+    assert hook.start()
+    try:
+        assert hook.wait_ready(30), "the key helper never installed its hook"
+        _press(_hand(VK_LWIN))
+        assert _until(lambda: hook.state == {VK_LWIN})
+        # Not a hotkey yet: Windows sees the Windows key, as it always would.
+        assert _windows_has_down(VK_LWIN)
+
+        _press(_hand(VK_LMENU))
+        assert _until(lambda: hook.state == {VK_LWIN, VK_MENU})
+        assert _until(lambda: not _windows_has_down(VK_LWIN)
+                      and not _windows_has_down(VK_MENU)), (
+            "Windows still has the hotkey's keys down")
+
+        for _ in range(3):                  # key-repeat
+            _press(_hand(VK_LWIN), _hand(VK_LMENU))
+        time.sleep(0.1)
+        assert not _windows_has_down(VK_LWIN)
+        assert not _windows_has_down(VK_MENU)
+
+        _press(_hand(VK_LMENU, up=True))
+        assert _until(lambda: hook.state == {VK_LWIN})
+        _press(_hand(VK_LWIN, up=True))
+        assert _until(lambda: hook.state == frozenset())
+        time.sleep(0.3)
+        assert not system_win.start_menu_in_front(), (
+            "letting go of the hotkey opened Start")
+    finally:
+        hook.stop()
+        _let_go()
+
+
+def test_the_key_helper_goes_when_the_daemon_does():
+    from whisper_flow.keyhook_win import KeyHook
+
+    hook = KeyHook([frozenset({VK_LWIN, VK_MENU})])
+    assert hook.start()
+    process = hook._process
+    assert hook.wait_ready(30)
+    hook.stop()
+    assert process.poll() is not None
+
+
+def test_live_words_land_whole_while_the_hotkey_is_held(monkeypatch):
+    """End to end on a real window: the listener and its helper, Win+Alt
+    held, three live chunks typed through SendInput into an edit box. Every
+    character arrives, in order, and Windows never sees the hotkey."""
+    import ctypes
+    import ctypes.wintypes as wintypes
+    import threading
+
+    from whisper_flow import hotkey_win, system_win
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    user32.CreateWindowExW.restype = wintypes.HWND
+    user32.CreateWindowExW.argtypes = [
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+    user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG),
+                                   wintypes.HWND, wintypes.UINT, wintypes.UINT]
+    user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.SendMessageW.restype = ctypes.c_ssize_t
+    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
+                                    wintypes.WPARAM, ctypes.c_ssize_t]
+    user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT,
+                                          wintypes.WPARAM, wintypes.LPARAM]
+
+    made, ready = {}, threading.Event()
+
+    def window_thread():
+        made["hwnd"] = user32.CreateWindowExW(
+            0, "EDIT", "", 0x10CF0000 | 0x0080,   # overlapped, visible
+            100, 100, 600, 120, None, None, None, None)
+        made["thread"] = kernel32.GetCurrentThreadId()
+        ready.set()
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+        user32.DestroyWindow(made["hwnd"])
+
+    threading.Thread(target=window_thread, daemon=True).start()
+    assert ready.wait(5) and made["hwnd"]
+
+    def text_in_box() -> str:
+        buffer = ctypes.create_unicode_buffer(512)
+        user32.SendMessageW(made["hwnd"], 0x000D, 512,
+                            ctypes.addressof(buffer))      # WM_GETTEXT
+        return buffer.value
+
+    listener = hotkey_win.WinHotkeyListener()
+    pressed = threading.Event()
+    listener.register_hotkey("transcribe", "super+alt", pressed.set,
+                             lambda: None)
+    listener.start()
+    try:
+        assert listener._hook is not None, "no key helper was started"
+        assert listener._hook.wait_ready(30), "the key helper never came up"
+        assert system_win.focus_window(made["hwnd"])
+
+        _press(_hand(VK_LWIN))
+        _press(_hand(VK_LMENU))
+        assert pressed.wait(3), "the hotkey did not fire"
+        assert _until(hotkey_win.hook_owns_hold)
+
+        # Through the synthetic keyboard, which is what every app that is
+        # not a native edit box gets.
+        monkeypatch.setattr(system_win, "_insert_via_messages",
+                            lambda text: False)
+        monkeypatch.setattr(system_win, "_pastes_better", lambda: False)
+        for chunk in ("hello", " there", " world"):
+            assert system_win.type_text(chunk)
+            _press(_hand(VK_LWIN), _hand(VK_LMENU))      # key-repeat
+        assert _until(lambda: text_in_box() == "hello there world"), (
+            f"the box holds {text_in_box()!r}")
+        assert not _windows_has_down(VK_LWIN)
+        assert not _windows_has_down(VK_MENU)
+        assert not system_win.start_menu_in_front()
+
+        _press(_hand(VK_LMENU, up=True), _hand(VK_LWIN, up=True))
+        assert _until(lambda: not hotkey_win.hook_owns_hold())
+        time.sleep(0.3)
+        assert not system_win.start_menu_in_front(), (
+            "letting go of the hotkey opened Start")
+    finally:
+        listener.stop()
+        _let_go()
+        user32.PostThreadMessageW(made["thread"], 0x0012, 0, 0)   # WM_QUIT
 
 
 # ------------------------------------------------------------- key state

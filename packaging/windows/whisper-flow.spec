@@ -260,6 +260,7 @@ def _cairo_bridge() -> str:
 hidden = collect_submodules("pydantic") + [
     _cairo_bridge(),
     "whisper_flow.hotkey_win",
+    "whisper_flow.keyhook_win",
     "whisper_flow.system_win",
     "whisper_flow.blur_win",
     "whisper_flow.hud_app",

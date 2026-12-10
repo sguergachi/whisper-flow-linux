@@ -1,7 +1,15 @@
-"""Global hotkey detection for Windows, by polling key state.
+"""Global hotkey detection for Windows.
 
-This deliberately does not install a WH_KEYBOARD_LL hook, which is the usual
-way to do this and is the wrong tool in Python.
+The keys come from a key helper process when it is running (keyhook_win):
+it owns the hotkey's keys while the hotkey is held, so Windows never sees
+them down during a dictation and typing does not have to fight them. Every
+workaround below that releases the Windows key, spoils the Start menu or
+infers a release from the rest of the chord is for a hold the helper does
+not own - it failed to start, died, or cannot see the foreground window (an
+elevated one). Then this polls key state, as it always has.
+
+The daemon itself deliberately does not install a WH_KEYBOARD_LL hook,
+which is the usual way to do this and is the wrong tool in Python.
 
 A low-level hook's callback runs on the thread that installed it, and a
 Python callback needs the GIL. Whenever another thread holds it - during
@@ -21,6 +29,7 @@ be missed, which does not matter for push-to-talk.
 import ctypes
 import logging
 import queue
+import sys
 import threading
 import time
 
@@ -144,6 +153,33 @@ VK_ALIASES = {VK_RWIN: NAME_TO_VK["super"]}
 # down for every application on the desktop, with no release ever to come.
 _active_listener = None
 
+# A watched key Windows reports down that the helper does not, for this
+# long, means the helper is not seeing the keyboard: its hook was removed,
+# or the foreground runs elevated and the hook is not called for it. The
+# listener reads key state itself until the helper reports again.
+HOOK_BLIND_AFTER_S = 0.25
+# A helper that exits is started again, this long apart and this many times
+# per listener: enough for a one-off crash, not a loop that never stops.
+HOOK_RESTART_AFTER_S = 5.0
+HOOK_RESTARTS = 5
+
+
+def hook_owns_hold() -> bool:
+    """True while the hotkey being held is owned by the key helper.
+
+    Windows then has none of its keys down, so typing needs no modifier
+    handling at all and a paste is a plain Ctrl+V.
+    """
+    return _listener_hook_owns(_active_listener)
+
+
+def _listener_hook_owns(listener) -> bool:
+    owns = getattr(listener, "hook_owns_hold", None)
+    try:
+        return bool(owns and owns())
+    except Exception:
+        return False
+
 
 def held_combination():
     """VKs of the push-to-talk being held right now.
@@ -156,6 +192,8 @@ def held_combination():
     if listener is None:
         return None
     try:
+        if _listener_hook_owns(listener):
+            return frozenset()      # nothing of ours is down in Windows
         return listener.triggered_keys()
     except Exception:
         return None
@@ -181,6 +219,8 @@ def adopt_super_release() -> bool:
     if listener is None:
         return False
     try:
+        if _listener_hook_owns(listener):
+            return False            # the Windows key is not down in Windows
         return listener.adopt_super_release()
     except Exception:
         return False
@@ -214,6 +254,16 @@ class WinHotkeyListener:
         # Whether a released key has been seen up since, which is the only
         # thing that makes a second release worth sending.
         self._super_came_back = False
+        # The key helper (keyhook_win), and whether the hold now firing is
+        # one it owns. Decided at the press, for the whole hold: switching
+        # sources halfway through would read its owned keys as released.
+        self._hook = None
+        self._hook_hold = False
+        self._hook_blind_since = None
+        self._hook_blind = False
+        self._hook_seen_change = 0.0
+        self._hook_restarts = 0
+        self._hook_gone_at = None
 
     @staticmethod
     def parse_keys(key_string: str) -> frozenset:
@@ -247,9 +297,103 @@ class WinHotkeyListener:
         return bool(self._running and self._thread and self._thread.is_alive())
 
     def status_snapshot(self) -> dict:
-        return {"backend": "windows-poll", "alive": self.is_alive(),
+        backend = "windows-hook" if self._hook_usable() else "windows-poll"
+        return {"backend": backend, "alive": self.is_alive(),
                 "held": len(self._press_triggered),
                 "callbacks_pending": self._callbacks.qsize()}
+
+    def hook_owns_hold(self) -> bool:
+        return bool(self._press_triggered and self._hook_hold)
+
+    def _hook_usable(self) -> bool:
+        hook = self._hook
+        return bool(hook is not None and hook.usable()
+                    and not self._hook_blind)
+
+    def _start_hook(self) -> None:
+        """Start the key helper. Polling covers the keys until it is up."""
+        if sys.platform != "win32":
+            return          # a hook needs Windows; the tests stub the rest
+        try:
+            from .keyhook_win import KeyHook
+        except Exception as e:
+            log.info("[KEYHOOK] no key helper: %s", e)
+            return
+        chords = [keys for keys, _, _ in self._bindings.values() if keys]
+        hook = KeyHook(chords, log=lambda message: log.info("%s", message))
+        if hook.start():
+            self._hook = hook
+
+    def _read_keys(self, watched, get) -> set:
+        """The hotkey keys the user is holding: from the helper, or polled.
+
+        The helper's answer is the user's hands, including the keys it is
+        keeping from Windows. Polled state is Windows' state table, which
+        our own typing writes to - hence the blinding while we inject.
+        """
+        hook = self._hook
+        alive = hook is not None and hook.usable()
+        if self._press_triggered and self._hook_hold:
+            if not alive:
+                # It died under a hold it owned. The keys it owned were
+                # released in Windows, so the state table reads the hold as
+                # over - which ends the dictation rather than stranding it.
+                self._hook_hold = False
+                return set()
+            return set(hook.state)
+        polled = {VK_ALIASES.get(vk, vk)
+                  for vk in watched if get(vk) & HELD_MASK}
+        if alive:
+            held = set(hook.state)
+            # Checked while blind too: it is how the helper is trusted again.
+            if not _suppressed():
+                self._check_hook_sight(polled - held, hook)
+            if not self._hook_blind:
+                return held
+        return polled
+
+    def _revive_hook(self) -> None:
+        """Start the helper again if it went away, between holds only."""
+        hook = self._hook
+        if hook is None or self._press_triggered or not hook.exited():
+            self._hook_gone_at = None
+            return
+        if self._hook_restarts >= HOOK_RESTARTS:
+            return
+        now = time.monotonic()
+        if self._hook_gone_at is None:
+            self._hook_gone_at = now
+            return
+        if now - self._hook_gone_at < HOOK_RESTART_AFTER_S:
+            return
+        self._hook_restarts += 1
+        self._hook_gone_at = None
+        log.info("[KEYHOOK] starting the key helper again (%d of %d)",
+                 self._hook_restarts, HOOK_RESTARTS)
+        self._hook_blind = False
+        hook.start()
+
+    def _check_hook_sight(self, unseen: set, hook) -> None:
+        """Notice when Windows has a key down the helper never heard of."""
+        now = time.monotonic()
+        if hook.changed_at > self._hook_seen_change:
+            # The helper is hearing the keyboard again.
+            self._hook_seen_change = hook.changed_at
+            if self._hook_blind:
+                log.info("[KEYHOOK] the key helper sees the keyboard again")
+            self._hook_blind = False
+            self._hook_blind_since = None
+        if not unseen:
+            self._hook_blind_since = None
+            return
+        if self._hook_blind_since is None:
+            self._hook_blind_since = now
+        elif (not self._hook_blind
+              and now - self._hook_blind_since >= HOOK_BLIND_AFTER_S):
+            self._hook_blind = True
+            log.info("[KEYHOOK] Windows has keys down the key helper did not "
+                     "see (an elevated window in front?); reading key state "
+                     "until it hears the keyboard again")
 
     def triggered_keys(self) -> frozenset:
         """Every key of every binding currently firing."""
@@ -264,6 +408,7 @@ class WinHotkeyListener:
         global _active_listener
         _active_listener = self
         self._running = True
+        self._start_hook()
         self._dispatch_thread = threading.Thread(
             target=self._dispatch_loop, daemon=True,
             name="whisper-flow-hotkey-dispatch",
@@ -314,13 +459,16 @@ class WinHotkeyListener:
         while self._running:
             try:
                 # Our own injected input is in the state table too. Reading it
-                # while typing is how a held hotkey looked released.
-                if _suppressed():
+                # while typing is how a held hotkey looked released. A hold
+                # the helper owns is read from the helper, which ignores our
+                # input, so it needs no blinding.
+                if _suppressed() and not self.hook_owns_hold():
                     time.sleep(self._poll_interval)
                     continue
-                physical = {VK_ALIASES.get(vk, vk)
-                            for vk in watched if get(vk) & HELD_MASK}
-                self._keep_super_out(physical)
+                physical = self._read_keys(watched, get)
+                self._revive_hook()
+                if not self.hook_owns_hold():
+                    self._keep_super_out(physical)
                 down = physical | self._synthetic_down
                 super_vk = NAME_TO_VK["super"]
                 if super_vk in down and super_vk not in previous:
@@ -339,6 +487,11 @@ class WinHotkeyListener:
                     continue
                 # Escape is tracked beside the bindings, not among them: it
                 # must fire even while a push-to-talk combination is held.
+                # Never while we are injecting: closing the Start menu sends
+                # an Escape of our own.
+                if _suppressed():
+                    time.sleep(self._poll_interval)
+                    continue
                 esc_down = bool(get(esc) & HELD_MASK)
                 if esc_down and not esc_was_down and self.escape_callback:
                     self._callbacks.put(("escape", "press", self.escape_callback))
@@ -401,6 +554,8 @@ class WinHotkeyListener:
         super_vk = NAME_TO_VK["super"]
         if super_vk not in keys or super_vk not in down:
             return
+        if self.hook_owns_hold():
+            return      # Windows never saw this Windows key stay down
         if self._synthetic_down:
             # The Windows key is out of the state table (see
             # _take_super_out_of_the_hold), so there is nothing left for
@@ -466,12 +621,19 @@ class WinHotkeyListener:
                 # Only arm while keys are going down, or releasing one key of a
                 # larger combination would fall through and fire a smaller one.
                 if name not in self._press_triggered and rising:
+                    if not self._press_triggered:
+                        # Whose hold this is, decided once for all of it.
+                        self._hook_hold = self._hook_usable()
                     self._press_triggered.add(name)
-                    self._spoil_start_menu_if_needed(_keys)
-                    # Before the recording starts, not before the first word
-                    # is typed: from here on the user is going to be speaking
-                    # into an application with the chord still held.
-                    self._take_super_out_of_the_hold(_keys)
+                    if not self._hook_hold:
+                        # The helper released these keys in Windows itself,
+                        # wrapped in the no-op key. Without it, this does.
+                        self._spoil_start_menu_if_needed(_keys)
+                        # Before the recording starts, not before the first
+                        # word is typed: from here on the user is going to
+                        # be speaking into an application with the chord
+                        # still held.
+                        self._take_super_out_of_the_hold(_keys)
                     if cb_press:
                         self._callbacks.put((name, "press", cb_press))
             elif name in self._press_triggered:
@@ -481,6 +643,7 @@ class WinHotkeyListener:
                     # chord left to keep the released Windows key held for.
                     self._synthetic_down.clear()
                     self._super_came_back = False
+                    self._hook_hold = False
                 if NAME_TO_VK["super"] in _keys:
                     # Start opens on release, precisely when triggered_keys
                     # stops containing Super. Keep the check alive briefly.
@@ -576,3 +739,7 @@ class WinHotkeyListener:
         self._press_triggered.clear()
         self._synthetic_down.clear()
         self._super_came_back = False
+        self._hook_hold = False
+        hook, self._hook = self._hook, None
+        if hook is not None:
+            hook.stop()

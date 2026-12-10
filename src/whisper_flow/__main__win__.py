@@ -455,6 +455,14 @@ def main() -> int:
     # Without this a frozen build re-runs the whole program in every worker
     # process it spawns.
     multiprocessing.freeze_support()
+
+    # The key helper (keyhook_win), ahead of everything: it runs a keyboard
+    # hook the whole desktop's input waits on, so it must not pay for GTK or
+    # anything else on its way up.
+    if "--keyhook" in sys.argv:
+        from whisper_flow.keyhook_win import main as keyhook_main
+        return keyhook_main(sys.argv[sys.argv.index("--keyhook"):])
+
     _bootstrap_gtk_runtime()
 
     # Before every other branch: it must not depend on config, a device or

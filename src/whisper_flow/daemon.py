@@ -2026,11 +2026,17 @@ class WhisperFlowDaemon:
         self._backend_engine = self.backend.installed_engine()
         self._use_backend_url(url)
         # Tell the user when a fallback happened
+        # In words anyone knows: the model's name and "your GPU" or "your
+        # CPU". The engine's build name (Vulkan, thread count) is in the log.
+        from .settings_def import model_title
+        title = model_title(started_model)
         if started_model != model:
-            self.notify(f"GPU engine failed — running on CPU with {started_model.replace('ggml-', '')} ({self.backend.engine_summary()})")
+            self.notify(f"Your GPU could not run speech to text, so it is "
+                        f"using your CPU with {title}. It will be slower.")
         else:
-            self.notify(f"Speech model ready ({started_model.replace('ggml-', '')}, "
-                        f"{self.backend.engine_summary()})")
+            self.notify(f"{title} is ready, running on "
+                        f"{self.backend.engine_plain()}")
+        log(f"[BACKEND] {started_model} on {self.backend.engine_summary()}")
 
     def _backend_start(self, model: str | None,
                        allow_download: bool = True) -> str | None:
@@ -2304,7 +2310,7 @@ class WhisperFlowDaemon:
                                         self._backend_model = model
                                         self._backend_engine = self.backend.installed_engine()
                                         self._use_backend_url(url)
-                                        self.notify(f"GPU engine installed in background — now on {self.backend.engine_summary()}")
+                                        self.notify("Your GPU is set up. Speech to text is faster now.")
                                     self.backend.mark_setup_seen()
                                 else:
                                     log("[BACKEND] silent GPU install failed, will offer again later")

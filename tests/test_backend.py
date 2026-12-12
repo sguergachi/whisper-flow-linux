@@ -1406,6 +1406,23 @@ def test_plain_engine_download_goes_to_its_own_directory(
     assert "compatibility" in local_backend.engine_summary()
 
 
+def test_where_speech_runs_is_said_in_words_anyone_knows(local_backend,
+                                                         monkeypatch):
+    """"Vulkan GPU" meant nothing to the people reading it; "your GPU" does.
+
+    The build's own name stays in engine_summary(), for the log and for
+    whoever helps them.
+    """
+    for engine, plain in (("vulkan", "your GPU"), ("cuda12", "your GPU"),
+                          ("cpu-resident", "your CPU"),
+                          ("cpu-plain", "your CPU"), ("cpu", "your CPU")):
+        monkeypatch.setattr(local_backend, "installed_engine",
+                            lambda e=engine: e)
+        assert local_backend.engine_plain() == plain, engine
+        assert local_backend.engine_on_gpu() == (plain == "your GPU")
+    assert "Vulkan" not in local_backend.gpu_upgrade_note()
+
+
 def test_hotkey_path_never_downloads(local_backend, config, monkeypatch):
     """A missing engine/model on Super+Alt must fail fast, not fetch GBs."""
     monkeypatch.setattr(sys, "platform", "win32")

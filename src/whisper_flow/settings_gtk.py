@@ -2022,7 +2022,7 @@ class SettingsWindow(Adw.ApplicationWindow):
                 warn = Gtk.Label(label="Needs GPU")
                 warn.add_css_class("model-warning")
                 warn.set_valign(Gtk.Align.CENTER)
-                warn.set_tooltip_text("Too slow without the GPU engine")
+                warn.set_tooltip_text("Too slow to use until your GPU is set up")
                 row.add_suffix(warn)
             row.add_suffix(self._model_slot(name, item))
             row.connect("activated", self._on_model_row_activated, name)
@@ -2168,10 +2168,23 @@ class SettingsWindow(Adw.ApplicationWindow):
                 str(shared_data_dir()))
         except Exception:
             shared = False
-        label = Gtk.Label(label=f"Runs on {summary}", xalign=1.0)
+        # "Runs on your GPU", not "Vulkan GPU": people know what a GPU is
+        # and that it makes things faster, and nothing more is needed to
+        # read this line. The engine's real name is for whoever helps them,
+        # in the tooltip.
+        on_gpu = self.backend.engine_on_gpu()
+        label = Gtk.Label(label=f"Runs on {self.backend.engine_plain()}",
+                          xalign=1.0)
         label.add_css_class("engine-line")
-        label.set_tooltip_text("The speech engine"
-                               + (", installed for all users" if shared else ""))
+        if on_gpu:
+            tip = "Your graphics card does the speech to text, which makes it fast."
+        else:
+            tip = "Your computer's processor does the speech to text."
+            if self.backend.needs_gpu_upgrade():
+                tip += " Your graphics card could do it much faster."
+        label.set_tooltip_text(
+            f"{tip}\nEngine: {summary}"
+            + (", installed for all users" if shared else ""))
         box.append(label)
         self._engine_label = label
 
@@ -2179,7 +2192,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         if self.backend.needs_gpu_upgrade():
             # The fine print rides on the button. Not filled: the floating
             # Save is the one filled button in the window.
-            button = Gtk.Button(label="Get GPU engine")
+            button = Gtk.Button(label="Use my GPU")
             button.set_tooltip_text(self.backend.gpu_upgrade_note())
             button.connect("clicked", lambda _b: self._start_engine_download())
         elif (sys.platform == "win32" and not shared
@@ -2204,7 +2217,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         """The ring fills, and the row's line says how far, in numbers."""
         percent = int(round(max(0.0, min(1.0, fraction)) * 100))
         if stage == "engine":
-            text = f"Getting the GPU engine · {percent}%"
+            text = f"Setting up your GPU · {percent}%"
         elif fraction <= 0:
             text = "Starting download…"
         else:
@@ -2219,7 +2232,7 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     def _gpu_model_chosen(self, check: Gtk.CheckButton, name: str) -> None:
         if check.get_active() and self.backend.needs_gpu_upgrade():
-            self._toast("Getting the GPU engine for it")
+            self._toast("Setting up your GPU for it")
             self._start_engine_download(name)
 
     def _start_engine_download(self, model: str = "ggml-large-v3-turbo"):
@@ -2269,7 +2282,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             self._refresh_model_rows()
             if err and "cancelled" in err.lower():
                 return          # the slot going back to Download says it
-            self._toast_error("Could not install the GPU engine",
+            self._toast_error("Could not set up your GPU",
                               err or "The download failed.",
                               on_retry=self._start_engine_download)
             return
@@ -3209,7 +3222,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         if self._working:
             return
         # A GPU model is no use on the CPU engine: fetch the engine with it,
-        # in the one download the Get GPU engine button runs.
+        # in the one download the Use my GPU button runs.
         if model in GPU_MODELS and self.backend.needs_gpu_upgrade():
             self._start_engine_download(model)
             return

@@ -186,5 +186,5 @@ def test_the_page_says_what_runs_on_the_gpu_per_model_not_only_turbo():
     assert "engine_summary()" in inspect.getsource(
         settings_gtk.SettingsWindow._engine_suffix)
     row = {"name": PARAKEET_MODEL, "size_mb": 669}
-    assert settings_def.model_details(row, on_cpu=True).endswith("· CPU")
+    assert settings_def.model_details(row, on_cpu=True).endswith("· CPU only")
     assert "CPU" not in settings_def.model_details(row)

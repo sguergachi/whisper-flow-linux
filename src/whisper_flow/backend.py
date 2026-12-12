@@ -3802,11 +3802,27 @@ class LocalBackend:
                 return f"CPU, {usable_cores()} threads · no GPU engine"
         return f"CPU, {usable_cores()} threads"
 
+    def engine_on_gpu(self) -> bool:
+        """Whether speech runs on the graphics card here."""
+        engine = self.installed_engine()
+        return engine == "vulkan" or engine.startswith("cuda")
+
+    def engine_plain(self) -> str:
+        """Where speech runs, in words anyone knows: 'your GPU' or 'your CPU'.
+
+        For whatever a person reads. People know they have a GPU and that it
+        makes things faster; "Vulkan", "cuBLAS" and a thread count mean
+        nothing to them. engine_summary() keeps those, for the log, the
+        diagnostics and a tooltip someone helping them can ask about.
+        """
+        return "your GPU" if self.engine_on_gpu() else "your CPU"
+
     def gpu_upgrade_note(self) -> str:
-        """What the GPU upgrade means in words, for the Install button."""
+        """What setting up the GPU means, in words, for its button."""
         if sys.platform == "win32":
-            return "1.6GB · needed for large models"
-        return "Builds with the CUDA toolkit · needed for large models"
+            return "A 1.6 GB download. Makes speech to text much faster."
+        return ("Builds the GPU engine with the CUDA toolkit. "
+                "Makes speech to text much faster.")
 
     def describe(self) -> str:
         """One line for the diagnostics report."""

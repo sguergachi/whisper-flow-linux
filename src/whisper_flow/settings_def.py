@@ -357,7 +357,7 @@ def model_details(item: dict, on_cpu: bool = False) -> str:
         parts.append(known[1])
     parts.append(_mb(item["size_mb"]))
     if on_cpu:
-        parts.append("CPU")
+        parts.append("CPU only")
     return " · ".join(parts)
 
 

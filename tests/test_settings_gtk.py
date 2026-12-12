@@ -637,6 +637,15 @@ elif scenario == "model_rows":
     assert not any(x.get_label() == "Engine" for x in speech), (
         "the engine is a row in the list of models again")
 
+    # Where speech runs, in plain words: "your GPU", never the engine's
+    # build name.
+    assert any(x.get_label() in ("Runs on your GPU", "Runs on your CPU")
+               for x in speech), [x.get_label() for x in speech]
+    for x in speech:
+        text = x.get_label() or ""
+        assert not any(word in text for word in ("Vulkan", "threads", "CUDA",
+                                                 "cuBLAS")), text
+
     # Recommended is part of what to choose by: the row's own line. Which
     # model that is depends on the machine (Turbo only with a GPU), so ask.
     for item in w.backend.model_inventory():

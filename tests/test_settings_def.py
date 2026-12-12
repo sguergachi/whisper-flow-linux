@@ -296,7 +296,7 @@ def test_models_are_listed_by_name_not_by_file():
     assert (settings_def.model_details(turbo)
             == "Recommended · Multilingual · 1.6 GB")
     # The one model off the GPU says so; the rest say nothing about it.
-    assert settings_def.model_details(item, on_cpu=True) == "English · 264 MB · CPU"
+    assert settings_def.model_details(item, on_cpu=True) == "English · 264 MB · CPU only"
 
 
 def test_shortcuts_are_drawn_as_keycaps():

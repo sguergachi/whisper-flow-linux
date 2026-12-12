@@ -341,6 +341,7 @@ def test_looking_for_another_instance_does_not_take_the_mutex():
 
 
 # ----------------------------------------------- what waits for the overlay
+@pytest.mark.real_settings_prewarm
 def test_the_settings_window_waits_for_the_overlay(tmp_path, monkeypatch):
     """Both are GTK processes loading the same runtime off the same disk, and
     the one a first press needs is the overlay."""

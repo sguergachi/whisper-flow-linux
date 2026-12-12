@@ -13,6 +13,30 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "real_settings_prewarm: let WhisperFlowDaemon.prewarm_settings run")
+
+
+@pytest.fixture(autouse=True)
+def block_settings_prewarm(request, monkeypatch):
+    """No daemon built for a test pre-starts the settings window.
+
+    On Windows it does that from a background thread that first waits for
+    the overlay - so it outlived the test that built it, started a real
+    settings process and a watcher thread inside some later test, and that
+    test's patched threading.Thread counted it as its own. A test about the
+    prewarm itself asks for it.
+    """
+    if request.node.get_closest_marker("real_settings_prewarm"):
+        return
+    from whisper_flow.daemon import WhisperFlowDaemon
+
+    monkeypatch.setattr(WhisperFlowDaemon, "prewarm_settings",
+                        lambda self: None)
+
+
 @pytest.fixture(autouse=True)
 def block_real_typing_device(monkeypatch):
     """Unit tests must never inject keys into the developer's desktop."""

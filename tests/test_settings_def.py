@@ -289,8 +289,14 @@ def test_models_are_listed_by_name_not_by_file():
     for name in MODELS:
         assert settings_def.model_title(name) != name.replace("ggml-", ""), name
     item = {"name": "ggml-small.en-q8_0", "size_mb": 264, "ram_mb": 545}
-    assert (settings_def.model_details(item)
-            == "English · 264 MB download · 545 MB RAM")
+    # The row says what to choose by; the figures are in its tooltip.
+    assert settings_def.model_details(item) == "English · 264 MB"
+    turbo = {"name": "ggml-large-v3-turbo", "size_mb": 1624,
+             "recommended": True}
+    assert (settings_def.model_details(turbo)
+            == "Recommended · Multilingual · 1.6 GB")
+    # The one model off the GPU says so; the rest say nothing about it.
+    assert settings_def.model_details(item, on_cpu=True) == "English · 264 MB · CPU"
 
 
 def test_shortcuts_are_drawn_as_keycaps():

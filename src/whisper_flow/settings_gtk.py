@@ -118,6 +118,13 @@ _mark("imports done")
 
 WIDTH, HEIGHT = 920, 720
 PAGE_WIDTH = 580        # the column every page is set in
+# A model row's slot changing what it shows - download, progress, chosen.
+# Short: a crossfade in place is a confirmation, not an event to watch.
+SLOT_FADE_MS = 150
+# The save bar comes up over 220ms and goes in 150: an exit is quicker than
+# an entrance. Gone at once when the keyboard put it away (Ctrl+S, Esc).
+SAVE_BAR_IN_MS = 220
+SAVE_BAR_OUT_MS = 150
 CORNER_RADIUS = 12      # Adwaita's window corner radius
 
 # Every icon this window names, in one place so the frozen build can check
@@ -142,8 +149,9 @@ SECTION_LINES = {
 # latter, and the running-daemon row would have drawn the broken-image glyph.
 # The selftest caught it, which is the whole reason it checks these by name.
 STATUS_ICONS = ("object-select-symbolic", "dialog-warning-symbolic")
-# The copy button beside the version, on the About group.
-ACTION_ICONS = ("edit-copy-symbolic",)
+# The copy button beside the version, on the About group, and the download
+# button in a model row's slot.
+ACTION_ICONS = ("edit-copy-symbolic", "folder-download-symbolic")
 ICON_NAMES = tuple(SECTION_ICONS.values()) + STATUS_ICONS + ACTION_ICONS
 
 CSS = b"""
@@ -166,7 +174,9 @@ CSS = b"""
 
 window.settings headerbar { box-shadow: none; }
 
-/* The sidebar: text and an icon, with a quiet fill for the page you are on. */
+/* The sidebar: four words, and a quiet fill for the page you are on.
+   Nothing on it animates - it is driven by the arrow keys as often as by
+   the mouse, and a selection that fades in reads as lag. */
 .settings-sidebar { background-color: @window_bg_color; }
 .settings-sidebar list.navigation-sidebar { background-color: transparent; }
 .settings-sidebar list.navigation-sidebar > row {
@@ -175,16 +185,23 @@ window.settings headerbar { box-shadow: none; }
     border-radius: 8px;
     margin: 1px 8px;
     color: alpha(currentColor, 0.62);
+    transition: none;
 }
 .settings-sidebar list.navigation-sidebar > row:hover {
-    background-color: alpha(#ffffff, 0.04);
+    background-color: alpha(#ffffff, 0.05);
 }
 .settings-sidebar list.navigation-sidebar > row:selected {
-    background-color: alpha(#ffffff, 0.08);
+    background-color: alpha(#ffffff, 0.10);
     color: #fafafa;
 }
 .sidebar-title { font-weight: 700; }
-.settings-divider { background-color: alpha(#ffffff, 0.07); min-width: 1px; }
+
+/* The page's column: close under the title bar, and room at its foot for
+   the save bar to float over without covering the last row. */
+preferencespage > scrolledwindow > viewport > clamp > box {
+    margin-top: 6px;
+    margin-bottom: 88px;
+}
 
 /* Group titles: small, sentence case, muted but readable (about 7:1 on
    the background, where 45% opacity was under the 4.5:1 floor). */
@@ -194,16 +211,16 @@ preferencespage preferencesgroup > box > box.header label.heading {
     color: #a1a1aa;
 }
 
-/* Except the first on each page, which is the page's name: large, and one
-   line under it on what the page is for. */
+/* Except the first on each page, which is the page's name, and one line
+   under it on what the page is for. */
 preferencespage preferencesgroup.page-header > box > box.header label.heading {
-    font-size: 1.6em;
+    font-size: 1.45em;
     font-weight: 700;
     letter-spacing: -0.02em;
     color: #fafafa;
 }
 preferencespage preferencesgroup.page-header > box > box.header label.dimmed {
-    margin-top: 4px;
+    margin-top: 2px;
 }
 
 /* Cards: one hairline, no shadow, rows divided by the same line. */
@@ -218,36 +235,46 @@ preferencespage list.nested > row:not(:last-child) {
     border-bottom: 1px solid alpha(#ffffff, 0.06);
 }
 preferencespage list.nested { border-top: 1px solid alpha(#ffffff, 0.06); }
+/* Figures that change - a download's percentage, a count - in digits of
+   one width, so the text around them stays put. */
+row .subtitle, .engine-line, .save-count { font-feature-settings: "tnum"; }
 
 /* A white switch has a black knob, or the knob disappears into it. */
 switch:checked > slider { background-color: #0a0a0b; }
 
-/* Badges: outlined and grey; "in use" filled, the warning amber. */
-.model-pill {
-    border-radius: 999px;
-    padding: 1px 8px;
-    font-size: 0.72rem;
-    font-weight: 600;
-    border: 1px solid alpha(#ffffff, 0.16);
-    color: alpha(#ffffff, 0.66);
+/* The model list. Each row's right edge is one 32px slot: a download
+   button, the ring of a download under way, or the check of the model in
+   use. Grey until pointed at, so five rows of buttons are not five calls
+   to action. */
+.model-slot { min-width: 32px; min-height: 32px; }
+button.model-action {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
+    color: #a1a1aa;
 }
-.pill-recommended { }
-.pill-current { background: #ededed; border-color: #ededed; color: #0a0a0b; }
-.pill-gpu { }
-.pill-warning { border-color: alpha(#fbbf24, 0.45); color: #fbbf24; }
-row.model-current { background-color: alpha(#ffffff, 0.03); }
-/* Quieter than the model names they sit beside. */
-button.download { font-weight: 500; padding: 4px 12px; color: #a1a1aa; }
-button.download:hover { color: #fafafa; }
-/* A radio for a model not on disk yet: there, but plainly not ready. */
-checkbutton.not-installed check {
+button.model-action:hover { color: #fafafa; }
+/* A download under way is the one live thing on the page: full white. */
+button.model-stop { color: #fafafa; }
+.model-chosen { color: #fafafa; }
+.model-warning { color: #fbbf24; font-size: 0.87em; font-weight: 500; }
+.engine-line { font-size: 0.87em; color: #a1a1aa; }
+button.quiet-action {
+    min-height: 26px;
+    padding: 0 10px;
+    font-size: 0.87em;
+    font-weight: 500;
     background-color: transparent;
-    box-shadow: inset 0 0 0 1px alpha(#ffffff, 0.22);
+    border: 1px solid alpha(#ffffff, 0.16);
+    border-radius: 8px;
 }
+button.quiet-action:hover { background-color: alpha(#ffffff, 0.06); }
 
-/* The unsaved-changes bar floats over the page, at its foot. */
+/* The unsaved-changes bar floats over the page, at its foot. The margin
+   on every side is room for its shadow inside the revealer, which clips
+   what it holds. */
 .save-bar {
-    margin: 0 0 24px 0;
+    margin: 16px 24px 24px 24px;
     padding: 8px 8px 8px 16px;
     border-radius: 12px;
     background-color: #18181b;
@@ -256,22 +283,19 @@ checkbutton.not-installed check {
 }
 
 /* Motion: quick and quiet. A press answers in 160ms with a slight scale,
-   hover fills fade in 150ms, and nothing is animated that the keyboard
-   drives. Named properties, never "all"; ease-out, never ease-in. */
+   hover fills and colours fade in 150ms, and nothing is animated that the
+   keyboard drives. Named properties, never "all"; ease-out, never ease-in.
+   Transform, opacity and colour only: the Windows build draws with Cairo,
+   in software, where anything that changes layout or blur costs a frame. */
 window.settings button {
     transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1),
-                background-color 150ms ease;
+                background-color 150ms ease,
+                color 150ms ease;
 }
 window.settings button:active { transform: scale(0.97); }
-window.settings list.navigation-sidebar > row,
 window.settings list.boxed-list > row {
     transition: background-color 150ms ease;
 }
-.model-progress { min-width: 110px; }
-/* The model rows build their own title and subtitle, because the badge has
-   to sit beside the name and AdwActionRow has no slot there. This is the
-   one thing the row would otherwise have done for us. */
-.model-subtitle { font-size: 0.9em; }
 /* The device list, not the row: the row stays the width of the page and
    ellipsizes the one name it shows, while the popup you open to compare
    names is wide enough to read them. 520px is a long Windows device name
@@ -305,10 +329,14 @@ window.settings list.boxed-list > row {
     border: 1px solid alpha(#ffffff, 0.14);
 }
 .hotkey-hint { opacity: 0.55; }
-/* Listening: an edge of its own, not just a hover-like fill. */
-row.hotkey-row.capturing {
+/* Listening: an edge of its own, not just a hover-like fill. The fill and
+   the edge come in together, over 150ms; they go at once, because what ends
+   a capture is a key press. */
+window.settings list.boxed-list > row.hotkey-row { transition: none; }
+window.settings list.boxed-list > row.hotkey-row.capturing {
     background-color: alpha(#ffffff, 0.06);
     box-shadow: inset 0 0 0 1px alpha(#ffffff, 0.45);
+    transition: background-color 150ms ease, box-shadow 150ms ease;
 }
 .daemon-bad { color: #f87171; }
 """
@@ -953,12 +981,25 @@ class _DirtyBanner:
     def __init__(self, revealer: Gtk.Revealer, label: Gtk.Label):
         self._revealer = revealer
         self._label = label
+        self.instant = False
 
     def set_title(self, title: str) -> None:
         self._label.set_text(title)
 
     def set_revealed(self, revealed: bool) -> None:
-        self._revealer.set_reveal_child(bool(revealed))
+        revealed = bool(revealed)
+        if revealed == self._revealer.get_reveal_child():
+            return
+        # Up a little slower than it goes away, and not animated at all when
+        # a key sent it (Ctrl+S, Esc): the keyboard is the fast path, and
+        # motion on it reads as lag.
+        if revealed:
+            duration = SAVE_BAR_IN_MS
+        else:
+            duration = 0 if self.instant else SAVE_BAR_OUT_MS
+        self.instant = False
+        self._revealer.set_transition_duration(duration)
+        self._revealer.set_reveal_child(revealed)
 
     def get_revealed(self) -> bool:
         return bool(self._revealer.get_reveal_child())
@@ -984,7 +1025,10 @@ _MIC_METER_LEVEL_GAMMA = 0.55
 _MIC_METER_LEVEL_CEILING = 32767.0
 # ~normal speech peak in int16; quieter mics still show via adaptive gain.
 _MIC_METER_SPEECH_REF = 2500.0
-_MIC_METER_POLL_MS = 50
+# How fast the bar falls back once the voice stops: rising is instant, the
+# way a meter answers a sound, and falling eases off over about this long,
+# so a pause between words does not flicker the bar to nothing.
+_MIC_METER_FALL_S = 0.12
 # "off" means close the stream; None means the platform default input.
 _MIC_METER_OFF = "off"
 
@@ -1016,6 +1060,7 @@ class _MicLevelStrip(Gtk.DrawingArea):
     def __init__(self):
         super().__init__()
         self._level = 0.0
+        self._at = time.monotonic()
         self.set_content_width(160)
         self.set_content_height(14)
         self.set_hexpand(False)
@@ -1023,11 +1068,17 @@ class _MicLevelStrip(Gtk.DrawingArea):
         self.add_css_class("mic-meter")
         self.set_draw_func(self._draw)
 
-    def set_level(self, level: float) -> None:
+    def set_level(self, level: float, instant: bool = False) -> None:
+        import math
         level = max(0.0, min(1.0, float(level)))
-        # Always redraw while testing so a slow decay is visible even when
-        # the step is small.
-        if abs(level - self._level) < 0.002 and level == self._level:
+        now = time.monotonic()
+        if not instant and level < self._level:
+            dt = min(0.25, max(0.0, now - self._at))
+            level = max(level, self._level * math.exp(-dt / _MIC_METER_FALL_S))
+            if level < 0.002:
+                level = 0.0
+        self._at = now
+        if level == self._level:
             return
         self._level = level
         self.queue_draw()
@@ -1058,6 +1109,63 @@ class _MicLevelStrip(Gtk.DrawingArea):
             cr.set_source_rgba(0.98, 0.98, 0.98, 0.92)
             pill(fill)
             cr.fill()
+
+
+class _ProgressRing(Gtk.DrawingArea):
+    """Download progress as a ring the size of the icon it stands in for.
+
+    It sits in the slot the download button left, inside a stop button: the
+    small square in the middle is the stop. A bar beside the row's text was
+    110px wide and pushed the row over; a ring the size of an icon moves
+    nothing. Filled linearly - progress is a measurement, not an animation.
+    """
+
+    SIZE = 18
+
+    def __init__(self):
+        super().__init__()
+        self._fraction = 0.0
+        self.set_content_width(self.SIZE)
+        self.set_content_height(self.SIZE)
+        self.set_halign(Gtk.Align.CENTER)
+        self.set_valign(Gtk.Align.CENTER)
+        self.set_draw_func(self._draw)
+
+    def set_fraction(self, fraction: float) -> None:
+        fraction = max(0.0, min(1.0, float(fraction)))
+        if fraction != self._fraction:
+            self._fraction = fraction
+            self.queue_draw()
+
+    def get_fraction(self) -> float:
+        return self._fraction
+
+    @staticmethod
+    def _draw(area, cr, width: int, height: int) -> None:
+        import math
+        try:
+            color = area.get_color()            # GTK 4.10 and later
+            r, g, b = color.red, color.green, color.blue
+        except Exception:
+            r = g = b = 0.98
+        line = 2.0
+        cx, cy = width / 2, height / 2
+        radius = min(width, height) / 2 - line / 2
+        cr.set_line_width(line)
+        cr.set_source_rgba(r, g, b, 0.18)
+        cr.arc(cx, cy, radius, 0, 2 * math.pi)
+        cr.stroke()
+        if area._fraction > 0:
+            import cairo
+            cr.set_line_cap(cairo.LINE_CAP_ROUND)
+            cr.set_source_rgba(r, g, b, 0.95)
+            start = -math.pi / 2
+            cr.arc(cx, cy, radius, start, start + 2 * math.pi * area._fraction)
+            cr.stroke()
+        side = 6.0
+        cr.set_source_rgba(r, g, b, 0.95)
+        cr.rectangle(cx - side / 2, cy - side / 2, side, side)
+        cr.fill()
 
 
 class _HotkeyRow(Adw.ActionRow):
@@ -1203,9 +1311,13 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._mic_meter_stop = threading.Event()
         self._mic_meter_thread: threading.Thread | None = None
         self._model_checks: dict[str, Gtk.CheckButton] = {}
-        self._download_buttons: dict[str, Gtk.Button] = {}
-        self._cancel_buttons: dict[str, Gtk.Button] = {}
-        self._progress_bars: dict[str, Gtk.ProgressBar] = {}
+        self._model_rows: dict[str, Adw.ActionRow] = {}
+        self._model_slots: dict[str, Gtk.Stack] = {}
+        self._model_rings: dict[str, "_ProgressRing"] = {}
+        self._model_items: dict[str, dict] = {}
+        self._downloading_keys: set[str] | None = None
+        self._progress_pending = None
+        self._engine_button = None
         self._download_cancel: threading.Event | None = None
         self._downloading_model: str | None = None
         self._last_toast_title = ""
@@ -1544,7 +1656,8 @@ class SettingsWindow(Adw.ApplicationWindow):
         # Left, on the same edge as the pages under it, not centred over them.
         title = Gtk.Label(label="Whisper Flow", xalign=0.0)
         title.add_css_class("sidebar-title")
-        title.set_margin_start(18)
+        # On the same left edge as the words in the list under it.
+        title.set_margin_start(13)
         side_header.pack_start(title)
         side_header.set_title_widget(Gtk.Box())
         side.add_top_bar(side_header)
@@ -1584,6 +1697,10 @@ class SettingsWindow(Adw.ApplicationWindow):
         dirty = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         dirty.add_css_class("save-bar")
         self._dirty_label = Gtk.Label(xalign=0.0)
+        self._dirty_label.add_css_class("save-count")
+        # Wide enough for "12 unsaved changes": the bar is centred, and a
+        # label sized to its text moved Save sideways as the count changed.
+        self._dirty_label.set_width_chars(18)
         self._dirty_label.set_hexpand(True)
         self._dirty_label.set_margin_end(24)
         dirty.append(self._dirty_label)
@@ -1605,10 +1722,11 @@ class SettingsWindow(Adw.ApplicationWindow):
         # Ctrl+S regardless, because the bar is only reachable by mouse
         # and this is a window people close by keyboard. Escape discards.
         save_action = Gio.SimpleAction.new("save", None)
-        save_action.connect("activate", lambda *_: self._on_save())
+        save_action.connect("activate", lambda *_: self._by_key(self._on_save))
         self.add_action(save_action)
         cancel_action = Gio.SimpleAction.new("cancel", None)
-        cancel_action.connect("activate", lambda *_: self._on_cancel())
+        cancel_action.connect("activate",
+                              lambda *_: self._by_key(self._on_cancel))
         self.add_action(cancel_action)
         app = self.get_application()
         if app is not None:
@@ -1645,13 +1763,21 @@ class SettingsWindow(Adw.ApplicationWindow):
                             lambda *_: self._follow_stack())
         self._follow_stack()
 
+    def _by_key(self, action) -> None:
+        """Run a save-bar action the keyboard asked for: the bar goes at once."""
+        self._banner.instant = True
+        try:
+            action()
+        finally:
+            self._banner.instant = False
+
     def _sidebar_row(self, section: str, name: str) -> Gtk.ListBoxRow:
+        # Words only. Four icons drawn at four different weights - a wide
+        # keyboard, a loudspeaker standing for speech - added noise and no
+        # information to a list of four words.
         row = Gtk.ListBoxRow()
         row._wf_page = name
-        box = Gtk.Box(spacing=12)
-        box.append(Gtk.Image.new_from_icon_name(SECTION_ICONS[section]))
-        box.append(Gtk.Label(label=section, xalign=0.0))
-        row.set_child(box)
+        row.set_child(Gtk.Label(label=section, xalign=0.0))
         self._sidebar_rows[name] = row
         return row
 
@@ -1660,6 +1786,11 @@ class SettingsWindow(Adw.ApplicationWindow):
             self._stack.set_visible_child_name(row._wf_page)
 
     def _follow_stack(self) -> None:
+        # A mic test is for the page it is on. Leaving the page leaves the
+        # microphone open otherwise, with nothing on screen saying so.
+        if (self._stack.get_visible_child_name() != "dictation"
+                and getattr(self, "_mic_meter_active", False)):
+            self._stop_mic_test()
         row = self._sidebar_rows.get(self._stack.get_visible_child_name() or "")
         if row is not None and self._sidebar.get_selected_row() is not row:
             self._sidebar.select_row(row)
@@ -1823,187 +1954,222 @@ class SettingsWindow(Adw.ApplicationWindow):
         page = Adw.PreferencesPage()
         # With no model yet, the page's own line says what to do, rather than
         # a second line floating in a block of its own under it.
-        page.add(self._page_header(
-            section, None if self._current_model else
-            "No model yet. Download one below to start dictating."))
+        self._speech_header = self._page_header(
+            section, None if self._current_model else self._NO_MODEL_LINE)
+        page.add(self._speech_header)
 
-        # Say which one is in use, in words. A checked radio is easy to miss
-        # among five rows, and says nothing at all when none is checked -
-        # which is what a machine with no model downloaded yet looks like.
+        # One list of choices, and what they run on in its header.
         #
-        # The "in use" badge says it once a model is here, so the words are
-        # only for when none is - the one case a badge cannot cover. No
-        # title: the page is already called Speech.
-        model_group = Adw.PreferencesGroup()
-        page.add(model_group)
-        model_group.add(self._engine_row())
+        # The engine used to be the first row of this list: a status sitting
+        # in a list of choices, with no radio, its text at a different left
+        # edge from every model name under it. It is a fact about the whole
+        # list, so it is said once, where the list is named - and the page
+        # still answers which engine will run the model (an NVIDIA machine
+        # on the CPU build looked exactly like one doing the right thing).
+        group = Adw.PreferencesGroup(title="Model")
+        group.set_header_suffix(self._engine_suffix())
+        page.add(group)
+        self._model_group = group
+        self._model_rows = {}
+        self._model_slots = {}
+        self._model_rings = {}
+        self._model_items = {}
 
-        group_leader = None
-        for item in self.backend.model_inventory():
+        items = self.backend.model_inventory()
+        any_gpu = any(item["accelerated"] for item in items)
+        leader = None
+        for item in items:
             name = item["name"]
-            # No title or subtitle on the row: they are built below and put in
-            # as a prefix instead.
-            #
-            # The badge belongs immediately after the name - it answers which
-            # model to pick, so it has to be read as part of the name rather
-            # than found at the far side of the row - and AdwActionRow has no
-            # slot there. It was Pango markup for a while, which does reach
-            # that spot but cannot be a pill: markup paints its background to
-            # the text's logical extents and has neither padding nor a corner
-            # radius, so it read as clipped no matter how much the run was
-            # padded out. A real widget has both, and the only way to place
-            # one beside the name is to own that part of the row.
-            row = Adw.ActionRow()
-            if item["current"]:
-                row.add_css_class("model-current")
-            names = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
-            names.set_valign(Gtk.Align.CENTER)
-            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            line.append(Gtk.Label(label=settings_def.model_title(name),
-                                  xalign=0.0))
-            if item["recommended"]:
-                pill = Gtk.Label(label="recommended")
-                pill.add_css_class("model-pill")
-                pill.add_css_class("pill-recommended")
-                pill.set_valign(Gtk.Align.CENTER)
-                line.append(pill)
-            names.append(line)
-            subtitle = Gtk.Label(label=settings_def.model_details(item),
-                                 xalign=0.0)
-            subtitle.add_css_class("dim-label")
-            subtitle.add_css_class("model-subtitle")
-            # Wraps rather than widening the card: unwrapped, this line set
-            # the page's width, and Speech sat wider than every other page.
-            subtitle.set_wrap(True)
-            names.append(subtitle)
+            # A row is a model: its name, one line on what to choose it by,
+            # and one fixed slot at the right edge that holds the one thing
+            # the row can do - download, show progress, or say it is the
+            # chosen one. Badges for "recommended", "GPU" on every row and
+            # "in use" beside a checked radio said the same things twice, in
+            # four styles, at three different places along the row.
+            row = Adw.ActionRow(title=settings_def.model_title(name))
+            row.add_css_class("model-row")
 
+            # The choice is still a radio group - _selected_model, Save and
+            # the daemon watcher all speak in it - but it is not drawn. The
+            # check in the slot is what says which model is chosen, so the
+            # rows keep one left edge, and a model that is not on disk has
+            # no radio to refuse a click with.
             check = Gtk.CheckButton()
-            if group_leader is None:
-                group_leader = check
+            if leader is None:
+                leader = check
             else:
-                check.set_group(group_leader)
+                check.set_group(leader)
             if name == self._current_model:
                 check.set_active(True)
-            if item["gpu_only"] and item["installed"]:
-                # On disk, but nothing to run it on yet: choosing it fetches
-                # the GPU engine.
-                check.connect("toggled", self._gpu_model_chosen, name)
-            if not item["installed"]:
-                check.add_css_class("not-installed")
-                # Stay visible but refuse the choice: an insensitive radio is
-                # so dim on dark theme it looks like the row has none. The
-                # refusal explains itself and offers the download, because a
-                # radio that silently snaps back reads as "it will not let me
-                # pick this model" (0.4.354 report, medium).
-                check.connect("toggled", self._offer_download, name)
-            # One prefix holding both, in the order they are to appear.
-            #
-            # Two add_prefix calls put the text to the *left* of the radio and
-            # left every radio at a different distance in: add_prefix prepends
-            # rather than appends, and the prefix area is sized to what is in
-            # it, so each row's radio landed wherever that row's name pushed
-            # it. Packing them here settles the order without depending on
-            # which end add_prefix works from, and one prefix per row is the
-            # same width in every row, so the radios line up again.
-            #
-            # Nothing here expands. The row's own title box is empty and takes
-            # the slack, which is what keeps the suffix pills against the
-            # right-hand edge.
-            content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL,
-                              spacing=12)
-            content.append(check)
-            content.append(names)
-            row.add_prefix(content)
-            # Activatable either way: on an uninstalled row it is the click
-            # target that starts the download rather than a dead row.
-            row.set_activatable_widget(check)
-
-            suffix = Gtk.Box(spacing=6)
-            suffix.set_valign(Gtk.Align.CENTER)
-            # Whether this model runs on the GPU here, and a warning on one
-            # that needs the GPU but would not get it. Per model: "GPU" on a
-            # model the CPU engine runs is the reassurance that hid the whole
-            # problem, and a model that does use the GPU (Parakeet in the
-            # Windows worker) has to say so too.
-            if item["accelerated"] or item["gpu_only"]:
-                pill = Gtk.Label(label="GPU" if item["accelerated"]
-                                 else "needs GPU")
-                pill.add_css_class("model-pill")
-                pill.add_css_class("pill-gpu" if item["accelerated"]
-                                   else "pill-warning")
-                pill.set_tooltip_text(
-                    "Runs on the GPU" if item["accelerated"] else
-                    "Too slow without the GPU engine")
-                suffix.append(pill)
-            if item["current"]:
-                pill = Gtk.Label(label="in use")
-                pill.add_css_class("model-pill")
-                pill.add_css_class("pill-current")
-                suffix.append(pill)
-            if not item["installed"]:
-                button = Gtk.Button(label="Download")
-                button.add_css_class("flat")
-                button.add_css_class("download")
-                button.connect("clicked",
-                               lambda _b, m=name: self._start_download(m))
-                self._download_buttons[name] = button
-                suffix.append(button)
-                cancel = Gtk.Button(icon_name="window-close-symbolic")
-                cancel.add_css_class("flat")
-                cancel.set_tooltip_text("Cancel download")
-                cancel.set_visible(False)
-                cancel.connect("clicked",
-                               lambda _b, m=name: self._cancel_download(m))
-                self._cancel_buttons[name] = cancel
-                suffix.append(cancel)
-                bar = Gtk.ProgressBar()
-                bar.add_css_class("model-progress")
-                bar.set_visible(False)
-                self._progress_bars[name] = bar
-                suffix.append(bar)
-            row.add_suffix(suffix)
-
+            check.connect("toggled", self._on_model_toggled, name)
             self._model_checks[name] = check
-            model_group.add(row)
 
+            if item["gpu_only"] and not item["accelerated"]:
+                # The one badge left: a warning, which is an exception, and
+                # the only thing on the page in colour.
+                warn = Gtk.Label(label="Needs GPU")
+                warn.add_css_class("model-warning")
+                warn.set_valign(Gtk.Align.CENTER)
+                warn.set_tooltip_text("Too slow without the GPU engine")
+                row.add_suffix(warn)
+            row.add_suffix(self._model_slot(name, item))
+            row.connect("activated", self._on_model_row_activated, name)
+
+            self._model_rows[name] = row
+            self._update_model_row(item, any_gpu)
+            group.add(row)
+
+        self._sync_model_slots()
         self._add_field_groups(page, section)
         return self._even(page)
 
-    def _engine_row(self) -> Gtk.Widget:
-        """What the models above will actually run on, and how to improve it.
+    _NO_MODEL_LINE = "No model yet. Download one below to start dictating."
 
-        The page listed five models and never said which engine would run
-        them, so a machine with an NVIDIA card could download the GPU model,
-        run it on the bundled CPU engine, and look exactly like a machine
-        doing the right thing while taking twenty seconds a sentence. The
-        engine is the other half of the answer, so it goes above the models
-        rather than in a diagnostics report nobody opens.
+    def _model_slot(self, name: str, item: dict) -> Gtk.Stack:
+        """The fixed place at a row's right edge: download, progress, chosen.
+
+        One Stack, the same size whatever it shows, so nothing on the row
+        moves when a download starts or ends. The text button used to become
+        a cancel button and a 110px bar in its place, which pushed the rest
+        of the row over and could wrap its subtitle onto a second line.
         """
-        row = Adw.ActionRow(title="Engine")
+        slot = Gtk.Stack()
+        slot.add_css_class("model-slot")
+        slot.set_hhomogeneous(True)
+        slot.set_vhomogeneous(True)
+        slot.set_valign(Gtk.Align.CENTER)
+        slot.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        slot.set_transition_duration(SLOT_FADE_MS)
+
+        slot.add_named(Gtk.Box(), "none")
+
+        chosen = Gtk.Image.new_from_icon_name("object-select-symbolic")
+        chosen.add_css_class("model-chosen")
+        chosen.set_tooltip_text("In use")
+        slot.add_named(chosen, "chosen")
+
+        download = Gtk.Button(icon_name="folder-download-symbolic")
+        download.add_css_class("flat")
+        download.add_css_class("circular")
+        download.add_css_class("model-action")
+        download.set_valign(Gtk.Align.CENTER)
+        download.set_halign(Gtk.Align.CENTER)
+        download.set_tooltip_text(
+            f"Download {settings_def.model_title(name)}, "
+            f"{settings_def._mb(item['size_mb'])}")
+        download.update_property([Gtk.AccessibleProperty.LABEL],
+                                 [f"Download {settings_def.model_title(name)}"])
+        download.connect("clicked", lambda _b, m=name: self._start_download(m))
+        slot.add_named(download, "download")
+
+        # The ring is the stop button: the square in its middle says so.
+        ring = _ProgressRing()
+        stop = Gtk.Button()
+        stop.set_child(ring)
+        stop.add_css_class("flat")
+        stop.add_css_class("circular")
+        stop.add_css_class("model-action")
+        stop.add_css_class("model-stop")
+        stop.set_valign(Gtk.Align.CENTER)
+        stop.set_halign(Gtk.Align.CENTER)
+        stop.set_tooltip_text("Stop download")
+        stop.update_property([Gtk.AccessibleProperty.LABEL], ["Stop download"])
+        stop.connect("clicked", lambda _b, m=name: self._cancel_download(m))
+        slot.add_named(stop, "progress")
+
+        self._model_slots[name] = slot
+        self._model_rings[name] = ring
+        return slot
+
+    def _update_model_row(self, item: dict, any_gpu: bool) -> None:
+        """Put one inventory entry onto its row, in place."""
+        name = item["name"]
+        row = self._model_rows.get(name)
+        if row is None:
+            return
+        self._model_items[name] = item
+        if name not in (self._downloading_keys or ()):
+            row.set_subtitle(settings_def.model_details(
+                item, on_cpu=any_gpu and not item["accelerated"]))
+        # The figures nobody chooses by, for whoever wants them.
+        row.set_tooltip_text(settings_def.model_sizes(item))
+        # On disk: the whole row chooses it. Not on disk: the download
+        # button is the one thing to press, and a click anywhere else on
+        # the row does not start a 1.6 GB download.
+        row.set_activatable(bool(item["installed"]))
+        if item["installed"]:
+            row.remove_css_class("not-installed")
+        else:
+            row.add_css_class("not-installed")
+
+    def _sync_model_slots(self) -> None:
+        """Show in every slot what that row can do right now."""
+        busy = self._downloading_keys or set()
+        for name, slot in self._model_slots.items():
+            item = self._model_items.get(name, {})
+            check = self._model_checks.get(name)
+            if name in busy:
+                page = "progress"
+            elif not item.get("installed"):
+                page = "download"
+            elif check is not None and check.get_active():
+                page = "chosen"
+            else:
+                page = "none"
+            if slot.get_visible_child_name() != page:
+                slot.set_visible_child_name(page)
+            download = slot.get_child_by_name("download")
+            if download is not None:
+                # One download at a time: the others wait, visibly.
+                download.set_sensitive(not self._working)
+        button = getattr(self, "_engine_button", None)
+        if button is not None:
+            button.set_sensitive(not self._working)
+
+    def _on_model_row_activated(self, _row, name: str) -> None:
+        check = self._model_checks.get(name)
+        if check is not None and not check.get_active():
+            check.set_active(True)
+
+    def _on_model_toggled(self, check: Gtk.CheckButton, name: str) -> None:
+        if not check.get_active():
+            return
+        self._sync_model_slots()
+        item = self._model_items.get(name, {})
+        if item.get("gpu_only") and item.get("installed"):
+            # On disk, but nothing to run it on yet: choosing it fetches the
+            # GPU engine.
+            self._gpu_model_chosen(check, name)
+
+    def _engine_suffix(self) -> Gtk.Widget:
+        """What the models run on, and the one action that improves it.
+
+        In the list's header rather than a row of its own: a fact about the
+        whole list, said once, at the level of the list.
+        """
+        box = Gtk.Box(spacing=12)
+        box.set_valign(Gtk.Align.CENTER)
         summary = self.backend.engine_summary()
-        row.set_subtitle(summary)
-
-
         try:
             from .backend import shared_data_dir
             shared = str(self.backend.server_exe).startswith(
                 str(shared_data_dir()))
         except Exception:
             shared = False
-        if shared:
-            row.set_subtitle(summary + " · all users")
+        label = Gtk.Label(label=f"Runs on {summary}", xalign=1.0)
+        label.add_css_class("engine-line")
+        label.set_tooltip_text("The speech engine"
+                               + (", installed for all users" if shared else ""))
+        box.append(label)
+        self._engine_label = label
 
+        self._engine_button = None
         if self.backend.needs_gpu_upgrade():
-            # The fine print rides on the button: in the subtitle it wrapped
-            # the row onto three lines.
-            # Not filled: the floating Save is the one filled button in the
-            # window, and two would compete for the same glance.
-            button = Gtk.Button(label="Install GPU engine")
+            # The fine print rides on the button. Not filled: the floating
+            # Save is the one filled button in the window.
+            button = Gtk.Button(label="Get GPU engine")
             button.set_tooltip_text(self.backend.gpu_upgrade_note())
-            button.set_valign(Gtk.Align.CENTER)
             button.connect("clicked", lambda _b: self._start_engine_download())
-            self._download_buttons["engine"] = button
-            row.add_suffix(button)
         elif (sys.platform == "win32" and not shared
               and not self.backend.resident_available()):
             # Endpoint protection kills user-profile binaries on some
@@ -2012,25 +2178,32 @@ class SettingsWindow(Adw.ApplicationWindow):
             button = Gtk.Button(label="Install for all users")
             button.set_tooltip_text(
                 "Needs admin. Helps if security software blocks the engine")
-            button.set_valign(Gtk.Align.CENTER)
-            button.connect("clicked",
-                           lambda _b: self._install_shared_engine())
-            row.add_suffix(button)
-            cancel = Gtk.Button(icon_name="window-close-symbolic")
-            cancel.add_css_class("flat")
-            cancel.set_valign(Gtk.Align.CENTER)
-            cancel.set_tooltip_text("Cancel download")
-            cancel.set_visible(False)
-            cancel.connect("clicked", lambda _b: self._cancel_download("engine"))
-            self._cancel_buttons["engine"] = cancel
-            row.add_suffix(cancel)
-            bar = Gtk.ProgressBar()
-            bar.add_css_class("model-progress")
-            bar.set_visible(False)
-            bar.set_valign(Gtk.Align.CENTER)
-            self._progress_bars["engine"] = bar
-            row.add_suffix(bar)
-        return row
+            button.connect("clicked", lambda _b: self._install_shared_engine())
+        else:
+            return box
+        button.add_css_class("quiet-action")
+        button.set_valign(Gtk.Align.CENTER)
+        box.append(button)
+        self._engine_button = button
+        return box
+
+    def _show_download_progress(self, fraction: float,
+                                stage: str | None = None) -> None:
+        """The ring fills, and the row's line says how far, in numbers."""
+        percent = int(round(max(0.0, min(1.0, fraction)) * 100))
+        if stage == "engine":
+            text = f"Getting the GPU engine · {percent}%"
+        elif fraction <= 0:
+            text = "Starting download…"
+        else:
+            text = f"Downloading · {percent}%"
+        for key in self._downloading_keys or ():
+            ring = self._model_rings.get(key)
+            if ring is not None:
+                ring.set_fraction(fraction)
+            row = self._model_rows.get(key)
+            if row is not None:
+                row.set_subtitle(text)
 
     def _gpu_model_chosen(self, check: Gtk.CheckButton, name: str) -> None:
         if check.get_active() and self.backend.needs_gpu_upgrade():
@@ -2050,23 +2223,11 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._working = True
         self._downloading_model = "engine"
         self._download_cancel = threading.Event()
-        # Progress and cancel show on the engine row and on the model's own
-        # row: chosen from the model list, the engine row has no bar of its
-        # own, and the download ran with nothing on screen.
-        mine = {"engine", model}
-        self._downloading_keys = mine
-        for key, btn in self._download_buttons.items():
-            if key in mine:
-                btn.set_visible(False)
-            else:
-                btn.set_sensitive(False)
-        for key, btn in self._cancel_buttons.items():
-            btn.set_visible(key in mine)
-        for key in mine:
-            bar = self._progress_bars.get(key)
-            if bar:
-                bar.set_visible(True)
-                bar.set_fraction(0.0)
+        # Progress shows on the model's own row, in its slot: the engine has
+        # no row, and the model is what the download is for.
+        self._downloading_keys = {"engine", model}
+        self._sync_model_slots()
+        self._show_download_progress(0.0, "engine")
 
         # The bundled default is base.en. This button is the GPU model,
         # large-v3-turbo, not a faster copy of whatever is already selected.
@@ -2092,21 +2253,13 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._download_cancel = None
         self._downloading_model = None
         self._downloading_keys = None
-        for btn in self._download_buttons.values():
-            btn.set_visible(True)
-            btn.set_sensitive(True)
-        for btn in self._cancel_buttons.values():
-            btn.set_visible(False)
         if not ok:
+            self._refresh_model_rows()
             if err and "cancelled" in err.lower():
-                self._toast("Download cancelled")
-            elif err:
-                self._toast(f"Could not install the GPU engine: {err}")
-            else:
-                self._toast("GPU engine download failed")
-            # Hide stale bars on failure/cancel.
-            for bar in self._progress_bars.values():
-                bar.set_visible(False)
+                return          # the slot going back to Download says it
+            self._toast_error("Could not install the GPU engine",
+                              err or "The download failed.",
+                              on_retry=self._start_engine_download)
             return
         self._rebuild_speech_page()
         self._restart_daemon(toast_start="Installed. Restarting...",
@@ -2369,6 +2522,10 @@ class SettingsWindow(Adw.ApplicationWindow):
         row.add_suffix(meter)
         self._mic_meter = meter
         test = Gtk.Button(label="Test", valign=Gtk.Align.CENTER)
+        # As wide as "Stop" or "Test", whichever it says: the meter beside it
+        # must not jump sideways when a test starts.
+        test.set_size_request(64, -1)
+        test.add_css_class("quiet-action")
         test.connect("clicked", self._on_mic_test_toggle)
         row.add_suffix(test)
         self._mic_test_button = test
@@ -2404,23 +2561,32 @@ class SettingsWindow(Adw.ApplicationWindow):
             self._mic_drawn_level = 0.0
             self._mic_meter_error = None
         if self._mic_meter is not None:
-            self._mic_meter.set_level(0.0)
+            self._mic_meter.set_level(0.0, instant=True)
         self._ensure_mic_meter_thread()
-        if not self._mic_meter_tick_id:
-            self._mic_meter_tick_id = GLib.timeout_add(
-                _MIC_METER_POLL_MS, self._tick_mic_meter)
+        if not self._mic_meter_tick_id and self._mic_meter is not None:
+            # On the frame clock, like the overlay: drawn once per frame the
+            # screen shows, and not at all while the page is not on screen,
+            # rather than on a 50ms timer that stepped at 20fps.
+            self._mic_meter_tick_id = self._mic_meter.add_tick_callback(
+                self._on_mic_frame)
+
+    def _on_mic_frame(self, _widget, _clock) -> bool:
+        if self._tick_mic_meter():
+            return GLib.SOURCE_CONTINUE
+        return GLib.SOURCE_REMOVE
 
     def _stop_mic_test(self) -> None:
         self._mic_meter_active = False
         if self._mic_meter_tick_id:
-            GLib.source_remove(self._mic_meter_tick_id)
+            if self._mic_meter is not None:
+                self._mic_meter.remove_tick_callback(self._mic_meter_tick_id)
             self._mic_meter_tick_id = 0
         with self._mic_meter_lock:
             self._mic_want_device = _MIC_METER_OFF
             self._mic_drawn_level = 0.0
             self._mic_meter_error = None
         if self._mic_meter is not None:
-            self._mic_meter.set_level(0.0)
+            self._mic_meter.set_level(0.0, instant=True)
         if self._mic_test_button is not None:
             self._mic_test_button.set_label("Test")
 
@@ -2740,27 +2906,6 @@ class SettingsWindow(Adw.ApplicationWindow):
                 return name
         return self._current_model or ""
 
-    @staticmethod
-    def _guard_uninstalled(check: Gtk.CheckButton):
-        """Snap a radio on an uninstalled model straight back off."""
-        if check.get_active():
-            check.set_active(False)
-
-    def _offer_download(self, check: Gtk.CheckButton, name: str) -> None:
-        """A click on an uninstalled model fetches it instead of doing nothing.
-
-        The radio still refuses - a model that is not on disk cannot be the
-        current one - but silently snapping back left no way to find out why.
-        Starting the download the row is already offering is what the click
-        meant.
-        """
-        if not check.get_active():
-            return
-        check.set_active(False)
-        self._toast(f"{settings_def.model_title(name)} is not on this machine yet - "
-                    f"downloading it now")
-        self._start_download(name)
-
     # --------------------------------------------------------------- actions
     def _toast(self, message: str, button: str | None = None,
                on_button=None):
@@ -2793,21 +2938,20 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     def _toast_error(self, title: str, detail: str | None = None,
                      on_retry=None) -> None:
-        """Report a failure with Copy error and Retry, and copy it anyway.
+        """Report a failure with Copy error and Retry.
 
         A toast holds one button, which is never enough for an error somebody
         might need to send to a bug tracker and might need to try again.
-        Where libadwaita has a message dialog there is room for both; the
-        details go on the clipboard regardless, so the failure survives even
-        if the dialog is dismissed and whatever else is on the clipboard
-        replaces it. On a libadwaita too old for MessageDialog the toast
-        keeps the single button - Retry when there is something to retry -
-        and the "(details copied to clipboard)" suffix says where the story
-        went.
+        Where libadwaita has a message dialog there is room for both, and the
+        clipboard is left alone: this is an app that pastes, and an error
+        silently replacing what someone was about to paste is a second
+        failure. On a libadwaita too old for MessageDialog the toast keeps
+        the single button - Retry when there is something to retry - so the
+        details go on the clipboard there, and the "(details copied to
+        clipboard)" suffix says where the story went.
         """
         self._last_toast_title = title
         message = detail or title
-        copied = self._copy_text(message)
         self._last_error_dialog = None
         if getattr(Adw, "MessageDialog", None) is not None:
             dialog = Adw.MessageDialog.new(self, title, message)
@@ -2831,6 +2975,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             self._last_error_dialog = dialog
             dialog.present()
             return
+        copied = self._copy_text(message)
         suffix = " (details copied to clipboard)" if copied else ""
         self._toast(f"{title}{suffix}",
                     button="Retry" if on_retry is not None else None,
@@ -2944,6 +3089,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             if phase == "ok":
                 self._current = values
                 self._current_model = model or self._current_model
+                self._refresh_model_rows()
                 self._toast("Saved and restarted.")
                 return
             if phase == "write_failed":
@@ -3027,40 +3173,40 @@ class SettingsWindow(Adw.ApplicationWindow):
         _run_in_background("restart", work, done)
 
     def _cancel_download(self, model: str):
-        """Ask the current download to stop; the button becomes X while downloading."""
+        """Stop the download this row's ring belongs to.
+
+        Said on the row at once, rather than by a toast that queues behind
+        another for every extra click while the download thread finishes the
+        chunk it is in.
+        """
         evt = self._download_cancel
-        keys = getattr(self, "_downloading_keys", None) or {self._downloading_model}
+        keys = self._downloading_keys or {self._downloading_model}
         if evt is None or model not in keys:
             return
         evt.set()
-        self._toast("Cancelling download...")
+        for key in keys:
+            row = self._model_rows.get(key)
+            if row is not None:
+                row.set_subtitle("Stopping…")
+            slot = self._model_slots.get(key)
+            stop = slot.get_child_by_name("progress") if slot else None
+            if stop is not None:
+                stop.set_sensitive(False)
 
     def _start_download(self, model: str):
         if self._working:
             return
         # A GPU model is no use on the CPU engine: fetch the engine with it,
-        # in the one download the Install GPU engine button runs.
+        # in the one download the Get GPU engine button runs.
         if model in GPU_MODELS and self.backend.needs_gpu_upgrade():
             self._start_engine_download(model)
             return
         self._working = True
         self._downloading_model = model
+        self._downloading_keys = {model}
         self._download_cancel = threading.Event()
-        for key, btn in self._download_buttons.items():
-            if key == model:
-                btn.set_visible(False)
-            else:
-                btn.set_sensitive(False)
-        cancel = self._cancel_buttons.get(model)
-        if cancel:
-            cancel.set_visible(True)
-        for key, btn in self._cancel_buttons.items():
-            if key != model:
-                btn.set_visible(False)
-        bar = self._progress_bars.get(model)
-        if bar:
-            bar.set_visible(True)
-            bar.set_fraction(0.0)
+        self._sync_model_slots()
+        self._show_download_progress(0.0)
         cancel_evt = self._download_cancel
 
         def work():
@@ -3081,49 +3227,75 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._download_cancel = None
         self._downloading_model = None
         self._downloading_keys = None
-        for btn in self._download_buttons.values():
-            btn.set_visible(True)
-            btn.set_sensitive(True)
-        for btn in self._cancel_buttons.values():
-            btn.set_visible(False)
-        # Hide the bar for the finished model on failure/cancel; on success
-        # the whole Speech page rebuilds anyway.
-        if not ok:
-            bar = self._progress_bars.get(model)
-            if bar:
-                bar.set_visible(False)
         if ok:
-            # Rebuild so the new model gains a radio and loses the button.
+            # The row takes the model in place, and is chosen: the save bar
+            # that comes up says what is left to do, so no toast says it a
+            # second time from the same corner of the window.
             self._rebuild_speech_page()
-            self._model_checks[model].set_active(True)
-            self._toast(f"{settings_def.model_title(model)} ready. Save to use it")
-        elif err and "cancelled" in err.lower():
-            self._toast("Download cancelled")
-        elif err:
-            self._toast_error(f"Download failed: {err}")
-        else:
-            self._toast("Download failed")
+            if model in self._model_checks:
+                self._model_checks[model].set_active(True)
+            return
+        self._refresh_model_rows()
+        if err and "cancelled" in err.lower():
+            return              # the Download button coming back says it
+        self._toast_error("Download failed", err or "The download failed.",
+                          on_retry=lambda m=model: self._start_download(m))
+
+    def _refresh_model_rows(self) -> bool:
+        """Bring the model rows up to date without replacing them.
+
+        Replacing them moved everything: the page scrolled back to the top,
+        focus was lost, and every row's slot rebuilt under the pointer. The
+        list only changes shape when a model appears or disappears from the
+        catalogue (Parakeet's worker arriving), and only then is a rebuild
+        the answer. False means the rows no longer match and it is.
+        """
+        if not self._model_rows:
+            return False
+        try:
+            items = self.backend.model_inventory()
+        except Exception as e:
+            log(f"[SETTINGS] could not read the models: {e}")
+            return True
+        if [item["name"] for item in items] != list(self._model_rows):
+            return False
+        any_gpu = any(item["accelerated"] for item in items)
+        for item in items:
+            self._update_model_row(item, any_gpu)
+        current = self._model_checks.get(self._current_model or "")
+        if current is not None and not current.get_active():
+            current.set_active(True)
+        self._model_group.set_header_suffix(self._engine_suffix())
+        self._speech_header.set_description(
+            SECTION_LINES["Speech"] if self._current_model
+            else self._NO_MODEL_LINE)
+        for slot in self._model_slots.values():
+            stop = slot.get_child_by_name("progress")
+            if stop is not None:
+                stop.set_sensitive(True)
+        self._sync_model_slots()
+        return True
 
     def _rebuild_speech_page(self, focus: bool = True):
-        """Redraw the Speech page after a download changed what is on disk.
+        """Bring the Speech page up to date after what is on disk changed.
 
-        Every row on this page is replaced by that, and the new ones start
-        empty: the port read 0, "Run the speech engine locally" read off, and
-        the server URL blank - none of which the user touched. _current still
-        held the real values, so Save saw the difference as deliberate and
-        would have written it. What stopped it was the port failing validation
-        at 0, which is why this surfaced as a confusing complaint about a port
-        nobody had edited rather than as local transcription silently turning
-        itself off.
+        In place where the list is the same shape (_refresh_model_rows), which
+        is nearly always. Otherwise the page is built again, and then the
+        rows on it start empty: the port read 0, "Run the speech engine
+        locally" read off, and the server URL blank - none of which the user
+        touched. _current still held the real values, so Save saw the
+        difference as deliberate and would have written it. What stopped it
+        was the port failing validation at 0, which is why this surfaced as a
+        confusing complaint about a port nobody had edited rather than as
+        local transcription silently turning itself off.
 
         Carried across rather than reloaded from config, because a download
         does not discard edits made before it started.
 
-        `focus` is for the callers this follows a click on: a download or an
-        engine install happens on this page and the result belongs in front of
-        the person who pressed the button. The daemon changing model underneath
-        is not a click, and yanking someone off the Hotkeys page to show them
-        a pill they did not ask about is not an improvement.
+        `focus` is for the callers this follows a click on. The daemon
+        changing model underneath is not a click, and yanking someone off the
+        Hotkeys page to show them a model they did not ask about is not an
+        improvement.
 
         Speech lives inside a host box that never leaves the ViewStack, so
         rebuilding swaps only that page's contents. The old approach removed
@@ -3132,12 +3304,11 @@ class SettingsWindow(Adw.ApplicationWindow):
         view switcher on Windows.
         """
         keep = self._values()
+        if self._refresh_model_rows():
+            return
         # The old page's widgets are about to be dropped; holding references
-        # to them means a later download re-enables buttons that are no
-        # longer on screen, and writes progress into a bar nobody can see.
-        self._download_buttons = {}
-        self._cancel_buttons = {}
-        self._progress_bars = {}
+        # to them means a later download writes progress into a ring nobody
+        # can see.
         self._model_checks = {}
 
         host = self._page_hosts.get("speech")
@@ -3153,12 +3324,21 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._apply_values(keep)
 
     def _on_progress(self, stage: str, fraction: float):
-        GLib.idle_add(self._apply_progress, fraction)
+        # One redraw per main-loop turn, however often the download reports.
+        pending = self._progress_pending
+        self._progress_pending = (stage, fraction)
+        if pending is None:
+            GLib.idle_add(self._flush_progress)
+
+    def _flush_progress(self) -> bool:
+        latest, self._progress_pending = self._progress_pending, None
+        if latest is not None and self._working:
+            stage, fraction = latest
+            self._show_download_progress(fraction, stage)
+        return False
 
     def _apply_progress(self, fraction: float):
-        for bar in self._progress_bars.values():
-            if bar.get_visible():
-                bar.set_fraction(fraction)
+        self._show_download_progress(fraction)
 
     def _open_config_folder(self):
         """Open the config dir without blocking the UI on a hung file manager."""

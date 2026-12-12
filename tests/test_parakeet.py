@@ -169,10 +169,22 @@ def test_no_gpu_badge_where_the_windows_worker_runs_on_the_cpu(tmp_path, monkeyp
     assert rows[PARAKEET_MODEL]["vram_mb"] is None
 
 
-def test_the_badge_is_drawn_for_every_model_on_the_gpu_not_only_turbo():
+def test_the_page_says_what_runs_on_the_gpu_per_model_not_only_turbo():
+    """Once for the list, and again only on a model that is the exception.
+
+    A GPU badge on every row said the same thing six times. The list's
+    header names the engine; a model the engine does not run on the GPU
+    (Parakeet on Linux, beside whisper models on CUDA) says "CPU" on its
+    own row, which is where the badge used to be missing.
+    """
     import inspect
 
-    from whisper_flow import settings_gtk
+    from whisper_flow import settings_def, settings_gtk
 
     source = inspect.getsource(settings_gtk)
-    assert 'if item["accelerated"] or item["gpu_only"]:' in source
+    assert 'on_cpu=any_gpu and not item["accelerated"]' in source
+    assert "engine_summary()" in inspect.getsource(
+        settings_gtk.SettingsWindow._engine_suffix)
+    row = {"name": PARAKEET_MODEL, "size_mb": 669}
+    assert settings_def.model_details(row, on_cpu=True).endswith("· CPU")
+    assert "CPU" not in settings_def.model_details(row)

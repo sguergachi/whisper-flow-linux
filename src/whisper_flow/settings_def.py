@@ -340,11 +340,25 @@ def model_title(name: str) -> str:
     return known[0] if known else name.replace("ggml-", "")
 
 
-def model_details(item: dict) -> str:
-    """The model row's subtitle: languages, then download and memory."""
+def model_details(item: dict, on_cpu: bool = False) -> str:
+    """The model row's subtitle: 'Recommended · Multilingual · 1.6 GB'.
+
+    Short on purpose. Download size, VRAM and RAM on every row made five
+    lines of figures nobody compares; the row's tooltip keeps them
+    (model_sizes). `on_cpu` marks the one model that runs on the CPU while
+    the rest of the list runs on the GPU - the exception, said where it
+    applies, rather than a GPU badge repeated on every row that does not.
+    """
+    parts = []
+    if item.get("recommended"):
+        parts.append("Recommended")
     known = _MODEL_NAMES.get(item["name"])
-    sizes = model_sizes(item)
-    return f"{known[1]} · {sizes}" if known else sizes
+    if known:
+        parts.append(known[1])
+    parts.append(_mb(item["size_mb"]))
+    if on_cpu:
+        parts.append("CPU")
+    return " · ".join(parts)
 
 
 # How the hotkey rows draw each key. The saved form stays lower case

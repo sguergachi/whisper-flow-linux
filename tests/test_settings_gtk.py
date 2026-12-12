@@ -608,66 +608,130 @@ elif scenario == "mic_selected":
     # was replaced for in the first place.
     assert all(label.get_ellipsize() == Pango.EllipsizeMode.NONE
                for label, _ in rows())
-elif scenario == "badge":
-    # The recommended badge is a real widget beside the name, not markup in
-    # the title. Markup did reach that spot, and could not be a pill there:
-    # it paints its background to the text's logical extents, with neither
-    # padding nor a corner radius, so it read as clipped. Walk the rows and
-    # find it.
-    def walk(widget):
-        yield widget
-        child = widget.get_first_child()
-        while child is not None:
-            yield from walk(child)
-            child = child.get_next_sibling()
+elif scenario == "model_rows":
+    # A model row is a name, one line to choose it by, and one slot at its
+    # right edge. The page this replaced said "recommended", "GPU" and "in
+    # use" as pills in three places along the row, beside a radio, and its
+    # Download button was a word that changed the row's width.
+    import pathlib
+    models = pathlib.Path(config_dir) / "models"
+    models.mkdir(parents=True, exist_ok=True)
+    for name in ("ggml-large-v3-turbo", "ggml-base.en-q8_0"):
+        (models / f"{name}.bin").write_bytes(b"not a model")
+    w._current_model = "ggml-base.en-q8_0"
+    # A GPU engine already here: choosing Turbo below is only a choice, not
+    # the engine download it starts on a machine without one.
+    w.backend.needs_gpu_upgrade = lambda: False
+    w.backend.install = lambda *a, **k: False
+    rows_before = dict(w._model_rows)
+    w._rebuild_speech_page()
+    # In place: the same rows, brought up to date, not a page built anew
+    # under the pointer.
+    assert w._model_rows == rows_before, "the rows were replaced, not updated"
 
-    labels = [x for x in walk(w) if isinstance(x, Gtk.Label)]
-    badges = [x for x in labels if x.get_label() == "recommended"]
-    assert badges, "no recommended badge anywhere in the window"
-    badge = badges[0]
-    assert badge.has_css_class("model-pill"), (
-        "the badge is not a pill; it cannot be padded or rounded without one")
-    assert badge.has_css_class("pill-recommended")
+    labels = [x for x in _walk(w) if isinstance(x, Gtk.Label)]
+    assert not [x for x in _walk(w) if x.has_css_class("model-pill")], (
+        "a badge is back on the model list")
+    speech = [x for x in _walk(w._page_hosts["speech"])
+              if isinstance(x, Gtk.Label)]
+    assert not any(x.get_label() == "Engine" for x in speech), (
+        "the engine is a row in the list of models again")
 
-    # Beside a name, not off in the suffix box: its nearest label sibling has
-    # to be one of the model names.
-    names = {settings_def.model_title(n) for n in w._model_checks}
-    sibling = badge.get_prev_sibling()
-    assert isinstance(sibling, Gtk.Label) and sibling.get_label() in names, (
-        f"the badge follows {sibling!r}, not a model name")
+    # Recommended is part of what to choose by: the row's own line.
+    turbo = w._model_rows["ggml-large-v3-turbo"]
+    assert turbo.get_subtitle().startswith("Recommended"), turbo.get_subtitle()
 
-    # And no leftover markup in any row title.
-    assert not any("<span" in (x.get_label() or "") for x in labels), (
-        "a title is still carrying Pango markup for the badge")
+    # The radios hold the choice but are not drawn.
+    assert all(c.get_parent() is None for c in w._model_checks.values())
 
-    # The radio comes first, and at the same place in every row.
-    #
-    # Owning the title means owning the order, and add_prefix prepends: two
-    # calls put the text to the left of the radio, and the prefix area is
-    # sized to what is in it, so every row's radio sat wherever that row's
-    # name pushed it. A column of radios at five different offsets.
+    def page(name):
+        return w._model_slots[name].get_visible_child_name()
+    assert page("ggml-base.en-q8_0") == "chosen"
+    assert page("ggml-large-v3-turbo") == "none"
+    assert page("ggml-small.en-q8_0") == "download"
+    assert not w._model_rows["ggml-small.en-q8_0"].get_activatable(), (
+        "a click anywhere on a row would start a download")
+
+    # The whole row chooses a model that is here, and the check follows.
+    w._model_rows["ggml-large-v3-turbo"].activate()
+    assert w._selected_model() == "ggml-large-v3-turbo"
+    assert page("ggml-large-v3-turbo") == "chosen"
+    assert page("ggml-base.en-q8_0") == "none"
+
+    # One column of slots, and a download moves nothing on its row.
     w.present()
     assert pump(lambda: w.get_visible())
-    assert pump(lambda: all(c.get_allocated_width()
-                            for c in w._model_checks.values()),
+    assert pump(lambda: all(s.get_width() for s in w._model_slots.values()),
                 seconds=5.0), "the rows never got a size"
 
-    def left_edge(widget):
+    def bounds(widget):
         ok, rect = widget.compute_bounds(w)
         assert ok, "no bounds for a widget that is on screen"
-        return round(rect.get_x())
+        return (round(rect.get_x()), round(rect.get_y()),
+                round(rect.get_width()), round(rect.get_height()))
 
-    offsets = {name: left_edge(check)
-               for name, check in w._model_checks.items()}
-    assert len(set(offsets.values())) == 1, (
-        f"the radios are at different offsets: {offsets}")
+    edges = {bounds(s)[0] + bounds(s)[2] for s in w._model_slots.values()}
+    assert len(edges) == 1, f"the slots end at different places: {edges}"
+    small = w._model_rows["ggml-small.en-q8_0"]
+    before = (bounds(small), bounds(w._model_slots["ggml-small.en-q8_0"]))
+    w._working = True
+    w._downloading_keys = {"ggml-small.en-q8_0"}
+    w._sync_model_slots()
+    w._show_download_progress(0.42)
+    pump(lambda: False, seconds=0.4)
+    assert page("ggml-small.en-q8_0") == "progress"
+    assert small.get_subtitle() == "Downloading · 42%", small.get_subtitle()
+    assert w._model_rings["ggml-small.en-q8_0"].get_fraction() == 0.42
+    after = (bounds(small), bounds(w._model_slots["ggml-small.en-q8_0"]))
+    assert before == after, f"the download moved the row: {before} -> {after}"
+    # One download at a time, and the others say so.
+    tiny = w._model_slots["ggml-tiny.en-q8_0"].get_child_by_name("download")
+    assert not tiny.get_sensitive()
+elif scenario == "quiet_window":
+    w.present()
+    assert pump(lambda: w.get_visible())
+    revealer = w._dirty_revealer
 
-    # First: to the left of the name it belongs to, not after it.
-    for name, check in w._model_checks.items():
-        label = next(x for x in labels
-                     if x.get_label() == settings_def.model_title(name))
-        assert left_edge(check) < left_edge(label), (
-            f"the radio for {name} sits after its own name")
+    # The save bar comes up slower than it goes, and a key sends it at once.
+    w._rows["live_transcription"].set_active(
+        not w._rows["live_transcription"].get_active())
+    w._refresh_dirty()
+    assert revealer.get_reveal_child()
+    assert revealer.get_transition_duration() == settings_gtk.SAVE_BAR_IN_MS
+    w._on_cancel()                              # the Discard button
+    assert not revealer.get_reveal_child()
+    assert revealer.get_transition_duration() == settings_gtk.SAVE_BAR_OUT_MS
+    w._rows["live_transcription"].set_active(
+        not w._rows["live_transcription"].get_active())
+    w._refresh_dirty()
+    w.activate_action("win.cancel", None)       # Escape
+    assert not revealer.get_reveal_child()
+    assert revealer.get_transition_duration() == 0, (
+        "the bar animated away from a key press")
+    assert w._banner.instant is False, "the next mouse exit would snap"
+
+    # The sidebar is words.
+    for row in w._sidebar_rows.values():
+        assert not [x for x in _walk(row) if isinstance(x, Gtk.Image)]
+
+    # An error dialog leaves the clipboard alone: this app pastes.
+    copied = []
+    w._copy_text = lambda text: copied.append(text) or True
+    w._toast_error("Download failed", "HTTP Error 503")
+    if w._last_error_dialog is not None:
+        assert copied == [], "an error replaced what was on the clipboard"
+        w._last_error_dialog.close()
+
+    # A mic test belongs to its page.
+    def _idle_meter(self):
+        while not self._mic_meter_stop.wait(0.2):
+            pass
+    settings_gtk.SettingsWindow._mic_meter_loop = _idle_meter
+    w._stack.set_visible_child_name("dictation")
+    w._start_mic_test()
+    assert w._mic_meter_active
+    w._stack.set_visible_child_name("general")
+    assert not w._mic_meter_active, "leaving the page left the mic open"
 elif scenario == "version":
     # The build, on screen, where someone writing a bug report can find it.
     # Nowhere in the window said which version it was.
@@ -742,6 +806,20 @@ elif scenario == "mic_meter":
     assert w._tick_mic_meter() is True
     assert abs(w._mic_meter.get_level() - 0.42) < 1e-6, (
         w._mic_meter.get_level())
+    # It rises at once and falls back over a moment: a pause between words
+    # eases the bar down rather than blinking it out.
+    with w._mic_meter_lock:
+        w._mic_drawn_level = 0.0
+    assert w._tick_mic_meter() is True
+    assert 0.0 < w._mic_meter.get_level() <= 0.42, w._mic_meter.get_level()
+    import time as _time
+    for _ in range(2):
+        _time.sleep(0.2)
+        assert w._tick_mic_meter() is True
+    assert w._mic_meter.get_level() < 0.02, w._mic_meter.get_level()
+    # Drawn on the frame clock, not a 50ms timer.
+    import inspect
+    assert "add_tick_callback" in inspect.getsource(w._start_mic_test)
     # Paint tick must not re-read the ComboRow (that freezes the popover).
     # Changing the published device only happens via selection-changed.
     with w._mic_meter_lock:
@@ -1149,23 +1227,17 @@ def test_rebuild_keeps_section_tab_order(tmp_path):
     assert "OK" in result.stdout, result.stderr
 
 
-def test_the_recommended_badge_is_a_pill_beside_the_name(tmp_path):
-    """It was markup for a while, which cannot be padded or rounded.
+def test_a_model_row_is_a_name_a_line_and_one_slot(tmp_path):
+    """The Speech page, calmed down.
 
-    Pango paints a span's background to the logical extents of the text and
-    no further, so the badge sat with its word hard against its own edges
-    however much the run was padded out - it read as clipped. A widget has
-    real padding and a real corner radius; the cost is that the row has to
-    own its title, because AdwActionRow has no slot beside the name.
-
-    Owning the title means owning the order too, which is the part that went
-    wrong: add_prefix prepends, so adding the radio and then the text put the
-    text first, and the prefix area is sized to its contents, so each row's
-    radio ended up wherever that row's name pushed it. This checks where the
-    radios actually land, because the structure was right while the layout
-    was visibly wrong.
+    It said "recommended", "GPU" and "in use" as pills in three places along
+    each row, beside a radio, under an Engine row that sat in the list of
+    choices without being one; Download was a word that set the row's width,
+    and the GPU pill beside it grew into a disc on exactly those rows. Now:
+    the name, one line to choose by, and one fixed slot - download, progress
+    or the check of the model in use - that nothing else moves around.
     """
-    assert _run(tmp_path, "badge").returncode == 0
+    assert _run(tmp_path, "model_rows").returncode == 0
 
 
 def test_the_window_says_which_build_it_is(tmp_path):
@@ -1235,3 +1307,14 @@ def test_the_meter_does_not_skip_alsa_zero_available():
         "\ndef ", 1)[0]
     assert "get_read_available" in helper
     assert "available > 0" in helper
+
+
+def test_the_window_is_quiet_where_it_should_be(tmp_path):
+    """Motion and side effects, kept to what was asked for.
+
+    The save bar goes quicker than it comes and not at all when Escape or
+    Ctrl+S sent it; the sidebar is four words; an error does not overwrite
+    the clipboard of an app whose job is pasting; and a mic test does not
+    outlive the page it was started on.
+    """
+    assert _run(tmp_path, "quiet_window").returncode == 0

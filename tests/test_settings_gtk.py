@@ -696,7 +696,10 @@ elif scenario == "model_rows":
     w._show_download_progress(0.42)
     pump(lambda: False, seconds=0.4)
     assert page("ggml-small.en-q8_0") == "progress"
-    assert small.get_subtitle() == "Downloading · 42%", small.get_subtitle()
+    # The row stays one line; how far is in the ring and under the pointer.
+    assert not small.get_subtitle(), small.get_subtitle()
+    stop = w._model_slots["ggml-small.en-q8_0"].get_child_by_name("progress")
+    assert "42%" in (stop.get_tooltip_text() or ""), stop.get_tooltip_text()
     assert w._model_rings["ggml-small.en-q8_0"].get_fraction() == 0.42
     after = (bounds(small), bounds(w._model_slots["ggml-small.en-q8_0"]))
     assert before == after, f"the download moved the row: {before} -> {after}"
@@ -754,8 +757,7 @@ elif scenario == "quiet_window":
                 assert not row.get_subtitle(), (name, row.get_title(),
                                                 row.get_subtitle())
             if isinstance(row, Adw.PreferencesGroup):
-                assert not row.get_description() or name == "speech", (
-                    name, row.get_description())
+                assert not row.get_description(), (name, row.get_description())
 
     # Page titles stand alone: no line under them restating the sidebar.
     for name in ("hotkeys", "dictation", "general"):

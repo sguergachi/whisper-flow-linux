@@ -1888,10 +1888,9 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     @staticmethod
     def _page_header(section: str, line: str | None = None) -> Adw.PreferencesGroup:
-        """The page's name, large. Nothing under it unless there is something
-        to do: a line restating what the sidebar had just said ("The keys
-        that start and stop dictation") was one more thing to read on every
-        page. The one that stays is the first-run hint on Speech."""
+        """The page's name, large, and nothing under it: a line restating
+        what the sidebar had just said ("The keys that start and stop
+        dictation") was one more thing to read on every page."""
         group = Adw.PreferencesGroup(title=section, description=line or "")
         group.add_css_class("page-header")
         return group
@@ -2026,11 +2025,9 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     def _build_speech_page(self, section: str):
         page = Adw.PreferencesPage()
-        # With no model yet, the page's own line says what to do, rather than
-        # a second line floating in a block of its own under it.
-        self._speech_header = self._page_header(
-            section, None if self._current_model else self._NO_MODEL_LINE)
-        page.add(self._speech_header)
+        # No line under the title, even with no model yet: a list of
+        # models each with a download button says what to do.
+        page.add(self._page_header(section))
 
         # One list of choices, and what they run on in its header.
         #
@@ -2097,8 +2094,6 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._add_field_groups(page, section)
         return self._even(page)
 
-    _NO_MODEL_LINE = "No model yet. Download one below to start dictating."
-
     def _model_slot(self, name: str, item: dict) -> Gtk.Stack:
         """The fixed place at a row's right edge: download, progress, chosen.
 
@@ -2163,10 +2158,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             return
         self._model_items[name] = item
         # One line: the name. What to choose it by - recommended, languages,
-        # size - waits under the pointer; the row's line is only used while
-        # something is happening to it (a download under way).
-        if name not in (self._downloading_keys or ()):
-            row.set_subtitle("")
+        # size - waits under the pointer.
         row.set_tooltip_text(settings_def.model_details(
             item, on_cpu=any_gpu and not item["accelerated"])
             + "\n" + settings_def.model_sizes(item))
@@ -2279,7 +2271,10 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     def _show_download_progress(self, fraction: float,
                                 stage: str | None = None) -> None:
-        """The ring fills, and the row's line says how far, in numbers."""
+        """The ring fills; how far, in numbers, is under the pointer.
+
+        Not a line on the row: the row stays one line, and the ring already
+        says how far along it is."""
         percent = int(round(max(0.0, min(1.0, fraction)) * 100))
         if stage == "engine":
             text = f"Setting up your GPU · {percent}%"
@@ -2291,9 +2286,10 @@ class SettingsWindow(Adw.ApplicationWindow):
             ring = self._model_rings.get(key)
             if ring is not None:
                 ring.set_fraction(fraction)
-            row = self._model_rows.get(key)
-            if row is not None:
-                row.set_subtitle(text)
+            slot = self._model_slots.get(key)
+            stop = slot.get_child_by_name("progress") if slot else None
+            if stop is not None:
+                stop.set_tooltip_text(f"{text}. Click to stop.")
 
     def _gpu_model_chosen(self, check: Gtk.CheckButton, name: str) -> None:
         if check.get_active() and self.backend.needs_gpu_upgrade():
@@ -3285,12 +3281,10 @@ class SettingsWindow(Adw.ApplicationWindow):
             return
         evt.set()
         for key in keys:
-            row = self._model_rows.get(key)
-            if row is not None:
-                row.set_subtitle("Stopping…")
             slot = self._model_slots.get(key)
             stop = slot.get_child_by_name("progress") if slot else None
             if stop is not None:
+                stop.set_tooltip_text("Stopping…")
                 stop.set_sensitive(False)
 
     def _start_download(self, model: str):
@@ -3366,9 +3360,6 @@ class SettingsWindow(Adw.ApplicationWindow):
         if current is not None and not current.get_active():
             current.set_active(True)
         self._model_group.set_header_suffix(self._engine_suffix())
-        self._speech_header.set_description(
-            "" if self._current_model
-            else self._NO_MODEL_LINE)
         for slot in self._model_slots.values():
             stop = slot.get_child_by_name("progress")
             if stop is not None:

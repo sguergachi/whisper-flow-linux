@@ -559,6 +559,7 @@ def _recording(tmp_path, n):
 
 
 def test_the_pill_is_really_on_screen_on_every_press(overlay, tmp_path):
+    first = overlay._process
     for n in range(5):
         level = _recording(tmp_path, n)
         overlay.prepare(level_file=level)
@@ -572,7 +573,10 @@ def test_the_pill_is_really_on_screen_on_every_press(overlay, tmp_path):
         os.unlink(level)
         assert _until(lambda: not _on_screen(hwnd), 5), (
             f"press {n}: the pill stayed up")
-    assert not any("replacing" in m for m in overlay.messages), (
+    # Asked of this supervisor, not of the log: the log function is the
+    # module's, shared by every supervisor in the process, and one left
+    # behind by an earlier test logs its own "replacing it" into this list.
+    assert overlay._process is first and not overlay._replaced, (
         overlay.messages)
 
 

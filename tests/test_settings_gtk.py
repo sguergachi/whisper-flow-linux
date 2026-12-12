@@ -85,6 +85,14 @@ w = settings_gtk.SettingsWindow()
 w.config.config_dir = config_dir
 
 
+def _walk(widget):
+    yield widget
+    child = widget.get_first_child()
+    while child is not None:
+        yield from _walk(child)
+        child = child.get_next_sibling()
+
+
 def pump(until, seconds=10.0):
     \"\"\"Drive the main loop, as the real window has one driving it.
 
@@ -120,7 +128,7 @@ if scenario == "rows_exist":
     for field in settings_def.FIELDS:
         assert field.key in w._rows, f"no row for {field.key}"
 elif scenario == "load":
-    assert w._rows["local_server_port"].get_value() == 8082
+    assert w._rows["max_recording_duration"].get_value() == 300
     assert w._rows["live_transcription"].get_active() is True
     mic = w._rows["mic_device_index"]
     assert mic.get_model().get_string(mic.get_selected()) == "Default"
@@ -220,6 +228,10 @@ elif scenario == "capture_group_switch":
             controller = c
             break
     assert controller is not None, "hotkey row has no key controller"
+    # Keys go nowhere until the row is clicked: Tab still moves focus.
+    assert controller.emit("key-pressed", Gdk.KEY_Tab, 0, 0) is False
+    assert row.get_text() == "super+alt", row.get_text()
+    row.start_capture()
     held = (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
     controller.emit("key-pressed", Gdk.KEY_Control_L, 0,
                     Gdk.ModifierType.CONTROL_MASK)
@@ -230,6 +242,42 @@ elif scenario == "capture_group_switch":
     # recorded chord.
     controller.emit("key-pressed", Gdk.KEY_ISO_Next_Group, 0, 0)
     assert row.get_text() == "ctrl+shift+space", row.get_text()
+elif scenario == "capture_flow":
+    row = w._rows["hotkey_auto_transcribe"]
+    controller = next(c for c in row.observe_controllers()
+                      if isinstance(c, Gtk.EventControllerKey))
+    before = row.get_text()
+    caps = lambda: [x.get_label() for x in _walk(row)
+                    if isinstance(x, Gtk.Label) and x.has_css_class("hotkey-cap")]
+    hints = lambda: [x.get_label() for x in _walk(row)
+                     if isinstance(x, Gtk.Label) and x.has_css_class("hotkey-hint")]
+    assert caps() == ["Ctrl", "Alt", "Space"], caps()
+
+    # Escape puts the old shortcut back.
+    row.emit("activated")
+    assert row.capturing()
+    assert hints() == ["Press keys…"], hints()
+    controller.emit("key-pressed", Gdk.KEY_Control_L, 0, 0)
+    assert row.get_text() == "ctrl"
+    controller.emit("key-pressed", Gdk.KEY_Escape, 0, Gdk.ModifierType.CONTROL_MASK)
+    assert not row.capturing() and row.get_text() == before, row.get_text()
+
+    # A chord, then letting go of every key, ends the capture with it.
+    row.emit("activated")
+    mask = Gdk.ModifierType.CONTROL_MASK
+    controller.emit("key-pressed", Gdk.KEY_Control_L, 0, 0)
+    controller.emit("key-pressed", Gdk.KEY_k, 0, mask)
+    assert row.capturing()
+    controller.emit("key-released", Gdk.KEY_k, 0, mask)
+    controller.emit("key-released", Gdk.KEY_Control_L, 0, mask)
+    assert not row.capturing(), "letting go of every key did not end the capture"
+    assert row.get_text() == "ctrl+k" and caps() == ["Ctrl", "K"], caps()
+
+    # Backspace clears the binding, and the row says so.
+    row.emit("activated")
+    controller.emit("key-pressed", Gdk.KEY_BackSpace, 0, 0)
+    assert not row.capturing() and row.get_text() == ""
+    assert hints() == ["Not set"], hints()
 elif scenario == "cancel":
     # Discard unsaved edits without writing .env or restarting.
     w.present()
@@ -285,7 +333,10 @@ elif scenario == "daemon_moved_on":
     assert w._stack.get_visible_child_name() == "hotkeys"
     assert w._rows["hotkey_transcribe"].get_text() == "ctrl+alt+k"
     subtitle = w._status_row.get_subtitle() or ""
-    assert "4242" in subtitle, f"pid missing from status: {subtitle!r}"
+    assert subtitle == "Running", f"status says {subtitle!r}"
+    # The pid is for debugging, so it is in the tooltip, not the row.
+    tip = w._status_row.get_tooltip_text() or ""
+    assert "4242" in tip, f"pid missing from the status tooltip: {tip!r}"
 elif scenario == "unsaved_model_choice":
     # Same restart, but this time the user has picked a model and not saved
     # it. That choice is theirs and outranks what the daemon is doing.
@@ -387,15 +438,15 @@ elif scenario == "prewarm_rereads":
     # setting hours before anyone opens this.
     #
     # Use the configured directory through the real lookup, just as Save does.
-    assert w._rows["local_server_port"].get_value() == 8082
+    assert w._rows["max_recording_duration"].get_value() == 300
     with open(config_dir + "/.env", "w") as fh:
         # Escaped: this source is a string in the test that runs it, so a bare
         # newline here ends that string rather than reaching the child.
-        fh.write("WHISPER_FLOW_LOCAL_SERVER_PORT=8099\\n")
+        fh.write("WHISPER_FLOW_MAX_RECORDING_DURATION=420\\n")
     w.show_for_click()
-    assert pump(lambda: w._rows["local_server_port"].get_value() == 8099), (
+    assert pump(lambda: w._rows["max_recording_duration"].get_value() == 420), (
         f"the window showed the config as it was when it was built "
-        f"({w._rows['local_server_port'].get_value()}), not as it is now")
+        f"({w._rows['max_recording_duration'].get_value()}), not as it is now")
 elif scenario == "mic_race":
     # Change the selection before the enumeration lands. That window is
     # exactly as long as PortAudio takes to walk four host APIs, which is
@@ -580,7 +631,7 @@ elif scenario == "badge":
 
     # Beside a name, not off in the suffix box: its nearest label sibling has
     # to be one of the model names.
-    names = {n.replace("ggml-", "") for n in w._model_checks}
+    names = {settings_def.model_title(n) for n in w._model_checks}
     sibling = badge.get_prev_sibling()
     assert isinstance(sibling, Gtk.Label) and sibling.get_label() in names, (
         f"the badge follows {sibling!r}, not a model name")
@@ -614,7 +665,7 @@ elif scenario == "badge":
     # First: to the left of the name it belongs to, not after it.
     for name, check in w._model_checks.items():
         label = next(x for x in labels
-                     if x.get_label() == name.replace("ggml-", ""))
+                     if x.get_label() == settings_def.model_title(name))
         assert left_edge(check) < left_edge(label), (
             f"the radio for {name} sits after its own name")
 elif scenario == "version":
@@ -1127,24 +1178,23 @@ def test_the_window_says_which_build_it_is(tmp_path):
     assert "OK" in result.stdout, result.stderr
 
 
-def test_hotkey_rows_guard_set_subtitle_on_entryrow():
-    """EntryRow often has no set_subtitle; ActionRow does.
-
-    An unguarded call raised AttributeError during window construction, so
-    tray → Settings never showed a window. Prefer subtitle when present,
-    tooltip otherwise. Mode help (hold vs tap) must ride that path too —
+def test_hotkey_rows_are_action_rows_that_carry_the_mode():
+    """Not EntryRow: that has no set_subtitle on many libadwaita builds, and
+    an unguarded call once kept the settings window from opening at all.
+    An ActionRow always has one, and the mode help (hold vs tap) rides it -
     without field.help the rows only said "Click, then press the keys".
     """
     source = (Path(__file__).resolve().parents[1]
               / "src/whisper_flow/settings_gtk.py").read_text(encoding="utf-8")
     body = source.split('if field.key.startswith("hotkey_"):', 1)[1]
     body = body.split("\n        row = (", 1)[0]
-    assert "Adw.EntryRow" in body
-    assert 'hasattr(row, "set_subtitle")' in body, (
-        "EntryRow must not call set_subtitle without checking; that crash "
-        "kept the settings window from opening at all")
-    assert "set_tooltip_text" in body
-    assert "field.help" in body
+    assert "_HotkeyRow(field.label, field.help)" in body
+    assert "class _HotkeyRow(Adw.ActionRow):" in source
+
+
+def test_a_shortcut_is_captured_only_after_a_click_and_ends_on_release(tmp_path):
+    result = _run(tmp_path, "capture_flow")
+    assert "OK" in result.stdout, result.stderr
 
 
 def test_windows_frost_clears_the_slab_that_hides_acrylic():

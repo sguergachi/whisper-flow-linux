@@ -45,18 +45,37 @@ SECTIONS = ("Speech", "Hotkeys", "Dictation", "General")
 # description that repeats the rows below it is noise, and said each thing
 # twice.
 GROUP_HELP = {
-    ("Hotkeys", "Shortcuts"): "Click a row, then press the keys. Esc cancels a dictation.",
+    ("Hotkeys", "Shortcuts"): "Click a shortcut, then press the new keys.",
 }
 
 ADVANCED_HELP = ""
 
+# What a collapsed, all-advanced group holds, said on the row itself.
+ADVANCED_SUBTITLES = {
+    "Engine": "Server and decoding, for troubleshooting",
+}
+
+# What the window offers. Not every Config field: a key the window does not
+# show is still read from the .env file, so anything here can go without
+# breaking a setup that relies on it. What is left out, and why:
+#
+#   internal timers   processing lock, watchdog, queue expiry - tuned in the
+#                     code, never a preference
+#   audio plumbing    sample rate, frame size, voice-detection mode - the
+#                     engine wants 16 kHz and the rest is tuned to it
+#   legacy            silence timeout (read by nothing), audio speed (changes
+#                     pitch; Windows ignores it), trim silence
+#   footguns          the daemon switch (off stops the app), the tray backend
+#                     (decided at import, before the config is read)
+#   testing           keep every capture
+#   notification fine print, the local server's port and whether to run it
 FIELDS = (
     # --------------------------------------------------------------- Hotkeys
     # Three bindings, two behaviours. Push-to-talk is hold-to-speak.
     # Auto-transcribe and the spare "command" binding are both single-press
-    # hands-free: tap → speak → silence ends → paste. "Command" used to call
+    # hands-free: tap -> speak -> silence ends -> paste. "Command" used to call
     # a cloud model; that path is gone, so the second key is an extra auto
-    # shortcut — the label says so rather than inventing a third mode.
+    # shortcut - the label says so rather than inventing a third mode.
     Field("hotkey_transcribe", "WHISPER_FLOW_HOTKEY_TRANSCRIBE",
           "Push to talk", "Hotkeys", group="Shortcuts",
           help="Hold to speak, release to paste"),
@@ -65,7 +84,7 @@ FIELDS = (
           help="Tap, then speak. Stops on silence"),
     Field("hotkey_command", "WHISPER_FLOW_HOTKEY_COMMAND",
           "Auto-transcribe (2nd)", "Hotkeys", group="Shortcuts",
-          help="Spare key"),
+          help="Spare key, same as above"),
 
     # ------------------------------------------------------------- Dictation
     Field("mic_device_index", "MIC_DEVICE_INDEX", "Device",
@@ -73,69 +92,40 @@ FIELDS = (
           group="Microphone"),
     Field("keep_mic_hot", "WHISPER_FLOW_KEEP_MIC_HOT",
           "Keep mic ready", "Dictation", "bool",
-          help="Starts instantly",
+          help="Starts recording instantly",
           group="Microphone"),
     Field("smart_voice_amplification",
           "WHISPER_FLOW_SMART_VOICE_AMPLIFICATION",
           "Boost voice", "Dictation", "bool",
+          help="Cleans up and levels quiet speech",
           group="Microphone"),
-    Field("sample_rate", "SAMPLE_RATE", "Sample rate (Hz)", "Dictation",
-          "choice", choices=("8000", "16000", "32000", "48000"),
-          group="Microphone", advanced=True),
-    Field("frame_ms", "WHISPER_FLOW_FRAME_MS", "Audio frame (ms)", "Dictation",
-          "choice", choices=("10", "20", "30"),
-          group="Microphone", advanced=True),
-    Field("vad_mode", "VAD_MODE", "Voice detection",
-          "Dictation", "choice", choices=("0", "1", "2", "3"),
-          group="Microphone", advanced=True),
-    Field("keep_all_captures", "WHISPER_FLOW_KEEP_ALL_CAPTURES",
-          "Keep every capture", "Dictation", "bool",
-          help="For testing",
-          group="Microphone", advanced=True),
 
     Field("live_transcription", "WHISPER_FLOW_LIVE_TRANSCRIPTION",
           "Live typing", "Dictation", "bool",
-          group="While you speak"),
+          help="Types while you speak",
+          group="Typing"),
+    Field("live_interval", "WHISPER_FLOW_LIVE_INTERVAL",
+          "Update interval (s)", "Dictation", "float", 0.3, 5.0,
+          help="Lower is snappier, uses more CPU",
+          group="Typing"),
     Field("lock_on_target", "WHISPER_FLOW_LOCK_ON_TARGET",
           "Lock to starting field", "Dictation", "bool",
           help="Even if you switch windows",
-          group="Where it goes"),
-    Field("live_interval", "WHISPER_FLOW_LIVE_INTERVAL",
-          "Pass interval (s)", "Dictation", "float", 0.3, 5.0,
-          help="Minimum; lower is snappier",
-          group="While you speak"),
-    Field("speedup_audio", "WHISPER_FLOW_SPEEDUP_AUDIO",
-          "Audio speed", "Dictation", "float", 0.5, 3.0,
-          help="Changes pitch",
-          group="While you speak", advanced=True),
-    Field("trim_silence", "WHISPER_FLOW_TRIM_SILENCE",
-          "Trim silence", "Dictation", "bool",
-          help="Faster on long recordings",
-          group="While you speak", advanced=True),
+          group="Typing"),
 
     Field("auto_stop_silence_duration", "WHISPER_FLOW_AUTO_STOP_SILENCE",
-          "Silence before stop (s)", "Dictation", "float", 0.5, 10.0,
-          help="Auto-transcribe",
+          "Silence to stop (s)", "Dictation", "float", 0.5, 10.0,
+          help="Auto-transcribe only",
           group="Stopping"),
-    Field("silence_timeout", "SILENCE_TIMEOUT", "Silence timeout (s)",
-          "Dictation", "float", 0.1, 30.0,
-          help="Legacy",
-          group="Stopping", advanced=True),
     Field("max_recording_duration", "WHISPER_FLOW_MAX_RECORDING_DURATION",
           "Max recording (s)", "Dictation", "float", 60.0, 1800.0,
           group="Stopping"),
 
     # The engine: kept out of sight. Its defaults are what nearly everyone
     # wants, so it sits collapsed at the foot of Dictation.
-    Field("manage_local_server", "WHISPER_FLOW_MANAGE_LOCAL_SERVER",
-          "Run engine locally", "Dictation", "bool",
-          group="Engine", advanced=True),
     Field("local_whisper_url", "WHISPER_FLOW_LOCAL_WHISPER_URL",
           "Server URL", "Dictation",
           help="Empty uses the built-in one",
-          group="Engine", advanced=True),
-    Field("local_server_port", "WHISPER_FLOW_LOCAL_SERVER_PORT",
-          "Port", "Dictation", "int", 1024, 65535,
           group="Engine", advanced=True),
     Field("local_engine_transport", "WHISPER_FLOW_LOCAL_ENGINE_TRANSPORT",
           "Local engine", "Dictation", "choice", choices=("auto", "server"),
@@ -172,34 +162,11 @@ FIELDS = (
 
     # --------------------------------------------------------------- General
     Field("notifications_enabled", "WHISPER_FLOW_NOTIFICATIONS_ENABLED",
-          "Notifications", "General", "bool", group="Notifications"),
-    Field("notification_min_interval", "WHISPER_FLOW_NOTIFICATION_MIN_INTERVAL",
-          "Repeat delay (s)", "General", "float", 0.0, 3600.0,
-          group="Notifications"),
-    Field("notification_timeout", "WHISPER_FLOW_NOTIFICATION_TIMEOUT",
-          "Duration (ms)", "General", "int", 1000, 10000,
-          group="Notifications"),
-
-    Field("daemon_enabled", "WHISPER_FLOW_DAEMON_ENABLED",
-          "Daemon", "General", "bool",
-          help="Runs hotkeys and tray",
-          group="Daemon"),
+          "Notifications", "General", "bool", group="App"),
     Field("logging_enabled", "WHISPER_FLOW_LOGGING_ENABLED",
           "Debug logging", "General", "bool",
           help="Used by Copy log",
-          group="Daemon"),
-    Field("pystray_backend", "PYSTRAY_BACKEND", "Tray backend", "General",
-          "choice", choices=("gtk", "appindicator", "xorg"),
-          group="Daemon", advanced=True),
-    Field("processing_lock_timeout", "WHISPER_FLOW_PROCESSING_LOCK_TIMEOUT",
-          "Lock timeout (s)", "General", "float", 1.0, 30.0,
-          group="Daemon", advanced=True),
-    Field("watchdog_interval", "WHISPER_FLOW_WATCHDOG_INTERVAL",
-          "Watchdog interval (s)", "General", "float", 0.5, 10.0,
-          group="Daemon", advanced=True),
-    Field("queue_request_timeout", "WHISPER_FLOW_QUEUE_REQUEST_TIMEOUT",
-          "Queue expiry (s)", "General", "float", 10.0, 300.0,
-          group="Daemon", advanced=True),
+          group="App"),
 )
 
 
@@ -352,3 +319,59 @@ def model_sizes(item: dict) -> str:
               for mb, kind in ((item.get("vram_mb"), "VRAM"),
                                (item.get("ram_mb"), "RAM")) if mb]
     return text + (" · " + ", ".join(memory) if memory else "")
+
+
+# The names the model list shows. The file names say how each was built
+# (ggml, q8_0) and which languages it knows (.en) in a form nobody reads;
+# the list says which model it is, and the subtitle says the rest.
+_MODEL_NAMES = {
+    "ggml-large-v3-turbo": ("Large v3 Turbo", "Multilingual"),
+    "ggml-parakeet-tdt-0.6b-v3-q8_0": ("Parakeet v3", "25 languages"),
+    "ggml-medium.en-q8_0": ("Medium", "English"),
+    "ggml-small.en-q8_0": ("Small", "English"),
+    "ggml-base.en-q8_0": ("Base", "English"),
+    "ggml-tiny.en-q8_0": ("Tiny", "English"),
+}
+
+
+def model_title(name: str) -> str:
+    """'Small' for ggml-small.en-q8_0; a model we do not know keeps its name."""
+    known = _MODEL_NAMES.get(name)
+    return known[0] if known else name.replace("ggml-", "")
+
+
+def model_details(item: dict) -> str:
+    """The model row's subtitle: languages, then download and memory."""
+    known = _MODEL_NAMES.get(item["name"])
+    sizes = model_sizes(item)
+    return f"{known[1]} · {sizes}" if known else sizes
+
+
+# How the hotkey rows draw each key. The saved form stays lower case
+# (ctrl+alt+space); this is only what the keycaps say.
+_KEY_NAMES = {"ctrl": "Ctrl", "alt": "Alt", "shift": "Shift",
+              "space": "Space", "enter": "Enter", "tab": "Tab",
+              "esc": "Esc", "escape": "Esc", "backspace": "Backspace",
+              "capslock": "Caps Lock", "insert": "Insert",
+              "delete": "Delete", "home": "Home", "end": "End",
+              "page_up": "Page Up", "page_down": "Page Down"}
+
+
+def hotkey_caps(value: str, windows: bool = False) -> list[str]:
+    """['Ctrl', 'Alt', 'Space'] for ctrl+alt+space: one keycap per key."""
+    caps = []
+    for part in (value or "").split("+"):
+        part = part.strip().lower()
+        if not part:
+            continue
+        if part in ("super", "cmd", "win", "meta"):
+            caps.append("Win" if windows else "Super")
+        elif part in _KEY_NAMES:
+            caps.append(_KEY_NAMES[part])
+        elif len(part) == 1:
+            caps.append(part.upper())
+        elif part[0] == "f" and part[1:].isdigit():
+            caps.append(part.upper())
+        else:
+            caps.append(part.replace("_", " ").title())
+    return caps

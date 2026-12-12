@@ -195,7 +195,8 @@ def test_an_all_advanced_group_is_one_collapsed_row():
     assert hidden == {("Dictation", "Engine")}
     source = (Path(__file__).resolve().parents[1]
               / "src/whisper_flow/settings_gtk.py").read_text(encoding="utf-8")
-    assert 'Adw.ExpanderRow(title=name, subtitle="Advanced")' in source
+    assert "settings_def.ADVANCED_SUBTITLES.get(" in source
+    assert set(settings_def.ADVANCED_SUBTITLES) <= {g for _, g in hidden}
 
 
 def test_the_engine_settings_are_out_of_the_speech_page():
@@ -259,3 +260,44 @@ def test_model_rows_say_download_and_memory_apart():
     # A model outside the catalogue has no measured memory; none is invented.
     unknown = {"size_mb": 82, "vram_mb": None, "ram_mb": None}
     assert settings_def.model_sizes(unknown) == "82 MB download"
+
+
+def test_the_window_leaves_out_what_nobody_should_need_to_change():
+    """Internal timers, audio plumbing, legacy and footgun switches are not
+    offered. Config still reads each from the .env, so a setup that relies
+    on one keeps working."""
+    offered = {f.key for f in settings_def.FIELDS}
+    gone = {"silence_timeout", "speedup_audio", "trim_silence", "sample_rate",
+            "frame_ms", "vad_mode", "keep_all_captures", "daemon_enabled",
+            "pystray_backend", "processing_lock_timeout", "watchdog_interval",
+            "queue_request_timeout", "notification_min_interval",
+            "notification_timeout", "local_server_port",
+            "manage_local_server"}
+    assert not offered & gone, offered & gone
+    for key in gone:
+        assert key in Config.model_fields, f"{key} is no longer read at all"
+
+
+def test_models_are_listed_by_name_not_by_file():
+    from whisper_flow.backend import MODELS
+
+    assert settings_def.model_title("ggml-small.en-q8_0") == "Small"
+    assert settings_def.model_title("ggml-large-v3-turbo") == "Large v3 Turbo"
+    # One we do not know keeps its own name, without the ggml- prefix.
+    assert settings_def.model_title("ggml-hand-made") == "hand-made"
+    # Every catalogued model has a name and a language line.
+    for name in MODELS:
+        assert settings_def.model_title(name) != name.replace("ggml-", ""), name
+    item = {"name": "ggml-small.en-q8_0", "size_mb": 264, "ram_mb": 545}
+    assert (settings_def.model_details(item)
+            == "English · 264 MB download · 545 MB RAM")
+
+
+def test_shortcuts_are_drawn_as_keycaps():
+    assert settings_def.hotkey_caps("ctrl+alt+space") == ["Ctrl", "Alt", "Space"]
+    assert settings_def.hotkey_caps("super+alt") == ["Super", "Alt"]
+    assert settings_def.hotkey_caps("super+alt", windows=True) == ["Win", "Alt"]
+    assert settings_def.hotkey_caps("ctrl+shift+k") == ["Ctrl", "Shift", "K"]
+    assert settings_def.hotkey_caps("f9") == ["F9"]
+    assert settings_def.hotkey_caps("capslock") == ["Caps Lock"]
+    assert settings_def.hotkey_caps("") == []

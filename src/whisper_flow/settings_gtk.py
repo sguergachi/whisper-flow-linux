@@ -116,7 +116,8 @@ from .version import build_version  # noqa: E402
 
 _mark("imports done")
 
-WIDTH, HEIGHT = 760, 820
+WIDTH, HEIGHT = 920, 720
+PAGE_WIDTH = 580        # the column every page is set in
 CORNER_RADIUS = 12      # Adwaita's window corner radius
 
 # Every icon this window names, in one place so the frozen build can check
@@ -130,6 +131,13 @@ SECTION_ICONS = {
     "Dictation": "audio-input-microphone-symbolic",
     "General": "emblem-system-symbolic",
 }
+# One line under each page's title: what the page is for.
+SECTION_LINES = {
+    "Speech": "The model that turns your voice into text.",
+    "Hotkeys": "The keys that start and stop dictation.",
+    "Dictation": "Your microphone, live typing, and when a recording ends.",
+    "General": "Status, notifications and the version you are running.",
+}
 # object-select-symbolic, not emblem-ok-symbolic: Adwaita 50 dropped the
 # latter, and the running-daemon row would have drawn the broken-image glyph.
 # The selftest caught it, which is the whole reason it checks these by name.
@@ -139,20 +147,126 @@ ACTION_ICONS = ("edit-copy-symbolic",)
 ICON_NAMES = tuple(SECTION_ICONS.values()) + STATUS_ICONS + ACTION_ICONS
 
 CSS = b"""
+/* Monochrome. Near-black surfaces, hairline borders, white for the one
+   thing to press; colour is kept for what needs it - a warning, and the
+   dot that says the app is running. Both spellings of each colour: the
+   named one for libadwaita before 1.6, the variable for 1.6 and later. */
+@define-color accent_bg_color #ededed;
+@define-color accent_fg_color #0a0a0b;
+@define-color accent_color #ededed;
+@define-color window_bg_color #0a0a0b;
+@define-color view_bg_color #0a0a0b;
+@define-color headerbar_bg_color #0a0a0b;
+@define-color headerbar_shade_color rgba(0, 0, 0, 0);
+@define-color sidebar_bg_color #0a0a0b;
+@define-color card_bg_color #141416;
+@define-color card_shade_color rgba(0, 0, 0, 0);
+@define-color popover_bg_color #161618;
+@define-color dialog_bg_color #121214;
+
+window.settings headerbar { box-shadow: none; }
+
+/* The sidebar: text and an icon, with a quiet fill for the page you are on. */
+.settings-sidebar { background-color: @window_bg_color; }
+.settings-sidebar list.navigation-sidebar { background-color: transparent; }
+.settings-sidebar list.navigation-sidebar > row {
+    min-height: 34px;
+    padding: 0 10px;
+    border-radius: 8px;
+    margin: 1px 8px;
+    color: alpha(currentColor, 0.62);
+}
+.settings-sidebar list.navigation-sidebar > row:hover {
+    background-color: alpha(#ffffff, 0.04);
+}
+.settings-sidebar list.navigation-sidebar > row:selected {
+    background-color: alpha(#ffffff, 0.08);
+    color: #fafafa;
+}
+.sidebar-title { font-weight: 700; }
+.settings-divider { background-color: alpha(#ffffff, 0.07); min-width: 1px; }
+
+/* Group titles: small, sentence case, muted but readable (about 7:1 on
+   the background, where 45% opacity was under the 4.5:1 floor). */
+preferencespage preferencesgroup > box > box.header label.heading {
+    font-size: 0.9em;
+    font-weight: 600;
+    color: #a1a1aa;
+}
+
+/* Except the first on each page, which is the page's name: large, and one
+   line under it on what the page is for. */
+preferencespage preferencesgroup.page-header > box > box.header label.heading {
+    font-size: 1.6em;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: #fafafa;
+}
+preferencespage preferencesgroup.page-header > box > box.header label.dimmed {
+    margin-top: 4px;
+}
+
+/* Cards: one hairline, no shadow, rows divided by the same line. */
+preferencespage list.boxed-list {
+    background-color: @card_bg_color;
+    border: 1px solid alpha(#ffffff, 0.07);
+    border-radius: 12px;
+    box-shadow: none;
+}
+preferencespage list.boxed-list > row:not(:last-child),
+preferencespage list.nested > row:not(:last-child) {
+    border-bottom: 1px solid alpha(#ffffff, 0.06);
+}
+preferencespage list.nested { border-top: 1px solid alpha(#ffffff, 0.06); }
+
+/* A white switch has a black knob, or the knob disappears into it. */
+switch:checked > slider { background-color: #0a0a0b; }
+
+/* Badges: outlined and grey; "in use" filled, the warning amber. */
 .model-pill {
     border-radius: 999px;
-    padding: 2px 10px;
-    font-size: 0.75rem;
-    font-weight: 700;
+    padding: 1px 8px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    border: 1px solid alpha(#ffffff, 0.16);
+    color: alpha(#ffffff, 0.66);
 }
-.pill-recommended { background: #1b2c4a; color: #9ec2fc; }
-.pill-current { background: #16301f; color: #4ade80; }
-/* Violet, not another green. This sits directly beside "in use", which is
-   green, and two green pills an inch apart read as one status repeated
-   rather than as two different facts - which engine will run the model, and
-   which model is running. The hue is the difference; nothing else is. */
-.pill-gpu { background: #2e2148; color: #c4b5fd; }
-.pill-warning { background: #3a2a12; color: #fbbf24; }
+.pill-recommended { }
+.pill-current { background: #ededed; border-color: #ededed; color: #0a0a0b; }
+.pill-gpu { }
+.pill-warning { border-color: alpha(#fbbf24, 0.45); color: #fbbf24; }
+row.model-current { background-color: alpha(#ffffff, 0.03); }
+/* Quieter than the model names they sit beside. */
+button.download { font-weight: 500; padding: 4px 12px; color: #a1a1aa; }
+button.download:hover { color: #fafafa; }
+/* A radio for a model not on disk yet: there, but plainly not ready. */
+checkbutton.not-installed check {
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1px alpha(#ffffff, 0.22);
+}
+
+/* The unsaved-changes bar floats over the page, at its foot. */
+.save-bar {
+    margin: 0 0 24px 0;
+    padding: 8px 8px 8px 16px;
+    border-radius: 12px;
+    background-color: #18181b;
+    border: 1px solid alpha(#ffffff, 0.10);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+/* Motion: quick and quiet. A press answers in 160ms with a slight scale,
+   hover fills fade in 150ms, and nothing is animated that the keyboard
+   drives. Named properties, never "all"; ease-out, never ease-in. */
+window.settings button {
+    transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1),
+                background-color 150ms ease;
+}
+window.settings button:active { transform: scale(0.97); }
+window.settings list.navigation-sidebar > row,
+window.settings list.boxed-list > row {
+    transition: background-color 150ms ease;
+}
 .model-progress { min-width: 110px; }
 /* The model rows build their own title and subtitle, because the badge has
    to sit beside the name and AdwActionRow has no slot there. This is the
@@ -173,13 +287,30 @@ CSS = b"""
     margin-right: 8px;
 }
 .daemon-ok { color: #4ade80; }
-.daemon-bad { color: #f87171; }
-/* Unsaved-changes strip: Save + Cancel, only while something is dirty. */
-.dirty-bar {
-    padding: 8px 16px;
-    background-color: alpha(#ffffff, 0.06);
-    border-bottom: 1px solid alpha(#ffffff, 0.08);
+.status-dot { min-width: 8px; min-height: 8px; border-radius: 99px;
+              margin: 0 4px; }
+.status-dot.daemon-ok { background-color: #4ade80; }
+.status-dot.daemon-bad { background-color: #f87171; }
+/* A shortcut is drawn as keycaps, the way it is pressed, rather than as the
+   text it is saved as. */
+.hotkey-cap {
+    min-width: 14px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-family: monospace;
+    font-size: 0.85em;
+    font-weight: 500;
+    color: #e4e4e7;
+    background-color: alpha(#ffffff, 0.05);
+    border: 1px solid alpha(#ffffff, 0.14);
 }
+.hotkey-hint { opacity: 0.55; }
+/* Listening: an edge of its own, not just a hover-like fill. */
+row.hotkey-row.capturing {
+    background-color: alpha(#ffffff, 0.06);
+    box-shadow: inset 0 0 0 1px alpha(#ffffff, 0.45);
+}
+.daemon-bad { color: #f87171; }
 """
 
 
@@ -247,7 +378,10 @@ window.blurred viewport,
 window.blurred preferencespage,
 window.blurred preferencesgroup,
 window.blurred clamp,
-window.blurred headerbar { background-color: transparent; background-image: none; }
+window.blurred headerbar,
+window.blurred overlaysplitview,
+window.blurred .settings-sidebar,
+window.blurred list.navigation-sidebar { background-color: transparent; background-image: none; }
 
 /* DWM rounds the window; GTK must paint square so frost is not clipped short. */
 window.blurred,
@@ -284,7 +418,10 @@ window.blurred scrolledwindow,
 window.blurred viewport,
 window.blurred preferencespage,
 window.blurred preferencesgroup,
-window.blurred clamp { background-color: transparent; background-image: none; }
+window.blurred clamp,
+window.blurred overlaysplitview,
+window.blurred .settings-sidebar,
+window.blurred list.navigation-sidebar { background-color: transparent; background-image: none; }
 window.blurred headerbar { box-shadow: none; border-color: transparent; }
 
 /* Glass, not a slab: a hairline of light and a barely-there fill, so the
@@ -830,17 +967,13 @@ class _DirtyBanner:
 # Spin adjustment (digits, step) per numeric field; anything not listed is a
 # plain text row.
 _SPIN = {
-    "local_server_port": (0, 1),
     "live_interval": (1, 0.1),
-    "silence_timeout": (1, 0.5),
     "auto_stop_silence_duration": (1, 0.5),
-    "speedup_audio": (2, 0.25),
     "max_recording_duration": (0, 30),
-    "notification_min_interval": (0, 1),
-    "notification_timeout": (0, 500),
-    "processing_lock_timeout": (0, 1),
-    "watchdog_interval": (1, 0.5),
-    "queue_request_timeout": (0, 5),
+    # Steppers like every other number, not a text field with a pencil.
+    "beam_size": (0, 1),
+    "best_of": (0, 1),
+    "no_speech_thold": (2, 0.05),
 }
 
 # Live Device-row meter. Absolute ref so ordinary speech (peaks ~1k–8k of
@@ -904,16 +1037,107 @@ class _MicLevelStrip(Gtk.DrawingArea):
 
     @staticmethod
     def _draw(area, cr, width: int, height: int) -> None:
-        # Trough
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.12)
-        cr.rectangle(0, 0, width, height)
+        # A slim rounded line in the middle of the strip: a hairline trough
+        # at rest, filled white as the voice comes in.
+        import math
+        bar = 4.0
+        top = (height - bar) / 2
+
+        def pill(w):
+            r = bar / 2
+            cr.new_sub_path()
+            cr.arc(r, top + r, r, math.pi / 2, 3 * math.pi / 2)
+            cr.arc(w - r, top + r, r, 3 * math.pi / 2, math.pi / 2)
+            cr.close_path()
+
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.10)
+        pill(width)
         cr.fill()
-        # Fill - bright green so speech is obvious on the dark theme
         fill = max(0.0, min(1.0, area._level)) * width
-        if fill > 0.5:
-            cr.set_source_rgb(0.29, 0.87, 0.50)
-            cr.rectangle(0, 0, fill, height)
+        if fill > bar:
+            cr.set_source_rgba(0.98, 0.98, 0.98, 0.92)
+            pill(fill)
             cr.fill()
+
+
+class _HotkeyRow(Adw.ActionRow):
+    """A shortcut drawn as keycaps. Click it, then press the new keys.
+
+    get_text() and set_text() are the saved form (ctrl+alt+space), so the
+    row loads, saves and diffs like the entry rows beside it.
+    """
+
+    __gsignals__ = {"capture-ended": (GObject.SignalFlags.RUN_FIRST, None, ())}
+
+    def __init__(self, title: str, subtitle: str = ""):
+        super().__init__(title=title)
+        if subtitle:
+            self.set_subtitle(subtitle)
+        self.add_css_class("hotkey-row")
+        self.set_activatable(True)
+        self._text = ""
+        self._before = ""
+        self._capturing = False
+        self._fresh = False     # capturing, and no key pressed yet
+        self._caps = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER)
+        self.add_suffix(self._caps)
+        self.connect("activated", lambda *_: self.start_capture())
+        focus = Gtk.EventControllerFocus()
+        focus.connect("leave", lambda *_: self.stop_capture())
+        self.add_controller(focus)
+        self._draw()
+
+    def get_text(self) -> str:
+        return self._text
+
+    def set_text(self, text: str) -> None:
+        self._text = text or ""
+        self._fresh = False
+        self._draw()
+
+    def capturing(self) -> bool:
+        return self._capturing
+
+    def start_capture(self) -> None:
+        if self._capturing:
+            return
+        self._before, self._capturing = self._text, True
+        self._fresh = True
+        self.add_css_class("capturing")
+        self.grab_focus()
+        self._draw()
+
+    def stop_capture(self, restore: bool = False) -> None:
+        if not self._capturing:
+            return
+        if restore:
+            self._text = self._before
+        self._capturing = self._fresh = False
+        self.remove_css_class("capturing")
+        self._draw()
+        self.emit("capture-ended")
+
+    def _draw(self) -> None:
+        child = self._caps.get_first_child()
+        while child is not None:
+            following = child.get_next_sibling()
+            self._caps.remove(child)
+            child = following
+        if self._capturing and self._fresh:
+            hint = Gtk.Label(label="Press keys…")
+            hint.add_css_class("hotkey-hint")
+            self._caps.append(hint)
+            return
+        caps = settings_def.hotkey_caps(self._text,
+                                        windows=sys.platform == "win32")
+        if not caps:
+            hint = Gtk.Label(label="Not set")
+            hint.add_css_class("hotkey-hint")
+            self._caps.append(hint)
+        for cap in caps:
+            label = Gtk.Label(label=cap)
+            label.add_css_class("hotkey-cap")
+            self._caps.append(label)
 
 
 class SettingsWindow(Adw.ApplicationWindow):
@@ -1298,58 +1522,87 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     # ---------------------------------------------------------------- layout
     def _build(self):
+        self.add_css_class("settings")
         self._toasts = Adw.ToastOverlay()
         self.set_content(self._toasts)
 
-        toolbar = Adw.ToolbarView()
-        self._toasts.set_child(toolbar)
+        # A sidebar of pages beside the page itself, the way system settings
+        # are laid out now, rather than a row of tabs across the title bar.
+        split = Adw.OverlaySplitView()
+        split.set_collapsed(False)
+        split.set_enable_hide_gesture(False)
+        split.set_enable_show_gesture(False)
+        split.set_min_sidebar_width(210)
+        split.set_max_sidebar_width(210)
+        self._toasts.set_child(split)
 
+        # ------------------------------------------------------- sidebar
+        side = Adw.ToolbarView()
+        side.add_css_class("settings-sidebar")
+        side_header = Adw.HeaderBar()
+        side_header.set_show_end_title_buttons(False)
+        # Left, on the same edge as the pages under it, not centred over them.
+        title = Gtk.Label(label="Whisper Flow", xalign=0.0)
+        title.add_css_class("sidebar-title")
+        title.set_margin_start(18)
+        side_header.pack_start(title)
+        side_header.set_title_widget(Gtk.Box())
+        side.add_top_bar(side_header)
+        self._sidebar = Gtk.ListBox()
+        self._sidebar.add_css_class("navigation-sidebar")
+        self._sidebar.set_selection_mode(Gtk.SelectionMode.BROWSE)
+        side.set_content(self._sidebar)
+        split.set_sidebar(side)
+
+        # ------------------------------------------------------- content
+        toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
         # The host's GTK settings can impose a foreign decoration layout -
         # KDE's adds a dead "menu" chevron and drops min/max. Ask for the
         # ordinary set instead.
         header.set_decoration_layout(":minimize,maximize,close")
+        header.set_show_start_title_buttons(False)
+        # The page says its own name, large, at the top of the page.
+        header.set_title_widget(Gtk.Box())
         toolbar.add_top_bar(header)
 
         self._stack = Adw.ViewStack()
-        switcher = Adw.ViewSwitcher()
-        switcher.set_stack(self._stack)
-        switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
-        header.set_title_widget(switcher)
+        # Over the page rather than above it: the unsaved-changes bar floats
+        # at the foot of the window, and only while there is something to
+        # save - how many changes, Discard, Save. Adw.Banner has one button,
+        # so this is a small custom bar.
+        overlay = Gtk.Overlay()
+        overlay.set_child(self._stack)
+        toolbar.set_content(overlay)
+        split.set_content(toolbar)
 
-        toolbar.set_content(self._stack)
-
-        # No permanent bar for Save at all.
-        #
-        # A footer meant a rule across the window with a mostly empty strip
-        # under it and one small button adrift at the right end - furniture
-        # that was there on every page, most of the time with nothing to do.
-        # So it appears only while something is dirty: how many changes,
-        # Cancel to discard them, Save to write and restart. Adw.Banner only
-        # has one button, so this is a small custom strip instead.
         self._dirty_revealer = Gtk.Revealer(
-            transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
+            transition_type=Gtk.RevealerTransitionType.SLIDE_UP,
             reveal_child=False)
+        self._dirty_revealer.set_halign(Gtk.Align.CENTER)
+        self._dirty_revealer.set_valign(Gtk.Align.END)
         dirty = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        dirty.add_css_class("dirty-bar")
+        dirty.add_css_class("save-bar")
         self._dirty_label = Gtk.Label(xalign=0.0)
         self._dirty_label.set_hexpand(True)
+        self._dirty_label.set_margin_end(24)
         dirty.append(self._dirty_label)
-        cancel = Gtk.Button(label="Cancel")
-        cancel.set_tooltip_text("Discard changes")
+        cancel = Gtk.Button(label="Discard")
+        cancel.add_css_class("flat")
+        cancel.set_tooltip_text("Discard changes (Esc)")
         cancel.connect("clicked", lambda *_: self._on_cancel())
         dirty.append(cancel)
         save = Gtk.Button(label="Save")
         save.add_css_class("suggested-action")
-        save.set_tooltip_text("Saves and restarts")
+        save.set_tooltip_text("Save and restart (Ctrl+S)")
         save.connect("clicked", lambda *_: self._on_save())
         dirty.append(save)
         self._dirty_revealer.set_child(dirty)
-        toolbar.add_top_bar(self._dirty_revealer)
+        overlay.add_overlay(self._dirty_revealer)
         # Same surface the dirty poll and tests already talk to.
         self._banner = _DirtyBanner(self._dirty_revealer, self._dirty_label)
 
-        # Ctrl+S regardless, because the strip is only reachable by mouse
+        # Ctrl+S regardless, because the bar is only reachable by mouse
         # and this is a window people close by keyboard. Escape discards.
         save_action = Gio.SimpleAction.new("save", None)
         save_action.connect("activate", lambda *_: self._on_save())
@@ -1368,6 +1621,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             "Dictation": self._build_plain_page,
             "General": self._build_general_page,
         }
+        self._sidebar_rows: dict[str, Gtk.ListBoxRow] = {}
         for section in settings_def.SECTIONS:
             name = section.lower()
             # Box stays in the stack for the life of the window; only its
@@ -1378,9 +1632,65 @@ class SettingsWindow(Adw.ApplicationWindow):
             page = builders[section](section)
             host.append(page)
             self._page_hosts[name] = host
-            # Without an icon the view switcher draws the broken-image glyph.
+            # The icon is named even though the sidebar draws its own: the
+            # stack would draw the broken-image glyph anywhere it shows one.
             self._stack.add_titled_with_icon(
                 host, name, section, SECTION_ICONS[section])
+            self._sidebar.append(self._sidebar_row(section, name))
+
+        # Both ways: a click picks the page, and a page picked in code (a
+        # restart, the tests) moves the selection with it.
+        self._sidebar.connect("row-selected", self._on_sidebar_selected)
+        self._stack.connect("notify::visible-child-name",
+                            lambda *_: self._follow_stack())
+        self._follow_stack()
+
+    def _sidebar_row(self, section: str, name: str) -> Gtk.ListBoxRow:
+        row = Gtk.ListBoxRow()
+        row._wf_page = name
+        box = Gtk.Box(spacing=12)
+        box.append(Gtk.Image.new_from_icon_name(SECTION_ICONS[section]))
+        box.append(Gtk.Label(label=section, xalign=0.0))
+        row.set_child(box)
+        self._sidebar_rows[name] = row
+        return row
+
+    def _on_sidebar_selected(self, _list, row) -> None:
+        if row is not None and self._stack.get_visible_child_name() != row._wf_page:
+            self._stack.set_visible_child_name(row._wf_page)
+
+    def _follow_stack(self) -> None:
+        row = self._sidebar_rows.get(self._stack.get_visible_child_name() or "")
+        if row is not None and self._sidebar.get_selected_row() is not row:
+            self._sidebar.select_row(row)
+
+    @staticmethod
+    def _even(page: Adw.PreferencesPage) -> Adw.PreferencesPage:
+        """Every page the same width.
+
+        The page's clamp sizes to what is in it, between two bounds, so the
+        Speech page - a wide row of badges and buttons - came out wider than
+        the rest, and its left edge jumped on every switch. One width for all.
+        """
+        stack = [page]
+        while stack:
+            widget = stack.pop()
+            if isinstance(widget, Adw.Clamp):
+                widget.set_maximum_size(PAGE_WIDTH)
+                widget.set_tightening_threshold(PAGE_WIDTH)
+            child = widget.get_first_child()
+            while child is not None:
+                stack.append(child)
+                child = child.get_next_sibling()
+        return page
+
+    @staticmethod
+    def _page_header(section: str, line: str | None = None) -> Adw.PreferencesGroup:
+        """The page's name, large, and one line on what it is for."""
+        group = Adw.PreferencesGroup(title=section,
+                                     description=line or SECTION_LINES[section])
+        group.add_css_class("page-header")
+        return group
 
     def _add_field_groups(self, page, section: str, lead_rows=None):
         """Render a section as titled groups, expert rows behind an expander.
@@ -1424,7 +1734,10 @@ class SettingsWindow(Adw.ApplicationWindow):
             # rate belongs with the microphone, not with a watchdog timer.
             advanced = [field for field in fields if field.advanced]
             if advanced:
-                expander = (Adw.ExpanderRow(title=name, subtitle="Advanced")
+                expander = (Adw.ExpanderRow(
+                                title=name,
+                                subtitle=settings_def.ADVANCED_SUBTITLES.get(
+                                    name, "Advanced"))
                             if hidden else Adw.ExpanderRow(title="Advanced"))
                 if settings_def.ADVANCED_HELP and not hidden:
                     expander.set_subtitle(settings_def.ADVANCED_HELP)
@@ -1434,25 +1747,27 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     def _build_plain_page(self, section: str):
         page = Adw.PreferencesPage()
+        page.add(self._page_header(section))
         self._add_field_groups(page, section)
-        return page
+        return self._even(page)
 
     def _build_general_page(self, section: str):
         page = Adw.PreferencesPage()
+        page.add(self._page_header(section))
 
-        # Inside the Daemon group, not floating in an untitled card above
-        # Notifications. It is the state of the thing that group configures,
-        # and two "Daemon" headings separated by unrelated settings read as
-        # two different subjects.
+        # First in the App group: whether the app is running is the one
+        # thing on this page worth reading before changing anything.
         row = Adw.ActionRow(title="Status")
-        icon = Gtk.Image()
-        row.add_prefix(icon)
+        # A dot, not a tick: green running, red not.
+        icon = Gtk.Box(valign=Gtk.Align.CENTER)
+        icon.add_css_class("status-dot")
+        row.add_suffix(icon)
         self._status_row, self._status_icon = row, icon
         self._apply_daemon_status()
 
-        self._add_field_groups(page, section, lead_rows={"Daemon": [row]})
+        self._add_field_groups(page, section, lead_rows={"App": [row]})
         page.add(self._about_group())
-        return page
+        return self._even(page)
 
     def _about_group(self) -> Adw.PreferencesGroup:
         """Which build this is, at the foot of the last page.
@@ -1494,29 +1809,32 @@ class SettingsWindow(Adw.ApplicationWindow):
     def _apply_daemon_status(self) -> None:
         """Say whether the daemon is running, as of now."""
         pid = self._daemon_pid
-        self._status_icon.set_from_icon_name(STATUS_ICONS[0 if pid else 1])
         # Both dropped first: this runs again when the daemon comes and goes,
         # and a green tick left carrying the red class is how a row ends up
         # saying one thing and looking like another.
         self._status_icon.remove_css_class("daemon-ok")
         self._status_icon.remove_css_class("daemon-bad")
         self._status_icon.add_css_class("daemon-ok" if pid else "daemon-bad")
-        self._status_row.set_subtitle(
-            f"running (pid {pid})" if pid else "not running")
+        # The pid is for whoever is debugging, so it waits in the tooltip.
+        self._status_row.set_subtitle("Running" if pid else "Not running")
+        self._status_row.set_tooltip_text(f"Process {pid}" if pid else None)
 
     def _build_speech_page(self, section: str):
         page = Adw.PreferencesPage()
+        # With no model yet, the page's own line says what to do, rather than
+        # a second line floating in a block of its own under it.
+        page.add(self._page_header(
+            section, None if self._current_model else
+            "No model yet. Download one below to start dictating."))
 
         # Say which one is in use, in words. A checked radio is easy to miss
         # among five rows, and says nothing at all when none is checked -
         # which is what a machine with no model downloaded yet looks like.
-        if self._current_model:
-            in_use = f"Using {self._current_model.replace('ggml-', '')}. "
-        else:
-            in_use = "None yet - download one below. "
-        model_group = Adw.PreferencesGroup(
-            title="Speech model",
-            description=in_use.strip())
+        #
+        # The "in use" badge says it once a model is here, so the words are
+        # only for when none is - the one case a badge cannot cover. No
+        # title: the page is already called Speech.
+        model_group = Adw.PreferencesGroup()
         page.add(model_group)
         model_group.add(self._engine_row())
 
@@ -1536,10 +1854,13 @@ class SettingsWindow(Adw.ApplicationWindow):
             # padded out. A real widget has both, and the only way to place
             # one beside the name is to own that part of the row.
             row = Adw.ActionRow()
+            if item["current"]:
+                row.add_css_class("model-current")
             names = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
             names.set_valign(Gtk.Align.CENTER)
             line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            line.append(Gtk.Label(label=name.replace("ggml-", ""), xalign=0.0))
+            line.append(Gtk.Label(label=settings_def.model_title(name),
+                                  xalign=0.0))
             if item["recommended"]:
                 pill = Gtk.Label(label="recommended")
                 pill.add_css_class("model-pill")
@@ -1547,9 +1868,13 @@ class SettingsWindow(Adw.ApplicationWindow):
                 pill.set_valign(Gtk.Align.CENTER)
                 line.append(pill)
             names.append(line)
-            subtitle = Gtk.Label(label=settings_def.model_sizes(item), xalign=0.0)
+            subtitle = Gtk.Label(label=settings_def.model_details(item),
+                                 xalign=0.0)
             subtitle.add_css_class("dim-label")
             subtitle.add_css_class("model-subtitle")
+            # Wraps rather than widening the card: unwrapped, this line set
+            # the page's width, and Speech sat wider than every other page.
+            subtitle.set_wrap(True)
             names.append(subtitle)
 
             check = Gtk.CheckButton()
@@ -1564,6 +1889,7 @@ class SettingsWindow(Adw.ApplicationWindow):
                 # the GPU engine.
                 check.connect("toggled", self._gpu_model_chosen, name)
             if not item["installed"]:
+                check.add_css_class("not-installed")
                 # Stay visible but refuse the choice: an insensitive radio is
                 # so dim on dark theme it looks like the row has none. The
                 # refusal explains itself and offers the download, because a
@@ -1617,6 +1943,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             if not item["installed"]:
                 button = Gtk.Button(label="Download")
                 button.add_css_class("flat")
+                button.add_css_class("download")
                 button.connect("clicked",
                                lambda _b, m=name: self._start_download(m))
                 self._download_buttons[name] = button
@@ -1640,7 +1967,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             model_group.add(row)
 
         self._add_field_groups(page, section)
-        return page
+        return self._even(page)
 
     def _engine_row(self) -> Gtk.Widget:
         """What the models above will actually run on, and how to improve it.
@@ -1652,15 +1979,10 @@ class SettingsWindow(Adw.ApplicationWindow):
         engine is the other half of the answer, so it goes above the models
         rather than in a diagnostics report nobody opens.
         """
-        row = Adw.ActionRow(title="Speech engine")
+        row = Adw.ActionRow(title="Engine")
         summary = self.backend.engine_summary()
         row.set_subtitle(summary)
 
-        accelerated = self.backend.engine_is_gpu()
-        icon = Gtk.Image.new_from_icon_name(
-            STATUS_ICONS[0] if accelerated else STATUS_ICONS[1])
-        icon.add_css_class("daemon-ok" if accelerated else "daemon-bad")
-        row.add_prefix(icon)
 
         try:
             from .backend import shared_data_dir
@@ -1672,10 +1994,12 @@ class SettingsWindow(Adw.ApplicationWindow):
             row.set_subtitle(summary + " · all users")
 
         if self.backend.needs_gpu_upgrade():
-            row.set_subtitle(
-                summary + " · " + self.backend.gpu_upgrade_note())
+            # The fine print rides on the button: in the subtitle it wrapped
+            # the row onto three lines.
+            # Not filled: the floating Save is the one filled button in the
+            # window, and two would compete for the same glance.
             button = Gtk.Button(label="Install GPU engine")
-            button.add_css_class("suggested-action")
+            button.set_tooltip_text(self.backend.gpu_upgrade_note())
             button.set_valign(Gtk.Align.CENTER)
             button.connect("clicked", lambda _b: self._start_engine_download())
             self._download_buttons["engine"] = button
@@ -1873,25 +2197,14 @@ class SettingsWindow(Adw.ApplicationWindow):
 
         if field.key.startswith("hotkey_"):
             # Capture, do not type: free text never recorded a chord as the
-            # user pressed it, so the field looked broken. Click, hold the
+            # user pressed it, so the field looked broken. Click, press the
             # combination, and the row shows what the daemon will bind.
             #
-            # The mode description (hold vs tap) lives in field.help; without
-            # it, Auto-transcribe and the spare key looked like empty labels.
-            # Capture hint comes second so the behaviour is what you read first.
-            #
-            # EntryRow has no subtitle on many libadwaita builds
-            # (ActionRow/ComboRow do). A bare call raised AttributeError and
-            # the whole settings window never opened — tray → Settings looked
-            # dead. Prefer subtitle when present; otherwise a tooltip.
-            # How to capture is said once, in the group description.
-            hint = field.help
-            row = Adw.EntryRow(title=field.label)
-            row.set_editable(False)
-            if hint and hasattr(row, "set_subtitle"):
-                row.set_subtitle(hint)
-            elif hint:
-                row.set_tooltip_text(hint)
+            # An ActionRow with keycaps, not an EntryRow: the entry drew a
+            # text caret and a pencil, and so looked like somewhere to type,
+            # and it has no subtitle on many libadwaita builds - which is
+            # where the mode (hold vs tap) is said.
+            row = _HotkeyRow(field.label, field.help)
             self._wire_hotkey_capture(row)
             self._rows[field.key] = row
             return row
@@ -1902,25 +2215,35 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._rows[field.key] = row
         return row
 
-    def _wire_hotkey_capture(self, row: Adw.EntryRow) -> None:
-        """Record a chord into the row as keys go down, not as typed text."""
+    def _wire_hotkey_capture(self, row: "_HotkeyRow") -> None:
+        """Record a chord into the row as keys go down, not as typed text.
+
+        Only while the row is capturing (it was clicked): otherwise Tab and
+        the arrows move focus as they do everywhere else. Escape puts the
+        old shortcut back, Backspace clears it, and letting go of every key
+        ends the capture with the chord that was held.
+        """
         held: set[str] = set()
 
         def pressed(_controller, keyval, _keycode, _state):
+            if not row.capturing():
+                return False
             try:
                 part = _gdk_key_to_hotkey_part(keyval, _state)
                 if part is None:
-                    return True         # swallow unknowns; do not type junk
-                if part in ("escape", "backspace"):
+                    return True         # swallow unknowns; record no junk
+                if part == "escape":
+                    held.clear()
+                    row.stop_capture(restore=True)
+                    return True
+                if part == "backspace":
                     held.clear()
                     row.set_text("")
+                    row.stop_capture()
                     return True
-                # First key after a full release starts a new combination.
-                if not held:
-                    held.clear()
                 held.add(part)
                 row.set_text(settings_def.format_hotkey(held))
-                return True             # do not let EntryRow insert a letter
+                return True
             except Exception as e:
                 # Nothing in capture may take the window down; a chord that
                 # crashes its own formatter leaves the row as it was.
@@ -1928,15 +2251,24 @@ class SettingsWindow(Adw.ApplicationWindow):
                 return True
 
         def released(_controller, keyval, _keycode, _state):
+            if not row.capturing():
+                return False
             try:
                 part = _gdk_key_to_hotkey_part(keyval, _state)
                 if part is not None:
                     held.discard(part)
+                # The chord stays as it was at its fullest, so a
+                # modifiers-only shortcut (super+alt) survives letting go.
+                if not held and row.get_text():
+                    row.stop_capture()
             except Exception as e:
                 log(f"[SETTINGS] hotkey release error: {e}")
-            # Text stays at the last full chord so modifiers-only shortcuts
-            # (super+alt) survive letting go of every key.
             return True
+
+        def ended(*_args):
+            held.clear()
+
+        row.connect("capture-ended", ended)
 
         controller = Gtk.EventControllerKey()
         controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -2037,7 +2369,6 @@ class SettingsWindow(Adw.ApplicationWindow):
         row.add_suffix(meter)
         self._mic_meter = meter
         test = Gtk.Button(label="Test", valign=Gtk.Align.CENTER)
-        test.add_css_class("suggested-action")
         test.connect("clicked", self._on_mic_test_toggle)
         row.add_suffix(test)
         self._mic_test_button = test
@@ -2291,10 +2622,6 @@ class SettingsWindow(Adw.ApplicationWindow):
         for field in settings_def.FIELDS:
             value = getattr(self.config, field.key, None)
             row = self._rows[field.key]
-            if field.key == "speedup_audio" and sys.platform == "win32":
-                value = 1.0
-                row.set_sensitive(False)
-                row.set_tooltip_text("Windows keeps natural speed")
             if field.kind == "bool":
                 row.set_active(bool(value))
                 self._current[field.key] = bool(value)
@@ -2430,7 +2757,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         if not check.get_active():
             return
         check.set_active(False)
-        self._toast(f"{name.replace('ggml-', '')} is not on this machine yet - "
+        self._toast(f"{settings_def.model_title(name)} is not on this machine yet - "
                     f"downloading it now")
         self._start_download(name)
 
@@ -2769,7 +3096,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             # Rebuild so the new model gains a radio and loses the button.
             self._rebuild_speech_page()
             self._model_checks[model].set_active(True)
-            self._toast(f"{model.replace('ggml-', '')} ready. Save to use it")
+            self._toast(f"{settings_def.model_title(model)} ready. Save to use it")
         elif err and "cancelled" in err.lower():
             self._toast("Download cancelled")
         elif err:

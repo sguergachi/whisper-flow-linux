@@ -1978,6 +1978,15 @@ class LocalBackend:
         if self.resident_available():
             return ("vulkan" if sys.platform == "win32"
                     and detect_accelerator().startswith("cuda") else "cpu-resident")
+        return self._server_engine()
+
+    def _server_engine(self) -> str:
+        """The whisper-server engine on disk: 'cuda12', 'cuda11', 'cpu'...
+
+        installed_engine() without the resident worker in front of it. On
+        Linux the worker is used only while Parakeet is the chosen model, so
+        the engine a Whisper model would get is this one, whatever is chosen.
+        """
         flat = _runtime_dir(self.config.config_dir) / self._exe_name
         cuda = _cuda_dir(self.config.config_dir) / self._exe_name
         plain = _plain_dir(self.config.config_dir) / self._exe_name
@@ -2019,6 +2028,21 @@ class LocalBackend:
     def engine_is_gpu(self) -> bool:
         return self.installed_engine() == "vulkan" or self.installed_engine().startswith("cuda")
 
+    def model_on_gpu(self, name: str) -> bool:
+        """Whether `name`, chosen here, would run on the GPU.
+
+        Per model, because the engine is: on Windows every model runs in the
+        Vulkan worker, Parakeet included, and that worker uses the GPU on an
+        NVIDIA machine. On Linux Parakeet runs only in the worker, a CPU
+        build, and the Whisper models in whisper-server, whose CUDA build is
+        the GPU one.
+        """
+        if sys.platform == "win32" and self.resident_available():
+            return detect_accelerator().startswith("cuda")
+        if model_kind(name) == "parakeet":
+            return False        # the Linux worker is CPU; servers cannot load it
+        return self._server_engine().startswith("cuda")
+
     def model_path(self, name: str | None = None) -> Path:
         name = name or self.config.model_name
         downloaded = _model_dir(self.config.config_dir) / f"{name}.bin"
@@ -2054,19 +2078,14 @@ class LocalBackend:
         recommended = recommended_model(
             detect_accelerator(), parakeet=self.worker_exe() is not None)
         current = self.working_model()
-        on_gpu = self.engine_is_gpu()
+        on_gpu = {name: self.model_on_gpu(name) for name in MODELS}
 
         def memory(name):
-            """(VRAM, RAM) in MB as it would run here; VRAM None on a CPU.
-
-            On a GPU engine every model runs on the GPU - except Parakeet off
-            Windows, whose worker is a CPU build.
-            """
+            """(VRAM, RAM) in MB as it would run here; VRAM None on a CPU."""
             if name not in MODELS:
                 return None, None
             _, cpu_ram, (vram, gpu_ram) = MODELS[name]
-            if on_gpu and not (model_kind(name) == "parakeet"
-                               and sys.platform != "win32"):
+            if on_gpu[name]:
                 return vram, gpu_ram
             return None, cpu_ram
 
@@ -2083,7 +2102,8 @@ class LocalBackend:
                 # one here. A row that says both is a row that cannot be
                 # chosen by mistake.
                 "gpu_only": name in GPU_MODELS,
-                "accelerated": on_gpu,
+                # Whether it runs on the GPU here: the GPU badge.
+                "accelerated": on_gpu[name],
             }
             for name, (size_mb, *_) in MODELS.items()
             # Parakeet needs our worker; offering it without one would be a
@@ -2109,7 +2129,7 @@ class LocalBackend:
                 "current": True,
                 "recommended": current == recommended,
                 "gpu_only": current in GPU_MODELS,
-                "accelerated": on_gpu,
+                "accelerated": self.model_on_gpu(current),
             })
         return rows
 

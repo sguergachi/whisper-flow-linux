@@ -109,14 +109,70 @@ def test_repeat_decoding_follows_the_setting(mode, live, expected):
 
 def test_memory_is_named_ram_or_vram_per_model(linux_backend, tmp_path, monkeypatch):
     _worker(tmp_path, monkeypatch)
-    monkeypatch.setattr(linux_backend, "engine_is_gpu", lambda: False)
+    monkeypatch.setattr(linux_backend, "_server_engine", lambda: "cpu")
     rows = {row["name"]: row for row in linux_backend.model_inventory()}
-    # A CPU engine: main memory only, for every model.
+    # A CPU engine: main memory only, for every model, and no GPU badge.
     assert all(row["vram_mb"] is None and row["ram_mb"] for row in rows.values())
+    assert not any(row["accelerated"] for row in rows.values())
 
-    monkeypatch.setattr(linux_backend, "engine_is_gpu", lambda: True)
+    monkeypatch.setattr(linux_backend, "_server_engine", lambda: "cuda12")
     rows = {row["name"]: row for row in linux_backend.model_inventory()}
     # A GPU engine runs every Whisper model on the GPU, small ones included.
     assert rows["ggml-tiny.en-q8_0"]["vram_mb"] and rows["ggml-tiny.en-q8_0"]["ram_mb"]
+    assert rows["ggml-tiny.en-q8_0"]["accelerated"]
     # The Linux worker is a CPU build: Parakeet uses RAM even on a GPU machine.
     assert rows[PARAKEET_MODEL]["vram_mb"] is None
+    assert not rows[PARAKEET_MODEL]["accelerated"]
+
+
+def test_linux_whisper_rows_keep_the_gpu_badge_while_parakeet_is_chosen(
+        linux_backend, tmp_path, monkeypatch):
+    # Choosing Parakeet puts the worker in front of installed_engine(), and
+    # that said "cpu-resident" for every row, though a Whisper model chosen
+    # next would run in the CUDA server.
+    _worker(tmp_path, monkeypatch)
+    _choose(linux_backend, PARAKEET_MODEL)
+    monkeypatch.setattr(linux_backend, "_server_engine", lambda: "cuda12")
+    rows = {row["name"]: row for row in linux_backend.model_inventory()}
+    assert rows["ggml-small.en-q8_0"]["accelerated"]
+    assert rows["ggml-small.en-q8_0"]["vram_mb"]
+    assert not rows[PARAKEET_MODEL]["accelerated"]
+
+
+def _windows(tmp_path, monkeypatch, accelerator):
+    monkeypatch.setattr(bm.sys, "platform", "win32")
+    monkeypatch.delenv("WHISPER_FLOW_MODEL_NAME", raising=False)
+    exe = tmp_path / "bundle" / "worker" / "whisper-flow-worker.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    monkeypatch.setattr(bm, "bundled_dir", lambda: tmp_path / "bundle")
+    monkeypatch.setattr(bm, "detect_accelerator", lambda: accelerator)
+    cfg = SimpleNamespace(config_dir=tmp_path, model_name=PARAKEET_MODEL,
+                          local_server_port=8082)
+    return LocalBackend(cfg)
+
+
+def test_parakeet_has_the_gpu_badge_in_the_windows_gpu_worker(tmp_path, monkeypatch):
+    backend = _windows(tmp_path, monkeypatch, "cuda12")
+    rows = {row["name"]: row for row in backend.model_inventory()}
+    # The Windows worker is the Vulkan build: on an NVIDIA machine Parakeet
+    # is on the GPU like every other model, and its row says so.
+    assert rows[PARAKEET_MODEL]["accelerated"]
+    assert rows[PARAKEET_MODEL]["vram_mb"]
+    assert all(row["accelerated"] for row in rows.values())
+
+
+def test_no_gpu_badge_where_the_windows_worker_runs_on_the_cpu(tmp_path, monkeypatch):
+    backend = _windows(tmp_path, monkeypatch, "cpu")
+    rows = {row["name"]: row for row in backend.model_inventory()}
+    assert not any(row["accelerated"] for row in rows.values())
+    assert rows[PARAKEET_MODEL]["vram_mb"] is None
+
+
+def test_the_badge_is_drawn_for_every_model_on_the_gpu_not_only_turbo():
+    import inspect
+
+    from whisper_flow import settings_gtk
+
+    source = inspect.getsource(settings_gtk)
+    assert 'if item["accelerated"] or item["gpu_only"]:' in source

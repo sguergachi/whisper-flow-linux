@@ -1594,17 +1594,19 @@ class SettingsWindow(Adw.ApplicationWindow):
 
             suffix = Gtk.Box(spacing=6)
             suffix.set_valign(Gtk.Align.CENTER)
-            # Which model uses the GPU, and whether this machine will give it
-            # one. Both halves matter: "GPU" alone on a machine running the
-            # CPU engine is the reassurance that hid the whole problem.
-            if item["gpu_only"]:
+            # Whether this model runs on the GPU here, and a warning on one
+            # that needs the GPU but would not get it. Per model: "GPU" on a
+            # model the CPU engine runs is the reassurance that hid the whole
+            # problem, and a model that does use the GPU (Parakeet in the
+            # Windows worker) has to say so too.
+            if item["accelerated"] or item["gpu_only"]:
                 pill = Gtk.Label(label="GPU" if item["accelerated"]
                                  else "needs GPU")
                 pill.add_css_class("model-pill")
                 pill.add_css_class("pill-gpu" if item["accelerated"]
                                    else "pill-warning")
                 pill.set_tooltip_text(
-                    "Uses the GPU" if item["accelerated"] else
+                    "Runs on the GPU" if item["accelerated"] else
                     "Too slow without the GPU engine")
                 suffix.append(pill)
             if item["current"]:

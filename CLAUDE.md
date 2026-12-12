@@ -6,6 +6,15 @@
 push it to `master`. Do not open a PR, do not ask whether one is wanted, and
 do not leave finished work sitting on a branch waiting to be merged.
 
+## Design
+
+Anything the app draws follows `DESIGN.md`. Read it before changing the
+settings window, a toast, a dialog or the pill.
+
+GTK is deliberately unpinned: the Windows build takes MSYS2's newest GTK 4
+and libadwaita on every run, and the Linux AppImage uses the host's. Keep it
+that way. When a new GTK breaks something, fix the app, not the version.
+
 ## Tests
 
 `pytest` runs the whole suite. The GTK tests exercise the real window in a

@@ -272,7 +272,9 @@ def test_the_window_leaves_out_what_nobody_should_need_to_change():
             "pystray_backend", "processing_lock_timeout", "watchdog_interval",
             "queue_request_timeout", "notification_min_interval",
             "notification_timeout", "local_server_port",
-            "manage_local_server"}
+            "manage_local_server",
+            # Decoding: each trades one failure for another.
+            "beam_size", "best_of", "no_speech_thold", "suppress_nst"}
     assert not offered & gone, offered & gone
     for key in gone:
         assert key in Config.model_fields, f"{key} is no longer read at all"

@@ -1076,10 +1076,6 @@ _SPIN = {
     "live_interval": (1, 0.1),
     "auto_stop_silence_duration": (1, 0.5),
     "max_recording_duration": (0, 30),
-    # Steppers like every other number, not a text field with a pencil.
-    "beam_size": (0, 1),
-    "best_of": (0, 1),
-    "no_speech_thold": (2, 0.05),
 }
 
 # Live Device-row meter. Absolute ref so ordinary speech (peaks ~1k–8k of

@@ -69,6 +69,10 @@ ADVANCED_SUBTITLES = {
 #                     (decided at import, before the config is read)
 #   testing           keep every capture
 #   notification fine print, the local server's port and whether to run it
+#   decoding          beam width, best-of, the no-speech threshold and hiding
+#                     non-speech tags - each measured against real captures,
+#                     and each trades one failure for another; the defaults
+#                     are the measured best
 FIELDS = (
     # --------------------------------------------------------------- Hotkeys
     # Three bindings, two behaviours. Push-to-talk is hold-to-speak.
@@ -135,29 +139,10 @@ FIELDS = (
           "Fast encoder", "Dictation", "bool",
           help="Faster, less accurate",
           group="Engine", advanced=True),
-
-    # Decode knobs passed through per request. Expert because each one was
-    # measured against real captures: beam search trades one hallucination
-    # for another, and suppress-nst replaces tags with word fillers.
-    Field("beam_size", "WHISPER_FLOW_BEAM_SIZE",
-          "Beam search width", "Dictation", "int", 1, 16,
-          help="1 is fastest",
-          group="Engine", advanced=True),
-    Field("best_of", "WHISPER_FLOW_BEST_OF",
-          "Best-of candidates", "Dictation", "int", 1, 16,
-          group="Engine", advanced=True),
     Field("repeat_decode", "WHISPER_FLOW_REPEAT_DECODE",
           "Retry unsure audio", "Dictation", "choice",
           choices=("final", "always", "off"),
           help="Final only keeps live typing fast",
-          group="Engine", advanced=True),
-    Field("no_speech_thold", "WHISPER_FLOW_NO_SPEECH_THOLD",
-          "No-speech threshold", "Dictation", "float", 0.0, 1.0,
-          help="Lower tries harder",
-          group="Engine", advanced=True),
-    Field("suppress_nst", "WHISPER_FLOW_SUPPRESS_NST",
-          "Hide non-speech tags", "Dictation", "bool",
-          help="May paste filler words",
           group="Engine", advanced=True),
 
     # --------------------------------------------------------------- General

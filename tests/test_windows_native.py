@@ -468,18 +468,68 @@ def overlay(monkeypatch):
     supervisor.shutdown()
 
 
+def _process_tree(pid):
+    """`pid` and every process descended from it.
+
+    A venv's python.exe is a launcher that runs the real interpreter as its
+    child, so in a source run the overlay's window belongs to a process the
+    supervisor never started directly. The frozen app has no launcher.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD),
+                    ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long),
+                    ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", ctypes.c_wchar * 260)]
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    kernel32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)    # PROCESS
+    parents = {}
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        ok = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while ok:
+            parents[entry.th32ProcessID] = entry.th32ParentProcessID
+            ok = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snapshot)
+    tree = {pid}
+    grew = True
+    while grew:
+        grew = False
+        for child, parent in parents.items():
+            if parent in tree and child not in tree and child != parent:
+                tree.add(child)
+                grew = True
+    return tree
+
+
 def _overlay_window(pid):
     """The overlay's HWND, found the way any other program would."""
     import ctypes
     user32 = ctypes.windll.user32
     found = []
+    tree = _process_tree(pid)
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
     def each(hwnd, _):
         owner = ctypes.c_ulong()
         user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd),
                                         ctypes.byref(owner))
-        if owner.value == pid:
+        if owner.value in tree:
             buf = ctypes.create_unicode_buffer(64)
             user32.GetWindowTextW(ctypes.c_void_p(hwnd), buf, 64)
             if buf.value == "whisper-flow-hud":
@@ -553,12 +603,20 @@ def test_a_frozen_overlay_is_replaced_and_the_pill_shown(overlay, tmp_path,
     from whisper_flow import hud as hud_module
     monkeypatch.setattr(hud_module, "SHOW_CONFIRM_S", 1.5)
     frozen = overlay._process
-    handle = ctypes.windll.kernel32.OpenProcess(0x0800, False, frozen.pid)
-    assert handle, "could not open the overlay to suspend it"
-    try:
-        ctypes.windll.ntdll.NtSuspendProcess(ctypes.c_void_p(handle))
-    finally:
-        ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    ctypes.windll.ntdll.NtSuspendProcess.argtypes = [ctypes.c_void_p]
+    suspended = []
+    for pid in _process_tree(frozen.pid):  # the launcher and the interpreter
+        handle = kernel32.OpenProcess(0x0800, False, pid)  # SUSPEND_RESUME
+        if handle:
+            try:
+                ctypes.windll.ntdll.NtSuspendProcess(handle)
+                suspended.append(pid)
+            finally:
+                kernel32.CloseHandle(handle)
+    assert suspended, "could not open the overlay to suspend it"
     level = _recording(tmp_path, 0)
     began = time.monotonic()
     overlay.show(level_file=level)

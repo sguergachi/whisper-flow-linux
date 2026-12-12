@@ -120,20 +120,49 @@ def list_devices(config_dir: ConfigDirOption = None):
         typer.echo(f"Could not open the audio system: {e}")
         return
     try:
-        typer.echo("Available audio input devices:")
-        typer.echo("─" * 50)
+        # One row per microphone, on the path recording uses. PortAudio
+        # lists each device once per Windows audio API, and printing all
+        # of them taught nobody which one to pick.
+        from .audio import default_capture_index, physical_capture_devices
+
+        raw = []
         for i in range(pa.get_device_count()):
             try:
                 dev = pa.get_device_info_by_index(i)
             except Exception:
                 continue            # vanished mid-enumeration; skip the row
-            if dev.get("maxInputChannels", 0) > 0:
-                name = dev.get("name", "Unknown")
-                channels = dev.get("maxInputChannels", 0)
-                rate = dev.get("defaultSampleRate", 0)
-                sel = "  ← current" if i == flow_app.config.mic_device_index else ""
-                typer.echo(f"  [{i}] {name}{sel}")
-                typer.echo(f"       Channels: {channels}, Sample Rate: {int(rate)} Hz")
+            if dev.get("maxInputChannels", 0) <= 0:
+                continue
+            try:
+                api = str(pa.get_host_api_info_by_index(
+                    dev["hostApi"]).get("name", ""))
+            except Exception:
+                api = ""
+            raw.append((i, str(dev.get("name", "Unknown")), api,
+                        dev.get("maxInputChannels", 0),
+                        dev.get("defaultSampleRate", 0)))
+        devices = physical_capture_devices(
+            [(i, name, api) for i, name, api, _ch, _rate in raw])
+        detail = {i: (ch, rate) for i, _n, _a, ch, rate in raw}
+        try:
+            default_name = str(
+                pa.get_default_input_device_info().get("name", "") or "")
+        except Exception:
+            default_name = ""
+        default_index = default_capture_index(
+            [(i, name, api) for i, name, api, _ch, _rate in raw],
+            default_name)
+        typer.echo("Available microphones:")
+        typer.echo("─" * 50)
+        for i, name, _api in devices:
+            channels, rate = detail.get(i, (0, 0))
+            marks = ""
+            if i == default_index:
+                marks += "  ← system default"
+            if i == flow_app.config.mic_device_index:
+                marks += "  ← current"
+            typer.echo(f"  [{i}] {name}{marks}")
+            typer.echo(f"       Channels: {channels}, Sample Rate: {int(rate)} Hz")
     finally:
         pa.terminate()
 

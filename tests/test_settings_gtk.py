@@ -80,6 +80,11 @@ if scenario == "mic_remap":
     ]
     settings_gtk._remap_unsupported_mic = (
         lambda index: 18 if index == 12 else None)
+if scenario == "mic_clean":
+    settings_gtk._list_input_devices = lambda: [
+        (18, "Microphone (Logi USB Headset)"),
+        (17, "Microphone (2- Realtek(R) Audio)"),
+    ]
 Gtk.init()
 w = settings_gtk.SettingsWindow()
 w.config.config_dir = config_dir
@@ -131,7 +136,7 @@ elif scenario == "load":
     assert w._rows["max_recording_duration"].get_value() == 300
     assert w._rows["live_transcription"].get_active() is True
     mic = w._rows["mic_device_index"]
-    assert mic.get_model().get_string(mic.get_selected()) == "Default"
+    assert mic.get_model().get_string(mic.get_selected()) == "System default"
 elif scenario == "models":
     from whisper_flow.backend import MODELS, model_kind
     # Parakeet is offered only where our worker is installed; here it is not.
@@ -459,12 +464,12 @@ elif scenario == "mic_race":
     assert not mics_listed(), "the list was not deferred at all"
     assert mic.get_model().get_n_items() == 2, "no configured device to leave"
     mic.set_selected(0)                     # back to Default, unsaved
-    assert mic.get_model().get_string(mic.get_selected()) == "Default"
+    assert mic.get_model().get_string(mic.get_selected()) == "System default"
 
     _gate.set()                             # now let the enumeration finish
     assert pump(mics_listed), "the microphone list never arrived"
     after = mic.get_model().get_string(mic.get_selected())
-    assert after == "Default", (
+    assert after == "System default", (
         f"the pending selection was reverted to {after!r} when the device "
         f"list arrived; the choice was taken from the saved baseline rather "
         f"than from the row")
@@ -507,7 +512,9 @@ elif scenario == "mic_host_api":
     sys.modules["pyaudio"] = fake
 
     listed = _real_list_input_devices()
-    assert listed == [(0, "Headset (MME)"), (2, "Headset (WASAPI)")], listed
+    # One physical microphone, once, on WASAPI, under its plain name:
+    # no MME twin, no API suffix and no index for a person to decode.
+    assert listed == [(2, "Headset")], listed
     # Outputs, DirectSound and WDM-KS are left out.
     assert all("Speakers" not in name for _, name in listed)
     assert all("DirectSound" not in name for _, name in listed)
@@ -531,11 +538,39 @@ elif scenario == "mic_remap":
     assert not any("unsupported" in (label or "").lower() for label in labels), (
         labels)
     chosen = model.get_string(mic.get_selected())
-    assert chosen is not None and chosen.startswith("18:"), chosen
+    assert chosen is not None and "Logi" in chosen, chosen
     assert w._choice_values.get("mic_device_index") == "18"
     # Rematch is not a user edit: opening settings is not dirty.
     w._refresh_dirty()
     assert not w._banner.get_revealed(), "rematch looked like an unsaved change"
+elif scenario == "mic_clean":
+    # The dropdown as a person sees it: system default first, then one
+    # clean name per microphone. Nothing in it needs decoding.
+    def listed():
+        model = mic_row().get_model()
+        return any("Logi" in (model.get_string(i) or "")
+                   for i in range(model.get_n_items()))
+    assert pump(listed), "the microphone list never arrived"
+    model = mic_row().get_model()
+    labels = [model.get_string(i) for i in range(model.get_n_items())]
+    assert labels == [
+        "System default",
+        "Microphone (Logi USB Headset)",
+        "Microphone (2- Realtek(R) Audio)",
+    ], labels
+    for label in labels:
+        for jargon in ("WASAPI", "MME", "DirectSound", "WDM-KS"):
+            assert jargon not in label, labels
+    assert not any(label[:1].isdigit() and ":" in label for label in labels), (
+        labels)
+    # And the system-default row names its microphone when that is known.
+    w._apply_mics(
+        [(18, "Microphone (Logi USB Headset)")], None,
+        "Microphone (Logi USB Headset)")
+    model = mic_row().get_model()
+    labels = [model.get_string(i) for i in range(model.get_n_items())]
+    assert labels[0] == (
+        "System default · Microphone (Logi USB Headset)"), labels
 elif scenario == "save_no_combo_read":
     # Dirty-poll and Save used to call ComboRow.get_selected(). With the
     # device popover open that re-enters GTK and freezes the window.
@@ -592,14 +627,14 @@ elif scenario == "mic_selected":
         return found
 
     assert pump(lambda: len(rows()) > 1), "the list never built its rows"
-    assert any(label.get_text() == "Default" for label, _ in rows())
+    assert any(label.get_text() == "System default" for label, _ in rows())
 
     def ticked():
         return {label.get_text() for label, tick in rows()
                 if tick.get_opacity() > 0.5}
 
     mic.set_selected(0)
-    assert ticked() == {"Default"}, (
+    assert ticked() == {"System default"}, (
         f"the open list marks {ticked()}, not the selected device")
 
     # And it follows the selection, rather than being drawn once.
@@ -1130,11 +1165,24 @@ def test_a_choice_made_before_the_mic_list_arrives_survives_it(tmp_path):
 def test_the_device_list_says_which_audio_api_each_entry_is(tmp_path):
     """One microphone, four entries: PortAudio lists it per host API.
 
-    Without the API on the label they are indistinguishable duplicates, and
-    they are not interchangeable - WASAPI and MME differ in what they will
-    resample and in how they behave when a device is busy.
+    The list a person picks from holds it once, on WASAPI, under its
+    plain name. Which API serves it is the app's business, not a choice
+    to offer someone who came to pick a microphone: MME beside WASAPI
+    beside DirectSound beside WDM-KS reads as four microphones, and
+    two of the four hang or grab the device exclusively.
     """
     result = _run(tmp_path, "mic_host_api")
+    assert "OK" in result.stdout, result.stderr
+
+
+def test_the_dropdown_shows_clean_microphone_names(tmp_path):
+    """System default first, then each microphone under its own name.
+
+    No PortAudio index, no host-API suffix, no duplicate rows for one
+    device: the closed row and the open list both read as microphones,
+    not as a driver inventory.
+    """
+    result = _run(tmp_path, "mic_clean")
     assert "OK" in result.stdout, result.stderr
 
 

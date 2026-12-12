@@ -938,8 +938,19 @@ class WhisperFlow:
 
             if inputs:
                 chosen = self.config.mic_device_index
-                which = (f"device {chosen}" if chosen is not None
-                         else f"default ({inputs[0]})")
+                if chosen is not None:
+                    which = f"device {chosen}"
+                else:
+                    # The OS default by name, not the first input that
+                    # happened to enumerate: those are different devices
+                    # on machines with more than one microphone.
+                    try:
+                        default_name = str(pa.get_default_input_device_info(
+                        ).get("name", "") or "")
+                    except Exception:
+                        default_name = ""
+                    which = (f"system default ({default_name})"
+                             if default_name else "system default")
                 tests.append({"name": "Microphone", "status": "pass",
                               "message": f"{len(inputs)} input(s); using {which}"})
             else:

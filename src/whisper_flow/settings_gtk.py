@@ -328,7 +328,7 @@ window.settings list.boxed-list > row {
 /* The device list, not the row: the row stays the width of the page and
    ellipsizes the one name it shows, while the popup you open to compare
    names is wide enough to read them. 520px is a long Windows device name
-   with its host API suffix, inside a 760px window. Restored - it was lost
+   inside a 760px window. Restored - it was lost
    resolving a merge, leaving the factory without the floor it needs for the
    case where the popover declines to grow past the row. */
 .mic-row popover listview { min-width: 520px; }
@@ -683,8 +683,9 @@ def _gobject_pointer(obj) -> int:
 # Windows host APIs we will not open for capture. PortAudio still lists them
 # (one physical mic becomes four rows), but DirectSound hangs the settings
 # Test meter and freezes the UI, and WDM-KS is exclusive kernel streaming
-# that fails whenever anything else holds the endpoint. Default recording
-# already prefers WASAPI; the dropdown must not offer the bad paths.
+# that fails whenever anything else holds the endpoint. Recording picks
+# the best API of each microphone itself; the dropdown offers each
+# microphone once and never a backend by name.
 # The predicate lives in audio.py so capture and the dropdown agree.
 
 
@@ -694,27 +695,39 @@ def _host_api_supported(api: str) -> bool:
     return host_api_supported(api)
 
 
-def _list_input_devices() -> list[tuple[int, str]]:
-    """(index, name) for every *supported* capture device, or nothing if down.
+# The name the OS gave its default input on the last enumeration, so the
+# first row of the dropdown can say which microphone "System default"
+# actually is. Set by _list_input_devices; empty when it could not be read.
+_last_default_input_name = ""
 
-    The name carries the host API, because without it the list reads as
-    duplicates: PortAudio enumerates each physical microphone once per
-    Windows audio API - MME, DirectSound, WASAPI, WDM-KS - so one headset is
-    four entries with the same name and four different indices. They are not
-    interchangeable either. WASAPI is the modern path; MME still works.
-    DirectSound and WDM-KS are omitted - selecting them caused freezes and
-    exclusive-mode open failures.
+
+def _list_input_devices() -> list[tuple[int, str]]:
+    """(index, name) for every physical microphone, or nothing if down.
+
+    One row per microphone, on the capture path recording will use:
+    PortAudio enumerates each device once per Windows audio API - MME,
+    DirectSound, WASAPI, WDM-KS - so one headset used to be four rows
+    with the same name, differing only in a suffix nobody should have
+    to decode. `audio.physical_capture_devices` keeps the best row of
+    each (WASAPI on Windows) and drops the rest, so the name here is
+    just the microphone's name: no index, no API, nothing to learn.
     """
+    global _last_default_input_name
     try:
         import pyaudio
-        from .audio import capture_name_listed
+        from .audio import physical_capture_devices
         try:
             pa = pyaudio.PyAudio()
         except Exception as e:
             log(f"[SETTINGS] could not open the audio system: {e}")
             return []
         try:
-            devices = []
+            try:
+                _last_default_input_name = str(
+                    pa.get_default_input_device_info().get("name", "") or "")
+            except Exception:
+                _last_default_input_name = ""
+            raw = []
             count = pa.get_device_count()
             for i in range(count):
                 # A device that vanishes mid-enumeration (unplugged headset,
@@ -724,16 +737,12 @@ def _list_input_devices() -> list[tuple[int, str]]:
                     info = pa.get_device_info_by_index(i)
                     if int(info.get("maxInputChannels", 0)) <= 0:
                         continue
-                    api = _host_api_name(pa, info)
-                    if not _host_api_supported(api):
-                        continue
-                    name = str(info.get("name", f"device {i}"))
-                    if not capture_name_listed(name, api):
-                        continue
-                    devices.append((i, f"{name} ({api})" if api else name))
+                    raw.append((i, str(info.get("name", f"device {i}")),
+                                _host_api_name(pa, info)))
                 except Exception:
                     continue
-            return devices
+            return [(i, name) for i, name, _api in
+                    physical_capture_devices(raw)]
         finally:
             pa.terminate()
     except Exception as e:
@@ -741,13 +750,34 @@ def _list_input_devices() -> list[tuple[int, str]]:
         return []
 
 
-def _remap_unsupported_mic(index: int) -> int | None:
-    """Worker-thread: WASAPI/MME twin of a hidden DirectSound/WDM-KS index.
+def _system_default_label(devices: list, default_name: str) -> str:
+    """The first dropdown row: which microphone the system default is.
 
-    The dropdown does not list those backends, so a saved index from them
-    would otherwise stay selected as "(unsupported)". Recording rematches
-    the same way; this is so the row shows the device that will actually
-    open.
+    "System default" alone asks the user to trust a promise; naming the
+    microphone it resolves to - the full name, matched across MME's
+    truncated spelling - makes the promise checkable at a glance.
+    """
+    if default_name:
+        try:
+            from .audio import default_capture_index
+            index = default_capture_index(
+                [(i, name, "") for i, name in devices], default_name)
+        except Exception:
+            index = None
+        if index is not None:
+            name = next((n for i, n in devices if i == index), "")
+            if name:
+                return f"System default · {name}"
+    return "System default"
+
+
+def _remap_unsupported_mic(index: int) -> int | None:
+    """Worker-thread: best-API twin of a saved index the list no longer shows.
+
+    The dropdown lists each microphone once, on its best API, so a saved
+    MME, DirectSound or WDM-KS index is not among its rows. Recording
+    rematches the same way; this is so the row shows the microphone
+    that will actually open, on the path it will actually use.
     """
     try:
         import pyaudio
@@ -779,18 +809,20 @@ def _remap_unsupported_mic(index: int) -> int | None:
 
 
 def _list_devices_and_remap(
-        configured: int | None) -> tuple[list[tuple[int, str]], int | None]:
-    """Supported devices plus the index the dropdown should land on.
+        configured: int | None) -> tuple[list[tuple[int, str]], int | None, str]:
+    """Physical devices, the index the dropdown should land on, and the
+    name of the system default input.
 
-    ``configured`` is rematched when it is missing from the supported
-    list (a saved DirectSound/WDM-KS row). None means Default.
+    ``configured`` is rematched when it is missing from the list (a
+    saved MME/DirectSound/WDM-KS row). None means System default.
     """
     devices = _list_input_devices()
+    default_name = _last_default_input_name
     if configured is None:
-        return devices, None
+        return devices, None, default_name
     if any(i == configured for i, _ in devices):
-        return devices, configured
-    return devices, _remap_unsupported_mic(configured)
+        return devices, configured, default_name
+    return devices, _remap_unsupported_mic(configured), default_name
 
 
 @contextlib.contextmanager
@@ -858,12 +890,41 @@ def _linux_shared_input_index(pa) -> int | None:
 
 
 def _resolve_meter_device(pa, device):
-    """Device index to open for Test. None stays None on Windows.
+    """Device index to open for Test: the one recording would open.
 
-    On Linux, Default (None) is rewritten to the shared Pulse/PipeWire
-    PCM so Test does not try a hw: node the session already owns.
+    Test that listens to a different microphone than dictation will use
+    proves nothing, so System default (None) resolves here exactly the
+    way the recorder resolves it. On Windows that is the OS default
+    input, matched by name, on its best API - opening None would take
+    PortAudio's own default through MME and could light up a different
+    device entirely. On Linux it is the shared Pulse/PipeWire PCM, so
+    Test does not try a hw: node the session already owns.
     """
     if device is not None:
+        return device
+    if sys.platform == "win32":
+        try:
+            from .audio import default_capture_index
+            raw = []
+            for i in range(pa.get_device_count()):
+                try:
+                    info = pa.get_device_info_by_index(i)
+                    if int(info.get("maxInputChannels", 0)) <= 0:
+                        continue
+                    raw.append((i, str(info.get("name", "")),
+                                _host_api_name(pa, info)))
+                except Exception:
+                    continue
+            try:
+                default_name = str(
+                    pa.get_default_input_device_info().get("name", "") or "")
+            except Exception:
+                default_name = ""
+            resolved = default_capture_index(raw, default_name)
+            if resolved is not None:
+                return resolved
+        except Exception:
+            pass
         return device
     shared = _linux_shared_input_index(pa)
     return shared if shared is not None else device
@@ -2396,7 +2457,7 @@ class SettingsWindow(Adw.ApplicationWindow):
                                model=Gtk.StringList.new(choices))
             if is_mic:
                 # Capture device names are long and all alike at the front -
-                # "Microphone Array (AMD Audio Device) (Windows WASAPI...)" -
+                # "Microphone Array (AMD Audio Device)" and its neighbours -
                 # so the default factory, which ellipsizes each row to the
                 # width of the closed combo, cut every one of them off at
                 # exactly the point where they start to differ. The list is
@@ -2514,32 +2575,32 @@ class SettingsWindow(Adw.ApplicationWindow):
         row.add_controller(controller)
 
     def _mic_choices(self) -> list[str]:
-        """Display strings for the microphone dropdown, default first.
+        """Display strings for the microphone dropdown, system default first.
 
         Deliberately does not enumerate anything. Opening PortAudio walks
-        every host API on the machine - MME, DirectSound, WASAPI and WDM-KS,
-        forty-odd devices between them on a laptop with a headset paired -
-        and the window cannot be shown until it returns. The real list
-        arrives from a thread once there is a window to put it in; until then
-        this is enough for the configured device to be selected correctly.
+        every host API on the machine, forty-odd devices between them on
+        a laptop with a headset paired, and the window cannot be shown
+        until it returns. The real list arrives from a thread once there
+        is a window to put it in; until then this is enough for the
+        configured device to be selected correctly.
         """
-        self._mic_display = {"Default": ""}
+        self._mic_display = {"System default": ""}
         configured = self.config.mic_device_index
         if configured is not None:
-            self._mic_display[f"{configured}: ..."] = str(configured)
+            self._mic_display["Selected microphone"] = str(configured)
         return list(self._mic_display)
 
     def _load_mics_in_background(self):
         """Fill the microphone dropdown once the window is up."""
         def work():
-            devices, remapped = _list_devices_and_remap(
+            devices, remapped, default_name = _list_devices_and_remap(
                 self.config.mic_device_index)
-            GLib.idle_add(self._apply_mics, devices, remapped)
+            GLib.idle_add(self._apply_mics, devices, remapped, default_name)
 
         threading.Thread(target=work, daemon=True,
                          name="whisper-flow-mic-list").start()
 
-    def _apply_mics(self, devices: list, remapped=None) -> bool:
+    def _apply_mics(self, devices: list, remapped=None, default_name="") -> bool:
         """Swap in the real device list, keeping whatever is selected.
 
         One idle callback for the whole swap, so the dirty poll never sees a
@@ -2552,19 +2613,27 @@ class SettingsWindow(Adw.ApplicationWindow):
         enumeration is on a thread at all is that it is slow enough for
         someone to get there first.
 
-        A saved DirectSound/WDM-KS index is rematched to its WASAPI (or
-        MME) twin. The unsupported row is never offered and never kept
-        selected - picking it is what froze Test and opened a backend
-        that cannot be used.
+        A saved MME/DirectSound/WDM-KS index is rematched to the same
+        microphone on its best API. That row is never offered and never
+        kept selected - picking it is what froze Test, opened a backend
+        that cannot be used, or recorded quietly through a legacy one.
         """
         row = self._rows.get("mic_device_index")
         if row is None:
             return False
         selected = self._choice_values.get("mic_device_index", "")
 
-        self._mic_display = {"Default": ""}
+        # Clean names only: no index, no host API. Two microphones that
+        # share a name (a pair of identical headsets) get a number, so
+        # every row still maps to exactly one device.
+        self._mic_display = {_system_default_label(devices, default_name): ""}
+        seen: dict[str, int] = {}
         for index, name in devices:
-            self._mic_display[f"{index}: {name}"] = str(index)
+            display = name
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] > 1 or display in self._mic_display:
+                display = f"{name} ({seen[name]})"
+            self._mic_display[display] = str(index)
         if selected and selected not in self._mic_display.values():
             if (remapped is not None
                     and str(remapped) in self._mic_display.values()):

@@ -91,8 +91,9 @@ FIELDS = (
           help="Spare key, same as above"),
 
     # ------------------------------------------------------------- Dictation
-    Field("mic_device_index", "MIC_DEVICE_INDEX", "Device",
+    Field("mic_device_index", "MIC_DEVICE_INDEX", "Microphone",
           "Dictation", "choice",   # choices filled in from the device list
+          help="System default follows your system",
           group="Microphone"),
     Field("keep_mic_hot", "WHISPER_FLOW_KEEP_MIC_HOT",
           "Keep mic ready", "Dictation", "bool",

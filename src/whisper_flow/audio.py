@@ -188,40 +188,96 @@ def capture_name_listed(name: str, api: str = "") -> bool:
     return True
 
 
+def capture_api_rank(api: str) -> int:
+    """How modern a capture API is, for choosing between rows of one mic.
+
+    WASAPI is the current Windows path. MME still works, but it is the
+    legacy interface: slower to open, and measurably quieter on the same
+    microphone. Anything else supported (ALSA and friends) sits with
+    MME; the known-bad backends do not rank at all.
+    """
+    if not host_api_supported(api):
+        return -1
+    return 2 if "wasapi" in (api or "").lower() else 1
+
+
+def physical_capture_devices(
+        devices: list[tuple[int, str, str]]) -> list[tuple[int, str, str]]:
+    """One row per physical microphone, on its best capture API.
+
+    ``devices`` is ``(index, name, api_name)`` for every input PortAudio
+    found. PortAudio lists each microphone once per Windows API, so one
+    headset arrives as four rows a person cannot tell apart. This keeps
+    the best row of each physical device - WASAPI where it exists - and
+    drops the backends that hang or grab the endpoint exclusively, and
+    the ALSA plugin PCMs that are not microphones at all. Order follows
+    first sight of each device, so the list does not jump around.
+    """
+    physical: list[tuple[int, str, str]] = []
+    for index, name, api in devices:
+        if capture_api_rank(api) < 0:
+            continue
+        if not capture_name_listed(name, api):
+            continue
+        # Windows' mapper rows are not microphones either: they are the
+        # system default under another name, which the first row of the
+        # list already says in words a person can act on.
+        if name.strip().lower().startswith(
+                ("microsoft sound mapper", "primary sound capture")):
+            continue
+        for position, (kept, kept_name, kept_api) in enumerate(physical):
+            if not _same_device(kept_name, name):
+                continue
+            if capture_api_rank(api) > capture_api_rank(kept_api):
+                physical[position] = (index, name, api)
+            break
+        else:
+            physical.append((index, name, api))
+    return physical
+
+
+def default_capture_index(
+        devices: list[tuple[int, str, str]],
+        default_name: str) -> int | None:
+    """The physical device the OS calls its default, on its best API.
+
+    ``default_name`` is the name the OS reports for its default input -
+    on Windows that arrives through MME, truncated, so it is matched
+    the way ``_same_device`` matches. None when it names nothing on
+    offer, so the caller can fall back rather than guess.
+    """
+    if not default_name:
+        return None
+    for index, name, _api in physical_capture_devices(devices):
+        if _same_device(name, default_name):
+            return index
+    return None
+
+
 def rematch_capture_index(
         index: int,
         devices: list[tuple[int, str, str]]) -> int | None:
-    """A supported capture index for ``index``, or None if none exists.
+    """The best capture index for ``index``, or None if none exists.
 
-    ``devices`` is ``(index, name, api_name)`` for every input. Returns
-    ``index`` when that row is already a supported API (WASAPI, MME,
-    ALSA, …). DirectSound and WDM-KS are replaced by the same physical
-    microphone on WASAPI, then any other supported API. A vanished
-    index, or one with no supported twin, returns None so the caller
-    can fall through to the WASAPI default pick rather than opening a
-    backend that hangs or takes exclusive access.
+    ``devices`` is ``(index, name, api_name)`` for every input. A row
+    already on WASAPI (or with no better twin) keeps its own index.
+    Every other row - MME, DirectSound, WDM-KS - is replaced by the
+    same physical microphone on its best API, so a choice saved when
+    the dropdown still offered those names records the modern way.
+    A vanished index, or one with no usable twin, returns None so the
+    caller can fall through to the system-default pick rather than
+    opening a backend that hangs or takes exclusive access.
     """
     by_index = {i: (name, api) for i, name, api in devices}
     if index not in by_index:
         return None
     name, api = by_index[index]
-    if host_api_supported(api):
+    if "wasapi" in (api or "").lower():
         return index
-    wasapi = None
-    other = None
-    for i, candidate, candidate_api in devices:
-        if i == index or not host_api_supported(candidate_api):
-            continue
-        if not _same_device(candidate, name):
-            continue
-        if "wasapi" in candidate_api.lower():
-            wasapi = i
-            break
-        if other is None:
-            other = i
-    if wasapi is not None:
-        return wasapi
-    return other
+    for kept, kept_name, _kept_api in physical_capture_devices(devices):
+        if _same_device(kept_name, name):
+            return kept
+    return None
 
 
 def trim_silence(frames: list, vad, sample_rate: int, frame_ms: int,
@@ -353,22 +409,29 @@ class AudioRecorder:
         application can reach; below it is the audio engine and kernel
         streaming, which need a driver.
 
-        A device set explicitly in config wins only when it is a supported
-        capture API. A saved DirectSound or WDM-KS index is rematched to
-        the same microphone on WASAPI; opening those backends hangs the
-        settings meter and fails exclusive capture.
+        A device set explicitly in config wins on its best API: a saved
+        MME, DirectSound or WDM-KS index is rematched to the same
+        microphone on WASAPI; opening those backends hangs the settings
+        meter and fails exclusive capture, and MME is quieter besides.
+
+        No explicit device means the system default, and that means the
+        microphone the OS was told to use - matched by name, on WASAPI -
+        not whatever a host API happens to call its own default. Those
+        two disagree on real machines, and trusting the API's answer is
+        how "Default" recorded from something random.
         """
         if self.config.mic_device_index is not None:
             remapped = self._remap_configured_device(
                 self.config.mic_device_index)
             if remapped is not None:
                 avoided = getattr(self, "_avoid_device", None)
-                if avoided is not None and remapped == avoided:
-                    log(f"[AUDIO] configured device {remapped} gave only "
-                        f"digital silence last time; using the default "
-                        f"instead for now")
-                    return None
-                return remapped
+                if avoided is None or remapped != avoided:
+                    return remapped
+                log(f"[AUDIO] configured device {remapped} gave only "
+                    f"digital silence last time; using the system "
+                    f"default instead for now")
+                # Fall through to the system-default pick below, so the
+                # fallback is the modern path too, not MME by accident.
             # Gone, or unsupported with no twin. On Windows fall through
             # to the WASAPI pick; elsewhere the platform default.
             if sys.platform != "win32" or self.pa is None:
@@ -376,6 +439,13 @@ class AudioRecorder:
         if sys.platform != "win32" or self.pa is None:
             return None
         try:
+            # The OS default first, by name, on its best API. Only when
+            # that names nothing on offer do the fallbacks below run.
+            by_name = default_capture_index(
+                self._capture_devices(), self._os_default_name())
+            if (by_name is not None
+                    and by_name != getattr(self, "_avoid_device", None)):
+                return self._use_device(by_name)
             for index in range(self.pa.get_host_api_count()):
                 api = self.pa.get_host_api_info_by_index(index)
                 if "wasapi" not in str(api.get("name", "")).lower():
@@ -406,36 +476,36 @@ class AudioRecorder:
                     log(f"[AUDIO] using WASAPI input device {replacement} "
                         f"instead")
                     device = replacement
-                # WASAPI shared mode does not resample: it plays back only at
-                # the rate the device is configured for, and rejects anything
-                # else with "invalid sample rate". MME quietly converted, which
-                # is why moving to WASAPI broke recording outright. Ask first.
-                if not self._device_supports_our_rate(device):
-                    # Kept, not abandoned. It runs at its own rate and we
-                    # convert; handing it back meant the platform default
-                    # through MME, which is the same microphone several
-                    # times quieter.
-                    self._log_device_choice(device, self._native_rate(device))
-                    return device
-                self._log_device_choice(device, self.config.sample_rate)
-                return device
+                return self._use_device(device)
         except Exception as e:
             log(f"[AUDIO] could not pick a WASAPI device: {e}")
         return None
 
-    def _remap_configured_device(self, index: int) -> int | None:
-        """Keep ``index`` if it is a supported capture device; else rematch.
+    def _use_device(self, device: int) -> int:
+        """Log the rate a chosen device will run at, and hand it back.
 
-        None means the configured row is gone or on DirectSound/WDM-KS
-        with no WASAPI/MME twin, so the caller should auto-pick.
-        Fail open (return ``index``) only when the audio system itself
-        cannot be queried - better a saved device than silence.
+        WASAPI shared mode does not resample: it plays back only at
+        the rate the device is configured for, and rejects anything
+        else with "invalid sample rate". MME quietly converted, which
+        is why moving to WASAPI broke recording outright. Ask first.
+        A device that cannot do our rate is kept, not abandoned: it
+        runs at its own rate and we convert; handing it back meant the
+        platform default through MME, several times quieter.
         """
+        if not self._device_supports_our_rate(device):
+            self._log_device_choice(device, self._native_rate(device))
+            return device
+        self._log_device_choice(device, self.config.sample_rate)
+        return device
+
+    def _capture_devices(self) -> list[tuple[int, str, str]]:
+        """(index, name, api_name) for every input on offer, or []."""
         if self.pa is None:
-            return index
+            return []
+        devices = []
         try:
-            devices = []
-            for i in range(self.pa.get_device_count()):
+            count = self.pa.get_device_count()
+            for i in range(count):
                 try:
                     info = self.pa.get_device_info_by_index(i)
                     if int(info.get("maxInputChannels", 0)) <= 0:
@@ -446,14 +516,38 @@ class AudioRecorder:
                     devices.append((i, str(info.get("name", "")), api))
                 except Exception:
                     continue
-            remapped = rematch_capture_index(index, devices)
+        except Exception:
+            return []
+        return devices
+
+    def _os_default_name(self) -> str:
+        """The name the OS gives its default input, or "" if unreadable."""
+        try:
+            return str(
+                self.pa.get_default_input_device_info().get("name", "")
+                or "")
+        except Exception:
+            return ""
+
+    def _remap_configured_device(self, index: int) -> int | None:
+        """The best-API twin of ``index``, or None if it is gone.
+
+        None means the configured row has vanished or has no usable
+        twin, so the caller should pick the system default instead.
+        Fail open (return ``index``) only when the audio system itself
+        cannot be queried - better a saved device than silence.
+        """
+        if self.pa is None:
+            return index
+        try:
+            remapped = rematch_capture_index(index, self._capture_devices())
             if remapped is None:
                 log(f"[AUDIO] configured device {index} is unsupported "
-                    f"or gone; picking a WASAPI device instead")
+                    f"or gone; picking the system default instead")
                 return None
             if remapped != index:
-                log(f"[AUDIO] configured device {index} is not a "
-                    f"supported capture API; using {remapped}")
+                log(f"[AUDIO] configured device {index} has a better "
+                    f"capture path; using {remapped}")
             return remapped
         except Exception as e:
             log(f"[AUDIO] could not check configured device {index}: {e}")

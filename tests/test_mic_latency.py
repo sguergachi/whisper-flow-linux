@@ -620,7 +620,9 @@ def test_an_unnameable_default_falls_back_to_the_first_input(
 
 
 def test_rematch_replaces_directsound_and_wdmks_with_wasapi():
-    """The dropdown hid those backends; a saved index must not keep using them."""
+    """The dropdown hid those backends; a saved index must not keep using
+    them. A saved MME row upgrades too: it is the same microphone through
+    the quieter legacy interface, and WASAPI is the one recording uses."""
     from whisper_flow.audio import rematch_capture_index
 
     devices = [
@@ -635,8 +637,66 @@ def test_rematch_replaces_directsound_and_wdmks_with_wasapi():
     assert rematch_capture_index(12, devices) == 18
     assert rematch_capture_index(21, devices) == 18
     assert rematch_capture_index(18, devices) == 18
-    assert rematch_capture_index(1, devices) == 1
+    assert rematch_capture_index(1, devices) == 18
     assert rematch_capture_index(99, devices) is None
+
+
+# ------------------------------------------------- one mic, listed once
+def test_one_physical_microphone_is_listed_once_on_its_best_api():
+    """One mic, four PortAudio rows: the list a person picks from holds it
+    once, on WASAPI - the modern path - and never on MME, DirectSound or
+    WDM-KS beside it. Nobody should have to know what those names mean."""
+    from whisper_flow.audio import physical_capture_devices
+
+    devices = [
+        (0, "Microsoft Sound Mapper - Input", "MME"),
+        (1, "Microphone (Logi USB Headset)", "MME"),
+        (2, "Microphone (2- Realtek(R) Audio", "MME"),
+        (12, "Microphone (Logi USB Headset)", "Windows DirectSound"),
+        (17, "Microphone (2- Realtek(R) Audio)", "WASAPI"),
+        (18, "Microphone (Logi USB Headset)", "WASAPI"),
+        (21, "Microphone (Logi USB Headset)", "WDM-KS"),
+    ]
+    physical = physical_capture_devices(devices)
+    # No Sound Mapper row either: that is the system default under a
+    # name nobody can act on, and the list already has a row for it.
+    assert physical == [
+        (18, "Microphone (Logi USB Headset)", "WASAPI"),
+        (17, "Microphone (2- Realtek(R) Audio)", "WASAPI"),
+    ], physical
+
+
+def test_a_microphone_with_no_wasapi_twin_keeps_its_only_good_row():
+    from whisper_flow.audio import physical_capture_devices
+
+    devices = [
+        (1, "Microphone (Old USB Mic)", "MME"),
+        (4, "Microphone (Old USB Mic)", "Windows DirectSound"),
+    ]
+    assert physical_capture_devices(devices) == [
+        (1, "Microphone (Old USB Mic)", "MME")]
+
+
+def test_system_default_means_the_microphone_the_os_was_told_to_use(
+        recorder, monkeypatch):
+    """WASAPI's own default pointed at the Realtek array while Windows was
+    told to use the Logi headset. Trusting the API's default over the OS
+    default is how 'Default' recorded from something random."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    _reported_machine(recorder, wasapi_default=17,
+                      default_input_name="Microphone (Logi USB Headset)")
+    assert recorder._input_device_index() == 18
+
+
+def test_a_saved_mme_choice_records_through_wasapi_instead(
+        recorder, monkeypatch):
+    """An old MME pin is the same microphone through a quieter, slower
+    interface from 1991. It follows its WASAPI twin, it does not stay."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    recorder.config.mic_device_index = 1        # the MME Logi row
+    _reported_machine(recorder, wasapi_default=18,
+                      default_input_name="Microphone (Logi USB Headset)")
+    assert recorder._input_device_index() == 18
 
 
 def test_a_configured_directsound_device_is_not_opened(

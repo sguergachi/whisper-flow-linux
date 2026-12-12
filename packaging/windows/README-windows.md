@@ -77,11 +77,15 @@ security policies; this design does not disable or alter them.
 
 ## How it works here, and how that differs from Linux
 
-* **Hotkeys are polled, not hooked.** A low-level keyboard hook is the usual
-  approach and is the wrong one in Python: its callback needs the GIL, and
-  while another thread holds it Windows blocks *all* system input waiting —
-  the mouse and keyboard freeze. Polling key state cannot stall anything and
-  cannot swallow a keystroke.
+* **Hotkeys are read by polling; a small helper owns them while held.** A
+  low-level keyboard hook inside the app would need Python's GIL in its
+  callback, and while another thread held it Windows would block *all*
+  system input - the mouse and keyboard freeze. So the app polls key state,
+  and the keyboard hook lives in a separate helper process that does nothing
+  else. It acts only once a hotkey's keys are all down, and then only on
+  those keys - swallowing them until you let go, so Windows does not open
+  Start or a menu while you dictate. Every other key passes through
+  untouched; nothing is recorded, logged or sent anywhere.
 * **The Windows key is taken out of the hold before anything is typed.**
   A held Win turns every injected character into a shell combination —
   Win+Down minimises the window, Win+D shows the desktop — so holding

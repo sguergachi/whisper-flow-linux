@@ -188,7 +188,7 @@ def test_a_dead_server_is_not_followed_by_a_gpu_offer(daemon):
     # Startup failure is now surfaced (was silent "No whisper server
     # configured" only on first dictation); the GPU upsell is still suppressed.
     assert notify.call_count == 1
-    assert "failed to start" in notify.call_args[0][0].lower()
+    assert "couldn't start" in notify.call_args[0][0].lower()
     assert "gpu" not in notify.call_args[0][0].lower()
 
 
@@ -459,7 +459,7 @@ def test_a_window_that_dies_after_the_click_is_still_announced(daemon):
     with patch.object(daemon, "notify") as notify:
         with patch.object(daemon, "prewarm_settings"):
             daemon._after_tool_window(process)
-    assert "could not open" in notify.call_args[0][0]
+    assert "couldn't open" in notify.call_args[0][0]
 
 
 def test_closing_the_window_builds_the_next_one(daemon):
@@ -582,7 +582,7 @@ def test_update_click_does_not_claim_current_when_the_check_failed(
     told = []
     monkeypatch.setattr(daemon, "notify", told.append)
     daemon._update_clicked()
-    assert told == ["Could not check for updates"]
+    assert told == ["Couldn't check for updates"]
 
 
 def test_update_click_while_recording_defers_the_restart(daemon, monkeypatch):

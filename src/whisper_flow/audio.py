@@ -1780,7 +1780,7 @@ class AudioRecorder:
 
         """
         if pyaudio is None:
-            self.system_manager.notify("PyAudio not available")
+            self.system_manager.notify("The microphone can't be used: audio support is missing from this install.")
             return False
         if self.pa is None:
             # Construction is not allowed to fail, so the failure surfaces
@@ -1791,6 +1791,6 @@ class AudioRecorder:
                     self.pa = pyaudio.PyAudio()
             except Exception as e:
                 log(f"[AUDIO] audio system still unavailable: {e}")
-                self.system_manager.notify(f"No audio system: {e}")
+                self.system_manager.notify(f"Can't reach your microphone: {e}")
                 return False
         return True

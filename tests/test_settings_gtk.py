@@ -161,12 +161,12 @@ elif scenario == "gpu_model_fetches_engine":
 elif scenario == "save":
     w._rows["live_interval"].set_value(1.4)
     w._on_save()
-    # Immediate toast is "Saving..." - write + restart finish off-thread.
+    # Immediate toast is "Saving…" - write + restart finish off-thread.
     assert "Saving" in (w._last_toast_title or "")
     assert pump(lambda: (
         not w._working
         and os.path.exists(config_dir + "/.env")
-        and "Saved and restarted" in (w._last_toast_title or "")
+        and (w._last_toast_title or "") == "Saved"
     )), f"async save never finished: toast={w._last_toast_title!r}"
 elif scenario == "save_write_fail":
     # Disk error must not claim success, and must leave edits dirty.
@@ -182,9 +182,13 @@ elif scenario == "save_write_fail":
     w._on_save()
     assert pump(lambda: (
         not w._working
-        and "Could not save" in (w._last_toast_title or "")
+        and "Couldn't save" in (w._last_toast_title or "")
     )), f"write failure never toasted: {w._last_toast_title!r}"
-    assert "permission denied" in (w._last_toast_title or "").lower()
+    # The headline says what failed; the reason is right under it.
+    shown = (w._last_toast_title or "") + " " + (
+        w._last_error_dialog.get_body() if w._last_error_dialog else "")
+    # In words ("isn't allowed to write"); Copy error keeps the raw text.
+    assert "isn't allowed to write" in shown, shown
     assert not os.path.exists(config_dir + "/.env"), "failed write created .env"
     # Dirty banner returns so the user can try again or Cancel.
     assert pump(lambda: w._banner.get_revealed()), (
@@ -197,7 +201,7 @@ elif scenario == "save_restart_fail":
     assert pump(lambda: (
         not w._working
         and os.path.exists(config_dir + "/.env")
-        and "could not restart" in (w._last_toast_title or "").lower()
+        and "couldn't restart" in (w._last_toast_title or "").lower()
     )), f"restart failure never toasted: {w._last_toast_title!r}"
     # Values are committed (file on disk); dirty strip stays clear.
     assert abs(w._rows["live_interval"].get_value() - 1.4) < 1e-6
@@ -209,7 +213,7 @@ elif scenario == "restart_fail_dialog":
     w._rows["live_interval"].set_value(1.4)
     w._on_save()
     assert pump(lambda: not w._working), "async save never finished"
-    assert "could not restart" in (w._last_toast_title or "").lower()
+    assert "couldn't restart" in (w._last_toast_title or "").lower()
     dialog = w._last_error_dialog
     assert dialog is not None, "no error dialog after a failed restart"
     assert dialog.has_response("retry"), "dialog lost the Retry button"
@@ -743,6 +747,23 @@ elif scenario == "quiet_window":
         assert copied == [], "an error replaced what was on the clipboard"
         w._last_error_dialog.close()
 
+    # A dropdown shows a word, and saves the value the .env has always held.
+    repeat = w._rows["repeat_decode"]
+    shown = [repeat.get_model().get_string(i)
+             for i in range(repeat.get_model().get_n_items())]
+    assert shown == ["Final only", "Always", "Off"], shown
+    repeat.set_selected(2)
+    assert w._values()["repeat_decode"] == "off"
+
+    # An error dialog says what went wrong in words; the raw text is what
+    # Copy error copies.
+    assert settings_gtk._plain_error("HTTP Error 503: Service Unavailable") \
+        .startswith("The download server isn't responding")
+    assert settings_gtk._plain_error(
+        "<urlopen error [Errno -3] Temporary failure in name resolution>") \
+        .startswith("Can't reach the internet")
+    assert settings_gtk._plain_error("something new") == "something new"
+
     # A mic test belongs to its page.
     def _idle_meter(self):
         while not self._mic_meter_stop.wait(0.2):
@@ -1027,7 +1048,7 @@ def test_saving_a_change_writes_the_env_file(tmp_path):
 
 
 def test_a_failed_write_does_not_claim_success(tmp_path):
-    """Permission errors on .env keep edits dirty and say Could not save."""
+    """Permission errors on .env keep edits dirty and say Couldn't save."""
     result = _run(tmp_path, "save_write_fail")
     assert "OK" in result.stdout, result.stderr
     assert not (tmp_path / ".env").exists()

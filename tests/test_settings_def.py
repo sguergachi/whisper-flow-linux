@@ -307,3 +307,12 @@ def test_shortcuts_are_drawn_as_keycaps():
     assert settings_def.hotkey_caps("f9") == ["F9"]
     assert settings_def.hotkey_caps("capslock") == ["Caps Lock"]
     assert settings_def.hotkey_caps("") == []
+
+
+def test_dropdowns_show_words_and_save_the_raw_value():
+    """The row says "Final only"; the .env still says "final"."""
+    for field in settings_def.FIELDS:
+        for raw in field.choices or ():
+            shown = settings_def.choice_label(field.key, raw)
+            assert settings_def.choice_raw(field.key, shown) == raw
+            assert shown[:1].isupper(), (field.key, shown)

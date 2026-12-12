@@ -545,7 +545,7 @@ class WhisperFlow:
 
         except Exception as e:
             log(f"Error in daemon push-to-talk flow: {e}")
-            self.system_manager.notify(f"Push-to-talk failed: {e}")
+            self.system_manager.notify(f"Push to talk hit a problem: {e}")
             return False
 
     def run_voice_flow_push_to_talk_live(self, stop_key: str, stop_event,
@@ -636,8 +636,8 @@ class WhisperFlow:
                 # The right text is not lost: it is on the clipboard.
                 self.system_manager.copy_to_clipboard(final_text)
                 self.system_manager.notify(
-                    "Live typing got some words wrong - the corrected "
-                    "transcript is on your clipboard (select the text and paste)")
+                    "Live typing got some words wrong. The corrected text "
+                    "is on your clipboard: select what was typed and paste.")
 
             if not final_text and not live.committed_text:
                 log("Transcription produced nothing")
@@ -659,7 +659,7 @@ class WhisperFlow:
         except Exception as e:
             live.stop()
             log(f"Error in live push-to-talk flow: {e}")
-            self.system_manager.notify(f"Live dictation failed: {e}")
+            self.system_manager.notify(f"Live typing hit a problem: {e}")
             return False
         finally:
             self._live = None
@@ -711,7 +711,7 @@ class WhisperFlow:
                 log("No audio recorded")
                 try:
                     self.system_manager.notify(
-                        "No speech heard - press the hotkey and speak")
+                        "No speech heard. Press the shortcut, then speak.")
                 except Exception:
                     pass
                 return False
@@ -720,7 +720,7 @@ class WhisperFlow:
 
         except Exception as e:
             log(f"Error in auto-stop flow: {e}")
-            self.system_manager.notify(f"Auto-stop recording failed: {e}")
+            self.system_manager.notify(f"Auto-transcribe hit a problem: {e}")
             return False
 
     def abort(self) -> None:

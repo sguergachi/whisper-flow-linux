@@ -143,7 +143,7 @@ class TestWhisperFlowDaemon:
 
             mock_app.run_comprehensive_validation.assert_called_once()
             mock_notify.assert_called_once_with(
-                "Configuration is valid (3 checks passed)",
+                "Everything is set up correctly (3 checks passed)",
             )
 
     def test_test_configuration_with_warnings(self, temp_config_dir):
@@ -243,7 +243,7 @@ class TestWhisperFlowDaemon:
             daemon.test_configuration(None, None)
 
             mock_notify.assert_called_once_with(
-                "Configuration test failed to run: Test error",
+                "Couldn't check the setup: Test error",
             )
 
     def test_stop_daemon(self, temp_config_dir):
@@ -273,7 +273,7 @@ class TestWhisperFlowDaemon:
             daemon.stop_daemon()
 
             assert daemon.is_running is False
-            mock_notify.assert_called_once_with("👋 WhisperFlow daemon stopping...")
+            mock_notify.assert_called_once_with("Whisper Flow is closing")
             daemon.tray_icon.stop.assert_called_once()
 
     def test_open_settings(self, temp_config_dir, monkeypatch):
@@ -768,7 +768,7 @@ class TestWhisperFlowDaemon:
             time.sleep(0.2)
 
             # Check if force stop was called
-            mock_force_stop.assert_called_with("Recording timeout")
+            mock_force_stop.assert_called_with("it reached the maximum length")
 
     def test_processing_lock_timeout(self, temp_config_dir):
         """Test processing lock timeout functionality."""
@@ -800,7 +800,7 @@ class TestWhisperFlowDaemon:
             daemon._process_mode("transcribe")
 
             # Check if timeout notification was sent
-            mock_notify.assert_called_with("⚠️ System busy, request ignored")
+            mock_notify.assert_called_with("Busy. Try again in a moment.")
 
             # Release lock
             daemon.processing_lock.release()
@@ -1086,7 +1086,7 @@ class TestTrayMenu:
 
         items = self._items(daemon, monkeypatch)
 
-        assert items[0][0] == f"WhisperFlow {daemon_module.build_version()}"
+        assert items[0][0] == f"Whisper Flow {daemon_module.build_version()}"
 
     def test_a_packaged_build_shows_its_stamp_not_the_source_version(
             self, temp_config_dir, monkeypatch, tmp_path):
@@ -1100,7 +1100,7 @@ class TestTrayMenu:
 
         items = self._items(daemon, monkeypatch)
 
-        assert items[0][0] == "WhisperFlow 0.4.171"
+        assert items[0][0] == "Whisper Flow 0.4.171"
 
     def test_settings_is_the_default_tray_action(self, temp_config_dir,
                                                  monkeypatch):
@@ -1179,7 +1179,7 @@ def test_setup_hotkeys_wires_the_emergency_channel(temp_config_dir):
         with patch.object(WhisperFlowDaemon, "notify") as mock_notify:
             emergency("pump stalled 5.0s")
         note = mock_notify.call_args[0][0]
-        assert "emergency-reset" in note
+        assert "stuck keys" in note
         assert "pump stalled" in note
 
 
@@ -1387,7 +1387,7 @@ def test_startup_does_not_download_missing_models(temp_config_dir):
         "ggml-base.en-q8_0", allow_download=False)
     daemon.backend.install.assert_not_called()
     notes = [call[0][0] for call in daemon.notify.call_args_list]
-    assert any("background" in note for note in notes)
+    assert any("Downloading" in note for note in notes)
     mock_thread.assert_called_once()
     target = mock_thread.call_args[1]["target"]
     assert target == daemon._fetch_model_in_background
@@ -1443,7 +1443,7 @@ def test_background_fetch_reports_a_failed_download(temp_config_dir):
 
     daemon._backend_start.assert_not_called()
     notes = [call[0][0] for call in daemon.notify.call_args_list]
-    assert any("retry" in note for note in notes)
+    assert any("try again" in note.lower() for note in notes)
 
 
 def test_present_but_broken_server_keeps_its_warning(temp_config_dir):
@@ -1455,7 +1455,7 @@ def test_present_but_broken_server_keeps_its_warning(temp_config_dir):
     with patch("threading.Thread") as mock_thread:
         daemon._start_managed_backend()
     notes = [call[0][0] for call in daemon.notify.call_args_list]
-    assert any("failed to start" in note for note in notes)
+    assert any("couldn't start" in note for note in notes)
     mock_thread.assert_not_called()
 
 
@@ -1805,7 +1805,7 @@ def test_startup_names_external_engine_removal(temp_config_dir):
     with patch("threading.Thread") as mock_thread:
         daemon._start_managed_backend()
     notes = [call[0][0] for call in daemon.notify.call_args_list]
-    assert any("quarantine" in note.lower() for note in notes)
+    assert any("antivirus" in note.lower() for note in notes)
     mock_thread.assert_called_once()
 
 
@@ -1818,8 +1818,8 @@ def test_startup_without_removal_says_downloading(temp_config_dir):
     with patch("threading.Thread"):
         daemon._start_managed_backend()
     notes = [call[0][0] for call in daemon.notify.call_args_list]
-    assert any("background" in note.lower() for note in notes)
-    assert not any("quarantine" in note.lower() for note in notes)
+    assert any("downloading" in note.lower() for note in notes)
+    assert not any("antivirus" in note.lower() for note in notes)
 
 
 # ------------------------------------------------- CLI fallback in healing
@@ -2053,8 +2053,8 @@ def test_backend_status_notifies_each_episode_once(temp_config_dir):
 
     messages = [call[0][0] for call in daemon.notify.call_args_list]
     assert len(messages) == 2
-    assert any("Approve" in message for message in messages)
-    assert any("basic hotkeys" in message for message in messages)
+    assert any("Allow" in message for message in messages)
+    assert any("basic shortcuts" in message for message in messages)
 
 
 def test_portal_backend_streams_live(temp_config_dir):

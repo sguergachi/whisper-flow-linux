@@ -106,7 +106,7 @@ def test_a_failure_copies_the_log_that_explains_it(daemon):
 def test_the_notification_says_the_details_were_copied(daemon):
     _clipboard(daemon)
     daemon._report_failure("Recording failed")
-    assert "copied to clipboard" in daemon.notify.call_args[0][0]
+    assert "on your clipboard" in daemon.notify.call_args[0][0]
 
 
 def test_failed_typing_keeps_the_transcript_instead_of_overwriting_it(daemon):
@@ -125,9 +125,9 @@ def test_failed_typing_keeps_the_transcript_instead_of_overwriting_it(daemon):
     daemon._record_audio_thread("transcribe")
 
     assert seen["text"] == "the complete dictated sentence"
-    assert "transcript copied to clipboard" in daemon.notify.call_args[0][0]
+    assert "transcript is on your clipboard" in daemon.notify.call_args[0][0]
     # Diagnostics remain available via Copy last error.
-    assert "Recording failed (transcribe)" in daemon._last_failure
+    assert "Dictation failed" in daemon._last_failure
 
 
 def test_a_failure_is_still_announced_when_the_clipboard_refuses(daemon):
@@ -138,7 +138,7 @@ def test_a_failure_is_still_announced_when_the_clipboard_refuses(daemon):
     daemon._report_failure("Recording failed")
     message = daemon.notify.call_args[0][0]
     assert "Recording failed" in message
-    assert "could not reach the clipboard" in message
+    assert "couldn't copy" in message.lower()
 
 
 def test_a_broken_clipboard_does_not_swallow_the_failure(daemon):
@@ -334,7 +334,7 @@ def test_copying_the_log_says_whether_it_worked(daemon):
     manager.copy_to_clipboard.return_value = False
     daemon.transcribe_app.system_manager = manager
     daemon.copy_log()
-    assert "Could not reach" in daemon.notify.call_args[0][0]
+    assert "Couldn't copy" in daemon.notify.call_args[0][0]
 
 
 def test_a_broken_clipboard_does_not_take_the_tray_down(daemon):

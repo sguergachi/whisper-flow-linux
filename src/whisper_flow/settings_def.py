@@ -149,7 +149,7 @@ FIELDS = (
     Field("repeat_decode", "WHISPER_FLOW_REPEAT_DECODE",
           "Retry unsure audio", "Dictation", "choice",
           choices=("final", "always", "off"),
-          help="Final keeps live typing fast",
+          help="Final only keeps live typing fast",
           group="Engine", advanced=True),
     Field("no_speech_thold", "WHISPER_FLOW_NO_SPEECH_THOLD",
           "No-speech threshold", "Dictation", "float", 0.0, 1.0,
@@ -306,6 +306,25 @@ def validate(values: dict) -> str | None:
                     return (f"{field.label}: needs a key beyond the "
                             f"modifiers (try {raw}+space)")
     return None
+
+
+# What a dropdown shows for each saved value. The .env keeps the raw word
+# ("final"); the row shows it as a person would write it ("Final only").
+CHOICE_LABELS = {
+    "local_engine_transport": {"auto": "Auto", "server": "Server"},
+    "repeat_decode": {"final": "Final only", "always": "Always", "off": "Off"},
+}
+
+
+def choice_label(key: str, raw: str) -> str:
+    return CHOICE_LABELS.get(key, {}).get(raw, raw)
+
+
+def choice_raw(key: str, label: str) -> str:
+    for raw, shown in CHOICE_LABELS.get(key, {}).items():
+        if shown == label:
+            return raw
+    return label
 
 
 def _mb(mb: int) -> str:

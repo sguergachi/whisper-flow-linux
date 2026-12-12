@@ -169,8 +169,8 @@ CSS = b"""
 @define-color sidebar_bg_color #0a0a0b;
 @define-color card_bg_color #141416;
 @define-color card_shade_color rgba(0, 0, 0, 0);
-@define-color popover_bg_color #161618;
-@define-color dialog_bg_color #121214;
+@define-color popover_bg_color #18181b;
+@define-color dialog_bg_color #18181b;
 
 window.settings headerbar { box-shadow: none; }
 
@@ -278,10 +278,43 @@ button.quiet-action:hover { background-color: alpha(#ffffff, 0.06); }
     margin: 0 0 24px 0;
     padding: 8px 8px 8px 16px;
     border-radius: 12px;
-    background-color: #1c1c1f;
-    border: 1px solid alpha(#ffffff, 0.14);
+    background-color: #18181b;
+    border: 1px solid alpha(#ffffff, 0.12);
     box-shadow: none;
 }
+
+/* Everything that floats over the page - the save bar, toasts, dialogs,
+   dropdown lists - is one surface: #18181b, a hairline, a 12px corner, and
+   no soft shadow (a pale halo on Windows acrylic). */
+toast {
+    background-color: #18181b;
+    color: #fafafa;
+    border: 1px solid alpha(#ffffff, 0.12);
+    border-radius: 12px;
+    box-shadow: none;
+    margin-bottom: 24px;
+}
+toast button { color: #a1a1aa; }
+toast button:hover { color: #fafafa; }
+popover > contents {
+    border: 1px solid alpha(#ffffff, 0.12);
+    border-radius: 12px;
+    box-shadow: none;
+}
+window.messagedialog, window.dialog-action-area, dialog.alert > sheet {
+    border: 1px solid alpha(#ffffff, 0.12);
+    box-shadow: none;
+}
+
+/* Number steppers: outlined like every other secondary button, rather than
+   two filled grey discs heavier than anything else on the row. */
+spinbutton > button {
+    background-color: transparent;
+    border: 1px solid alpha(#ffffff, 0.14);
+    color: #a1a1aa;
+}
+spinbutton > button:hover { background-color: alpha(#ffffff, 0.06); color: #fafafa; }
+spinbutton > button:disabled { opacity: 0.35; }
 
 /* Motion: quick and quiet. A press answers in 160ms with a slight scale,
    hover fills and colours fade in 150ms, and nothing is animated that the
@@ -414,7 +447,7 @@ window.blurred list.navigation-sidebar { background-color: transparent; backgrou
 
 /* Except the save bar, which floats over rows and has to cover them: the
    rule above clears every box, and left it a see-through outline. */
-window.blurred box.save-bar { background-color: #1c1c1f; }
+window.blurred box.save-bar { background-color: #18181b; }
 
 /* DWM rounds the window; GTK must paint square so frost is not clipped short. */
 window.blurred,
@@ -478,7 +511,7 @@ window.blurred viewswitcher button:checked {
     background-color: rgba(255, 255, 255, 0.10);
 }
 
-window.blurred box.save-bar { background-color: #1c1c1f; }
+window.blurred box.save-bar { background-color: #18181b; }
 
 /* The unsaved-changes banner, on the frost rather than on a filled strip. */
 window.blurred banner > revealer > widget {
@@ -929,6 +962,36 @@ def _format_error(err) -> str:
         return text
     text = str(err).strip()
     return text or "unknown error"
+
+
+# Raw errors, in words a person can act on. The raw text stays one click
+# away (Copy error) for whoever helps them.
+_PLAIN_ERRORS = (
+    (("HTTP Error 5", "Service Unavailable", "Bad Gateway", "Gateway Time"),
+     "The download server isn't responding. Try again in a few minutes."),
+    (("HTTP Error 404", "Not Found"),
+     "The file wasn't found on the download server."),
+    (("CERTIFICATE", "SSL", "certificate"),
+     "A secure connection couldn't be made. A firewall or proxy may be "
+     "blocking it."),
+    (("timed out", "Timeout", "getaddrinfo", "Name or service not known",
+      "name resolution", "Network is unreachable", "Connection refused",
+      "Connection reset", "No route to host", "urlopen error"),
+     "Can't reach the internet. Check your connection and try again."),
+    (("No space left", "not enough space", "ENOSPC"),
+     "There isn't enough free disk space."),
+    (("Permission denied", "permission denied", "Access is denied"),
+     "Whisper Flow isn't allowed to write there."),
+)
+
+
+def _plain_error(detail: str) -> str:
+    """'HTTP Error 503: Service Unavailable' -> what it means, plainly."""
+    text = detail or ""
+    for needles, plain in _PLAIN_ERRORS:
+        if any(n in text for n in needles):
+            return plain
+    return text
 
 
 def _run_in_background(name: str, work, done=None) -> None:
@@ -2202,7 +2265,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             # shared store. One click seeds it (UAC prompt included).
             button = Gtk.Button(label="Install for all users")
             button.set_tooltip_text(
-                "Needs admin. Helps if security software blocks the engine")
+                "Needs admin. Helps if your antivirus blocks speech to text")
             button.connect("clicked", lambda _b: self._install_shared_engine())
         else:
             return box
@@ -2282,15 +2345,15 @@ class SettingsWindow(Adw.ApplicationWindow):
             self._refresh_model_rows()
             if err and "cancelled" in err.lower():
                 return          # the slot going back to Download says it
-            self._toast_error("Could not set up your GPU",
+            self._toast_error("Couldn't set up your GPU",
                               err or "The download failed.",
                               on_retry=self._start_engine_download)
             return
         self._rebuild_speech_page()
-        self._restart_daemon(toast_start="Installed. Restarting...",
-                             toast_ok="Installed and restarted.",
-                             toast_fail_prefix="Installed, but could not "
-                                               "restart")
+        self._restart_daemon(toast_start="Your GPU is set up. Restarting…",
+                             toast_ok="Your GPU is ready",
+                             toast_fail_prefix="Your GPU is set up, but "
+                                               "Whisper Flow couldn't restart")
 
     def _install_shared_engine(self):
         """Seed the machine-wide store via an elevated self-relaunch.
@@ -2300,7 +2363,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         next. A restart picks the shared binaries up automatically.
         """
         if sys.platform != "win32":
-            self._toast("Machine-wide install is a Windows feature")
+            self._toast("Installing for all users is only on Windows")
             return
         try:
             if self.backend.shared_store_seeded():
@@ -2314,9 +2377,9 @@ class SettingsWindow(Adw.ApplicationWindow):
                 creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
             )
         except Exception as e:
-            self._toast(f"Could not start the installer: {e}")
+            self._toast(f"Couldn't start the installer: {e}")
             return
-        self._toast("Approve the admin prompt, then restart the app")
+        self._toast("Approve the admin prompt, then restart Whisper Flow")
 
     # ------------------------------------------------------------------ rows
     def _build_row(self, field) -> Gtk.Widget:
@@ -2332,7 +2395,9 @@ class SettingsWindow(Adw.ApplicationWindow):
 
         if field.kind == "choice":
             is_mic = field.key == "mic_device_index"
-            choices = (self._mic_choices() if is_mic else list(field.choices))
+            choices = (self._mic_choices() if is_mic else
+                       [settings_def.choice_label(field.key, c)
+                        for c in field.choices])
             row = Adw.ComboRow(title=field.label,
                                model=Gtk.StringList.new(choices))
             if is_mic:
@@ -2647,7 +2712,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             self._choice_values[key] = (
                 self._mic_display.get(display, display) if display else "")
         else:
-            self._choice_values[key] = display
+            self._choice_values[key] = settings_def.choice_raw(key, display)
 
     def _selected_mic_device(self):
         """Index the Device row is showing, or None for the platform default.
@@ -2724,7 +2789,7 @@ class SettingsWindow(Adw.ApplicationWindow):
                 log(f"[SETTINGS] mic meter could not open audio: {e}")
                 with self._mic_meter_lock:
                     self._mic_meter_error = (
-                        "Could not open the audio system")
+                        "Couldn't open your microphone")
                 return
 
             while not self._mic_meter_stop.is_set():
@@ -2825,7 +2890,8 @@ class SettingsWindow(Adw.ApplicationWindow):
                     display = model.get_string(i)
                     candidate = (self._mic_display.get(display, display)
                                  if field.key == "mic_device_index"
-                                 else display)
+                                 else settings_def.choice_raw(field.key,
+                                                              display))
                     if candidate == raw:
                         row.set_selected(i)
                         break
@@ -2897,7 +2963,8 @@ class SettingsWindow(Adw.ApplicationWindow):
                     display = model.get_string(i)
                     candidate = (self._mic_display.get(display, display)
                                  if field.key == "mic_device_index"
-                                 else display)
+                                 else settings_def.choice_raw(field.key,
+                                                              display))
                     if candidate == str(raw):
                         row.set_selected(i)
                         break
@@ -2979,21 +3046,27 @@ class SettingsWindow(Adw.ApplicationWindow):
         message = detail or title
         self._last_error_dialog = None
         if getattr(Adw, "MessageDialog", None) is not None:
-            dialog = Adw.MessageDialog.new(self, title, message)
+            # What it means first; the raw text is what Copy error copies.
+            dialog = Adw.MessageDialog.new(self, title, _plain_error(message))
+            # Wide enough for the buttons to sit in a row: narrow, they
+            # stacked into three full-width slabs.
+            dialog.set_default_size(440, -1)
+            # Left to right: the side action, dismiss, then the way forward.
+            dialog.add_response("copy", "Copy error")
             dialog.add_response("close", "Close")
             dialog.set_default_response("close")
             if on_retry is not None:
                 dialog.add_response("retry", "Retry")
                 dialog.set_response_appearance(
                     "retry", Adw.ResponseAppearance.SUGGESTED)
-            dialog.add_response("copy", "Copy error")
+                dialog.set_default_response("retry")
 
             def on_response(_dialog, response):
                 if response == "retry":
                     on_retry()
                 elif response == "copy":
                     if self._copy_text(message):
-                        self._toast("Error copied to clipboard")
+                        self._toast("Error copied")
                 _dialog.close()
 
             dialog.connect("response", on_response)
@@ -3050,7 +3123,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         if self._mic_meter_active:
             self._stop_mic_test()
         # Honest until the write lands - "Saved" only after success.
-        self._toast("Saving...")
+        self._toast("Saving…")
         GLib.idle_add(self._begin_save)
 
     def _begin_save(self) -> bool:
@@ -3073,11 +3146,11 @@ class SettingsWindow(Adw.ApplicationWindow):
         except Exception as e:
             log(f"[SETTINGS] save prepare failed: {e}")
             self._working = False
-            self._toast(f"Could not read settings: {_format_error(e)}")
+            self._toast(f"Couldn't read your settings: {_format_error(e)}")
             return False
         if not updates:
             self._working = False
-            self._toast("Nothing changed")
+            self._toast("Nothing to save")
             return False
 
         env_path = Path(self.config.config_dir) / ".env"
@@ -3115,7 +3188,7 @@ class SettingsWindow(Adw.ApplicationWindow):
                 self._current = values
                 self._current_model = model or self._current_model
                 self._refresh_model_rows()
-                self._toast("Saved and restarted.")
+                self._toast("Saved")
                 return
             if phase == "write_failed":
                 self._save_write_failed(detail)
@@ -3124,11 +3197,11 @@ class SettingsWindow(Adw.ApplicationWindow):
             self._current = values
             self._current_model = model or self._current_model
             self._toast_error(
-                f"Saved, but could not restart: {detail}",
+                "Saved, but Whisper Flow couldn't restart", detail,
                 on_retry=lambda: self._restart_daemon(
-                    toast_start="Restarting...",
-                    toast_ok="Restarted.",
-                    toast_fail_prefix="Could not restart",
+                    toast_start="Restarting…",
+                    toast_ok="Restarted",
+                    toast_fail_prefix="Couldn't restart",
                 ),
             )
 
@@ -3137,7 +3210,7 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     def _save_write_failed(self, detail: str) -> None:
         """Write never landed: keep edits dirty and tell the user why."""
-        self._toast_error(f"Could not save: {detail}", on_retry=self._on_save)
+        self._toast_error("Couldn't save", detail, on_retry=self._on_save)
         # Banner was hidden for the attempt; dirty poll would re-show it on
         # the next tick, but re-evaluate now so the failure is obvious.
         try:
@@ -3147,9 +3220,9 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     def _on_restart(self):
         """Manual restart (still available if something else needs one)."""
-        self._restart_daemon(toast_start="Restarting...",
-                             toast_ok="Restarted.",
-                             toast_fail_prefix="Could not restart")
+        self._restart_daemon(toast_start="Restarting…",
+                             toast_ok="Restarted",
+                             toast_fail_prefix="Couldn't restart")
 
     def _restart_daemon(self, toast_start: str, toast_ok: str,
                         toast_fail_prefix: str) -> None:

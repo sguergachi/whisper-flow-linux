@@ -30,7 +30,14 @@ from .logging import reset_stage_log, trace_stage
 from .paths import lock_file as _lock_file
 from .paths import pid_file as _pid_file
 from .paths import find_wayland_socket
+from .settings_def import hotkey_caps, model_title
 from .version import build_version
+
+
+def _keys(value: str) -> str:
+    """A shortcut as the keys say it on the keyboard: Ctrl+Alt+Space."""
+    return "+".join(hotkey_caps(value, windows=sys.platform == "win32")) or "Not set"
+
 
 # Modes driven by holding a hotkey down; they cannot be deferred and replayed.
 # Only plain push-to-talk. Auto-transcribe and command are single-press:
@@ -301,7 +308,7 @@ class WhisperFlowDaemon:
                     # Check if recording thread is still alive
                     if not self.recording_thread.is_alive():
                         log("[DAEMON] WARNING: Recording thread died unexpectedly")
-                        self._force_stop_recording("Recording thread died")
+                        self._force_stop_recording("the recorder stopped responding")
                         continue
 
                     # Check for excessive recording duration
@@ -313,7 +320,7 @@ class WhisperFlowDaemon:
                         log(
                             f"[DAEMON] WARNING: Recording exceeded {self.max_recording_duration}s limit",
                         )
-                        self._force_stop_recording("Recording timeout")
+                        self._force_stop_recording("it reached the maximum length")
                         continue
 
                 # Check if processing lock is held too long
@@ -401,7 +408,7 @@ class WhisperFlowDaemon:
                                         if now - last_told >= 1800:
                                             self._last_backoff_notify = now
                                             try:
-                                                self.notify("Speech engine keeps crashing — open Settings to pick another model, or check the log")
+                                                self.notify("Speech to text keeps crashing. Open Settings and pick another model.")
                                             except Exception:
                                                 pass
                     except Exception as e:
@@ -453,7 +460,7 @@ class WhisperFlowDaemon:
 
         """
         log(f"[DAEMON] Forcing recording stop: {reason}")
-        self.notify(f"⚠️ Recording stopped: {reason}")
+        self.notify(f"Recording stopped because {reason}.")
         mode = self.current_mode
 
         # Signal stop
@@ -531,23 +538,23 @@ class WhisperFlowDaemon:
             # Named with its build. The tray menu is the one part of this app
             # that is always a click away, and "which version am I running"
             # was otherwise answerable only by copying a failure report.
-            pystray.MenuItem(f"WhisperFlow {build_version()}", None,
+            pystray.MenuItem(f"Whisper Flow {build_version()}", None,
                              enabled=False),
             # Labels spell out how each key works: hold vs tap-then-silence.
             # The spare auto key is not a third mode (command used to call a
             # cloud model; now it is just a second hands-free binding).
             pystray.MenuItem(
-                f"Push to talk (hold): {self.config.hotkey_transcribe}",
+                f"Push to talk: {_keys(self.config.hotkey_transcribe)}",
                 None,
                 enabled=False,
             ),
             pystray.MenuItem(
-                f"Auto-transcribe (tap): {self.config.hotkey_auto_transcribe}",
+                f"Auto-transcribe: {_keys(self.config.hotkey_auto_transcribe)}",
                 None,
                 enabled=False,
             ),
             pystray.MenuItem(
-                f"Auto-transcribe 2nd (tap): {self.config.hotkey_command}",
+                f"Auto-transcribe (2nd): {_keys(self.config.hotkey_command)}",
                 None,
                 enabled=False,
             ),
@@ -556,7 +563,7 @@ class WhisperFlowDaemon:
             # the tray looked inert unless the user found Settings in the
             # menu - which is the opposite of how every other tray app works.
             pystray.MenuItem("Settings", self.open_settings, default=True),
-            pystray.MenuItem("Test setup", self.test_configuration),
+            pystray.MenuItem("Check setup", self.test_configuration),
             pystray.MenuItem("Copy last error", self.copy_last_error),
             pystray.MenuItem("Copy log", self.copy_log),
             # The label follows the updater state: plain check normally,
@@ -564,7 +571,7 @@ class WhisperFlowDaemon:
             pystray.MenuItem(lambda item: self._update_label(),
                              self.check_for_updates,
                              visible=updater.available()),
-            pystray.MenuItem("Reload", self.reload_daemon),
+            pystray.MenuItem("Restart", self.reload_daemon),
             pystray.MenuItem("Exit", self.stop_daemon),
         )
 
@@ -624,8 +631,8 @@ class WhisperFlowDaemon:
             )
             if refused:
                 log(f"[DAEMON] Refused broken hotkeys: {refused}")
-                self.notify("A hotkey needs a key beyond the modifiers - "
-                            "re-set it in Settings")
+                self.notify("A shortcut needs a key besides Ctrl, Alt, Shift "
+                            "or Win. Set it again in Settings.")
 
             # Set up escape key handling for canceling recordings
             self.hotkey_manager._handle_escape_key = self.cancel_recording
@@ -635,7 +642,7 @@ class WhisperFlowDaemon:
             # failing listener needs a human to restart the app.
             self.hotkey_manager.set_emergency_callback(
                 lambda reason: self.notify(
-                    f"⌨️ Keyboard input was emergency-reset ({reason})"))
+                    f"Keyboard reset to release stuck keys ({reason})"))
 
             # Backend episodes (portal pending/bound/fallback) surface here
             # for one user-visible notification each; the manager itself
@@ -664,7 +671,7 @@ class WhisperFlowDaemon:
 
         except Exception as e:
             log(f"[DAEMON] Error setting up hotkeys: {e}")
-            self.notify(f"Error setting up hotkeys: {e}")
+            self.notify(f"Couldn't set up your shortcuts: {e}")
 
         # Not skipped when the keyboard could not be grabbed: the overlay and
         # the settings window have nothing to do with the hotkeys, and
@@ -769,18 +776,18 @@ class WhisperFlowDaemon:
         notified.add(state)
         if state == "pending":
             log(f"[DAEMON] global shortcuts pending: {detail}")
-            self.notify("Approve the global-shortcuts dialog "
-                        "to enable push-to-talk")
+            self.notify("Allow the keyboard shortcuts request on screen "
+                        "to turn on push to talk.")
         elif state == "bound":
             log(f"[DAEMON] global shortcuts active: {detail}")
         elif state == "fallback":
             log(f"[DAEMON] basic hotkeys in use: {detail}")
-            self.notify("Global shortcuts unavailable - using basic hotkeys "
-                        "(no live preview; assign keys in System Settings "
-                        "for the full experience)")
+            self.notify("Using basic shortcuts, so live typing is off. Set "
+                        "the keys in your system's keyboard settings to turn "
+                        "it on.")
         elif state == "unavailable":
             log(f"[DAEMON] hotkeys unavailable: {detail}")
-            self.notify(f"Hotkeys are not working: {detail}")
+            self.notify(f"Shortcuts aren't working: {detail}")
 
     def _handle_hotkey_press(self, mode: str):
         """Handle hotkey press with queuing support."""
@@ -814,12 +821,12 @@ class WhisperFlowDaemon:
                     self.hotkey_manager.sweep_input()
                 except Exception as e:
                     log(f"[DAEMON] modifier sweep failed: {e}")
-                self.notify("⏳ Still working on the last one")
+                self.notify("Still working on the last one")
                 return
             # Queue the request
             log(f"[DAEMON] System busy, queuing {mode} request")
             self.request_queue.put((mode, time.time()))
-            self.notify(f"Queued {mode} request")
+            self.notify("Will start once the last one is done")
         else:
             # Process immediately
             log(f"[DAEMON] Processing {mode} immediately")
@@ -842,7 +849,7 @@ class WhisperFlowDaemon:
             log(
                 f"[DAEMON] WARNING: Could not acquire processing lock within {self.config.processing_lock_timeout}s timeout",
             )
-            self.notify("⚠️ System busy, request ignored")
+            self.notify("Busy. Try again in a moment.")
             return
 
         log(f"[DAEMON] Processing lock acquired for mode: {mode}")
@@ -955,8 +962,7 @@ class WhisperFlowDaemon:
                     and _be.install_in_progress(self.config.config_dir)):
                 log("[DAEMON] engine still downloading — refusing a "
                     "recording that could never transcribe")
-                self.notify("Still downloading the speech engine — "
-                            "try again in a minute")
+                self.notify("Still downloading. Try again in a minute.")
                 return False
         except Exception as e:
             log(f"[DAEMON] download check failed: {e}")
@@ -1166,7 +1172,7 @@ class WhisperFlowDaemon:
         # overlay is slow or missing.
         if self.current_mode in ("auto_transcribe", "command"):
             try:
-                self.notify("Listening — speak, pause to finish (or tap again)")
+                self.notify("Listening. Pause or tap again to finish.")
             except Exception:
                 pass
 
@@ -1457,7 +1463,7 @@ class WhisperFlowDaemon:
                         # file is not available here (app deleted it), so the
                         # retry will happen on the *next* hotkey. But we can
                         # at least fix the state so the next press works.
-                        self.notify("Engine was down — revived on CPU, press again")
+                        self.notify("Speech to text restarted on your CPU. Press the shortcut again.")
                 discarded = bool(getattr(app, "_discarded", False))
                 log(f"[DAEMON] Recording "
                     f"{'discarded' if discarded else 'failed'} for mode: {mode}")
@@ -1468,16 +1474,16 @@ class WhisperFlowDaemon:
                 if mode not in ("auto_transcribe", "command") and not discarded:
                     transcript = getattr(app, "_undelivered_transcript", None)
                     if isinstance(transcript, str) and transcript:
-                        self._report_failure(f"Recording failed ({mode})",
+                        self._report_failure("Dictation failed",
                                              transcript=transcript)
                     else:
-                        self._report_failure(f"Recording failed ({mode})")
+                        self._report_failure("Dictation failed")
             else:
                 log(f"[DAEMON] Recording completed successfully for mode: {mode}")
 
         except Exception as e:
             log(f"[DAEMON] Recording thread error for mode {mode}: {e}")
-            self._report_failure(f"Recording error ({mode}): {e}",
+            self._report_failure(f"Dictation failed: {e}",
                                  traceback.format_exc())
         finally:
             if app_for_mode is not None:
@@ -1606,7 +1612,7 @@ class WhisperFlowDaemon:
         if self.tray_icon is not None:
             try:
                 if manager.should_notify(message):
-                    self.tray_icon.notify(message, "Whisper-Flow")
+                    self.tray_icon.notify(message, "Whisper Flow")
                 return
             except Exception:
                 # Not every tray backend implements notifications. Falling
@@ -1982,7 +1988,7 @@ class WhisperFlowDaemon:
             # more: a notification about a window the user never asked for
             # explains nothing and interrupts whatever they were doing.
             if shown:
-                self.notify("That window could not open - see the log")
+                self.notify("That window couldn't open. Choose Copy log in the tray menu to see why.")
 
         # Have the next one ready. The window just closed is gone for good -
         # it is a process, and it exits - so without this only the first
@@ -2017,7 +2023,7 @@ class WhisperFlowDaemon:
             # Even fallback failed — explain why instead of silent dead hotkeys
             detail = self.backend.describe() if hasattr(self.backend, "describe") else ""
             log(f"[BACKEND] could not start {model} nor any CPU fallback ({detail})")
-            self.notify("Speech engine failed to start — open Settings to pick a smaller model")
+            self.notify("Speech to text couldn't start. Open Settings and pick a smaller model.")
             return
         # If fallback changed the model (e.g. large→base), surface that
         started_model = actual_model if actual_model and self.backend.model_path(actual_model).exists() else model
@@ -2028,7 +2034,6 @@ class WhisperFlowDaemon:
         # Tell the user when a fallback happened
         # In words anyone knows: the model's name and "your GPU" or "your
         # CPU". The engine's build name (Vulkan, thread count) is in the log.
-        from .settings_def import model_title
         title = model_title(started_model)
         if started_model != model:
             self.notify(f"Your GPU could not run speech to text, so it is "
@@ -2189,7 +2194,7 @@ class WhisperFlowDaemon:
             # from being disruptive, it can surface between recording and
             # paste and swallow the transcript. The tray remains the explicit
             # place to open Settings.
-            self.notify("No speech model yet - open Settings in the tray")
+            self.notify("No speech model yet. Open Settings from the tray to download one.")
             return
 
         url = self._backend_start(model, allow_download=False)
@@ -2216,13 +2221,13 @@ class WhisperFlowDaemon:
                     log(f"[BACKEND] {removed} engine was installed but its "
                         f"binary is gone — removed externally, most likely "
                         f"antivirus quarantine; re-fetching once")
-                    self.notify("Speech engine was removed (likely antivirus "
-                                "quarantine) — re-downloading it now; if this "
-                                "repeats, exclude the app folder in your antivirus")
+                    self.notify("Your antivirus probably removed the speech "
+                                "engine. Downloading it again. If this keeps "
+                                "happening, allow Whisper Flow in your antivirus.")
                 else:
                     log(f"[BACKEND] {model} not on disk; fetching in the background")
-                    self.notify(f"Downloading {model} in the background - "
-                                f"the tray is up, transcription starts when it lands")
+                    self.notify(f"Downloading {model_title(model)}. Dictation "
+                                f"works once it is done.")
                 threading.Thread(target=self._fetch_model_in_background,
                                  args=(model,), daemon=True,
                                  name="whisper-flow-model-fetch").start()
@@ -2248,9 +2253,9 @@ class WhisperFlowDaemon:
                             self, "_shared_tip_shown", False):
                         self._shared_tip_shown = True
                         if not self.backend.shared_store_seeded():
-                            self.notify("Compatibility mode (slow) — Settings "
-                                        "→ Speech → 'Install for all users' "
-                                        "may restore the fast engine")
+                            self.notify("Running in slow safe mode. In Settings, "
+                                        "Speech, Install for all users may "
+                                        "fix it.")
                 except Exception:
                     pass
                 return
@@ -2261,7 +2266,7 @@ class WhisperFlowDaemon:
             # path will retry on CPU at the next hotkey.
             log(f"[BACKEND] failed to start {model} ({self.backend.installed_engine()}); "
                 f"see whisper-server log and try a smaller model in Settings — will retry on CPU at next hotkey")
-            self.notify("Speech engine failed to start — will try CPU on next hotkey (or open Settings)")
+            self.notify("Speech to text couldn't start. Next time it will try your CPU.")
             return
         # Fallback may have switched model
         started = actual_model if actual_model and self.backend.model_path(actual_model).exists() else model
@@ -2270,7 +2275,8 @@ class WhisperFlowDaemon:
         self._use_backend_url(url)
         if started != model:
             log(f"[BACKEND] GPU {model} failed, fell back to CPU {started} on {self.backend.engine_summary()}")
-            self.notify(f"GPU failed — running on CPU with {started.replace('ggml-', '')}")
+            self.notify(f"Your GPU couldn't run speech to text, so it is using your "
+                        f"CPU with {model_title(started)}. It will be slower.")
         else:
             log(f"[BACKEND] {started} on {self.backend.engine_summary()}")
 
@@ -2283,8 +2289,8 @@ class WhisperFlowDaemon:
             # Name the engine, not the model. Someone who reads this as "get
             # the big model" downloads it, gets no engine to go with it, and
             # ends up far slower than before they were told anything.
-            self.notify("This PC has an NVIDIA GPU - install the GPU speech "
-                        "engine in Settings to use it")
+            self.notify("Your GPU can make speech to text much faster. Open "
+                        "Settings, Speech, and click Use my GPU.")
             # Silent background install: if the user hasn't explicitly dismissed
             # the GPU offer, try to fetch the GPU engine quietly. Switched from
             # notify-only to auto-install per user request "handle this
@@ -2352,7 +2358,7 @@ class WhisperFlowDaemon:
         if not has_model:
             log("[DAEMON] no working model — recording will have nowhere to transcribe")
             try:
-                self.notify("No speech model installed — open Settings to download one")
+                self.notify("No speech model yet. Open Settings to download one.")
             except Exception:
                 pass
             return
@@ -2392,7 +2398,7 @@ class WhisperFlowDaemon:
                 log(f"[BACKEND] background fetch of {model} failed: {e}")
                 landed = False
             if not landed:
-                self.notify(f"Could not download {model} - open Settings to retry")
+                self.notify(f"Couldn't download {model_title(model)}. Try again in Settings.")
                 return
             url = self._backend_start(model, allow_download=False)
             if not url:
@@ -2406,10 +2412,10 @@ class WhisperFlowDaemon:
                     cli = None
                 if isinstance(cli, Path):
                     log(f"[BACKEND] {model} downloaded; whisper-cli will decode it")
-                    self.notify(f"{model} downloaded - transcription ready")
+                    self.notify(f"{model_title(model)} is downloaded and ready")
                     return
                 log(f"[BACKEND] {model} downloaded but the server would not start")
-                self.notify("Speech engine failed to start - open Settings")
+                self.notify("Speech to text couldn't start. Open Settings to try another model.")
                 return
             try:
                 self._backend_model = model
@@ -2419,7 +2425,7 @@ class WhisperFlowDaemon:
                 log(f"[BACKEND] could not adopt background-fetched {model}: {e}")
                 return
             log(f"[BACKEND] {model} ready after background fetch")
-            self.notify(f"{model} downloaded - transcription ready")
+            self.notify(f"{model_title(model)} is downloaded and ready")
         except Exception as e:
             log(f"[BACKEND] background fetch failed: {e}")
 
@@ -2439,8 +2445,8 @@ class WhisperFlowDaemon:
         except Exception as e:
             log(f"[DAEMON] could not copy the log: {e}")
             copied = False
-        self.notify("Log copied to clipboard" if copied
-                    else "Could not reach the clipboard")
+        self.notify("Log copied" if copied
+                    else "Couldn't copy to the clipboard")
 
     def _report_failure(self, headline: str, detail: str | None = None,
                         *, transcript: str | None = None) -> None:
@@ -2465,10 +2471,10 @@ class WhisperFlowDaemon:
         # Say which happened. Silently dropping the report is how this went
         # unnoticed: the notification looked the same whether the clipboard
         # held the details or nothing at all.
-        copied_content = "transcript" if transcript else "details"
-        suffix = (f" - {copied_content} copied to clipboard" if copied
-                  else " - could not reach the clipboard")
-        self.notify(f"❌ {headline}{suffix}")
+        suffix = ((". The transcript is on your clipboard." if transcript
+                   else ". The details are on your clipboard.") if copied
+                  else ". Couldn't copy the details to the clipboard.")
+        self.notify(f"{headline}{suffix}")
 
     def _diagnostics(self, headline: str, detail: str | None = None) -> str:
         """Everything worth knowing about this run, as pasteable text."""
@@ -2601,7 +2607,7 @@ class WhisperFlowDaemon:
                 self._apply_update_when_idle()
                 return
             if updater.is_downloading():
-                self.notify("Update still downloading — a moment…")
+                self.notify("The update is still downloading…")
                 return
             # Nothing waiting: check now, download in the background, and
             # flip the tray row to "Update to X" when it lands.
@@ -2610,9 +2616,9 @@ class WhisperFlowDaemon:
             if version and updater.pending_version():
                 self._refresh_tray_menu()
             elif updater.last_check_failed():
-                self.notify("Could not check for updates")
+                self.notify("Couldn't check for updates")
             elif not updater.pending_version():
-                self.notify("whisper-flow is up to date")
+                self.notify("Whisper Flow is up to date")
         except Exception as e:
             log(f"[DAEMON] update click failed: {e}")
 
@@ -2627,7 +2633,7 @@ class WhisperFlowDaemon:
                 return
             self.notify("Restarting to install the update…")
             if not updater.apply_pending(notify=self.notify):
-                self.notify("Could not install the update — will retry later")
+                self.notify("Couldn't install the update. Will try again later.")
                 self._refresh_tray_menu()
         except Exception as e:
             log(f"[DAEMON] update apply failed: {e}")
@@ -2640,7 +2646,7 @@ class WhisperFlowDaemon:
         described some time after it happened.
         """
         if not self._last_failure:
-            self.notify("No errors recorded since this started")
+            self.notify("No errors so far")
             return
         try:
             copied = self.transcribe_app.system_manager.copy_to_clipboard(
@@ -2648,8 +2654,8 @@ class WhisperFlowDaemon:
         except Exception as e:
             log(f"[DAEMON] could not copy the last error: {e}")
             copied = False
-        self.notify("Last error copied to clipboard" if copied
-                    else "Could not reach the clipboard")
+        self.notify("Last error copied" if copied
+                    else "Couldn't copy to the clipboard")
 
     def _use_backend_url(self, url: str) -> None:
         """Point every mode's transcription service at the running server."""
@@ -2682,7 +2688,8 @@ class WhisperFlowDaemon:
             return
         self._last_settings_click = now
         if not self._open_settings_window():
-            self.notify(f"Config directory: {self.config.config_dir}")
+            self.notify(f"Settings couldn't open. Your settings are in "
+                        f"{self.config.config_dir}")
 
     def _open_settings_window(self) -> bool:
         """One GTK4 window on every platform."""
@@ -2700,7 +2707,7 @@ class WhisperFlowDaemon:
             results = self.transcribe_app.run_comprehensive_validation()
         except Exception as e:
             log(f"[DAEMON] Configuration test failed: {e}")
-            self.notify(f"Configuration test failed to run: {e}")
+            self.notify(f"Couldn't check the setup: {e}")
             return
 
         counts = {"pass": 0, "fail": 0, "warn": 0}
@@ -2716,7 +2723,7 @@ class WhisperFlowDaemon:
             f"{counts['fail']} failed, {counts['warn']} warnings")
 
         if not problems:
-            self.notify(f"Configuration is valid ({counts['pass']} checks passed)")
+            self.notify(f"Everything is set up correctly ({counts['pass']} checks passed)")
             return
 
         report = self._diagnostic_report(results, counts)
@@ -2752,7 +2759,7 @@ class WhisperFlowDaemon:
         """Stop the daemon and take the settings window with it."""
         log("[DAEMON] Stop daemon requested")
         try:
-            self.notify("👋 WhisperFlow daemon stopping...")
+            self.notify("Whisper Flow is closing")
         except Exception:
             pass
         # Before the tray loop ends: a visible settings window would otherwise
@@ -2769,7 +2776,7 @@ class WhisperFlowDaemon:
         """Reload/restart the daemon via systemd."""
         log("[DAEMON] Reload daemon requested")
         try:
-            self.notify("🔄 Reloading WhisperFlow daemon...")
+            self.notify("Restarting Whisper Flow…")
         except Exception:
             pass
         subprocess.Popen(
@@ -3020,14 +3027,14 @@ Use 'whisper-flow stop' to exit daemon
         if not self._acquire_single_instance():
             log("[DAEMON] Another instance is already running; exiting")
             trace_stage("exit: another instance is already running")
-            self.notify("whisper-flow is already running")
+            self.notify("Whisper Flow is already running")
             return
 
         unsupported = self._check_platform_support()
         if unsupported:
             log(f"[DAEMON] Unsupported platform: {unsupported}")
             trace_stage(f"exit: unsupported platform ({unsupported})")
-            self.notify(f"whisper-flow needs Windows 11 22H2 or later: {unsupported}")
+            self.notify(f"Whisper Flow needs Windows 11 22H2 or later ({unsupported})")
             return
         crash_count = 0
         while True:
@@ -3073,8 +3080,8 @@ Use 'whisper-flow stop' to exit daemon
                     if self.backend.cli_mode() is True:
                         log("[DAEMON] CLI transcription mode: no speech server "
                             "here, whisper-cli decodes each utterance instead")
-                        self.notify("Compatibility mode: transcribing without "
-                                    "the speech server (no live preview)")
+                        self.notify("Running in safe mode, so live typing "
+                                    "is off.")
                 except Exception:
                     pass
 
@@ -3096,7 +3103,7 @@ Use 'whisper-flow stop' to exit daemon
                     # whole daemon - which is exactly "hotkeys do nothing".
                     log("[DAEMON] Running in foreground mode")
                     if not self._start_tray():
-                        self.notify("System tray unavailable - hotkeys still work")
+                        self.notify("No tray icon on this desktop. Your shortcuts still work.")
                         if sys.stdin.isatty():
                             self.run_notification_mode()
                         else:
@@ -3114,7 +3121,7 @@ Use 'whisper-flow stop' to exit daemon
                 crash_count += 1
                 log(f"[DAEMON] Worker crashed (auto-heal {crash_count}): {e}\n{traceback.format_exc()}")
                 try:
-                    self.notify(f"Recovered from error — restarting (attempt {crash_count})")
+                    self.notify(f"Something went wrong. Restarting (attempt {crash_count}).")
                 except Exception:
                     pass
                 try:

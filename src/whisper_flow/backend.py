@@ -1765,14 +1765,13 @@ class LocalBackend:
                     # Say so once per process instead of fetching 7MB again.
                     log("[BACKEND] plain engine already failed this session — "
                         "both engines crash here; not downloading again")
-                    self._notify("Speech engine crashes on this PC in both "
-                                 "normal and compatibility mode — transcription "
-                                 "unavailable until this is resolved (see the log)")
+                    self._notify("Speech to text can't run on this PC right "
+                                 "now. Choose Copy log in the tray menu to see why.")
                     return False
                 log(f"[BACKEND] {self._crash_count} consecutive native crashes "
                     f"even after a fresh download — switching to the no-BLAS "
                     f"plain engine")
-                self._notify("BLAS engine keeps crashing — trying the compatibility engine...")
+                self._notify("Speech to text keeps crashing. Trying a safer engine…")
                 if self._download_plain_engine():
                     self._crash_count = 0
                     self._crash_engine = None
@@ -1782,7 +1781,7 @@ class LocalBackend:
                 return False
             log(f"[BACKEND] {self._crash_count} consecutive native crashes — "
                 f"re-downloading a fresh CPU engine instead of trusting these bytes")
-            self._notify("Speech engine keeps crashing — downloading a fresh copy...")
+            self._notify("Speech to text keeps crashing. Downloading a fresh copy…")
             if self._reinstall_cpu_engine():
                 self._crash_count = 0
                 self._crash_engine = None
@@ -2370,7 +2369,8 @@ class LocalBackend:
                     # CPU build even on a CUDA machine, and claiming otherwise
                     # would make a slow transcription look like a broken GPU.
                     kind = "GPU" if "cuda" in archive else "CPU"
-                    self._notify(f"Downloading the {kind} speech engine...")
+                    self._notify("Setting up your GPU…" if kind == "GPU"
+                                 else "Downloading the speech engine…")
                     runtime = _runtime_dir(self.config.config_dir)
                     archive_path = runtime / archive
                     try:
@@ -2416,8 +2416,9 @@ class LocalBackend:
                         log(f"[BACKEND] engine binary missing right after "
                             f"unpack at {target / self._exe_name} — check "
                             f"antivirus quarantine, then open Settings to retry")
-                        self._notify("Speech engine vanished after downloading "
-                                     "— check antivirus quarantine, then retry in Settings")
+                        self._notify("Your antivirus may have removed the speech "
+                                     "engine. Allow Whisper Flow in it, then try "
+                                     "again in Settings.")
                         return False
                     if sys.platform != "win32":
                         # A tarball's mode bits do not survive every extraction path.
@@ -2432,7 +2433,8 @@ class LocalBackend:
 
             if not have_model:
                 size_mb = MODELS.get(model, (0, ""))[0]
-                self._notify(f"Downloading speech model {model} ({size_mb}MB)...")
+                from .settings_def import _mb, model_title
+                self._notify(f"Downloading {model_title(model)} ({_mb(size_mb)})…")
 
                 staged = _stage(progress, "model")
                 last_notice = [0.0]
@@ -2443,7 +2445,7 @@ class LocalBackend:
                     # A notification every quarter second would be spam.
                     if time.monotonic() - last_notice[0] > 15.0:
                         last_notice[0] = time.monotonic()
-                        self._notify(f"Speech model {int(fraction * 100)}%")
+                        self._notify(f"Downloading the speech model, {int(fraction * 100)}%")
 
                 _download(model_url(model), downloaded_model, report,
                           cancel_event=cancel_event,
@@ -2453,7 +2455,7 @@ class LocalBackend:
             return True
         except Exception as e:
             log(f"[BACKEND] install failed: {e}")
-            self._notify(f"Could not set up the speech model: {e}")
+            self._notify(f"Couldn't set up the speech model: {e}")
             return False
 
     def _build_cuda_engine(self, progress=None, cancel_event=None) -> None:
@@ -2493,7 +2495,7 @@ class LocalBackend:
                  and version_file.read_text(encoding="utf-8").strip()
                  == WHISPER_CPP_RELEASE)
         if not fresh:
-            self._notify("Downloading the whisper.cpp sources...")
+            self._notify("Downloading what your GPU needs…")
             shutil.rmtree(src_dir, ignore_errors=True)
             shutil.rmtree(build_dir, ignore_errors=True)
             archive = runtime / f"whisper.cpp-{WHISPER_CPP_RELEASE}-src.tar.gz"
@@ -2506,7 +2508,7 @@ class LocalBackend:
             top.rename(src_dir)
             version_file.write_text(WHISPER_CPP_RELEASE, encoding="utf-8")
 
-        self._notify("Building the GPU speech engine (one-time compile)...")
+        self._notify("Setting up your GPU. This happens once and takes a few minutes…")
         configure = [cmake, "-S", str(src_dir), "-B", str(build_dir),
                      "-DCMAKE_BUILD_TYPE=Release", "-DGGML_CUDA=ON",
                      f"-DCMAKE_CUDA_COMPILER={nvcc}"]
@@ -2671,7 +2673,7 @@ class LocalBackend:
             if not copied:
                 return False, "nothing to copy"
             try:
-                self._notify(f"Shared engine installed ({copied} files)")
+                self._notify("Installed for all users")
             except Exception:
                 pass
             log(f"[BACKEND] seeded {shared_data_dir()} with {copied} "
@@ -2820,7 +2822,7 @@ class LocalBackend:
         # Try to download the CPU engine without regard to accelerator
         try:
             archive = "whisper-blas-bin-x64.zip" if sys.platform == "win32" else "whisper-bin-ubuntu-x64.tar.gz"
-            self._notify("Downloading CPU engine...")
+            self._notify("Downloading the speech engine…")
             runtime = _runtime_dir(self.config.config_dir)
             archive_path = runtime / archive
             url = f"{RELEASE_URL}/{archive}"
@@ -2866,7 +2868,7 @@ class LocalBackend:
     def _plain_locked(self, lock_path=None) -> bool:
         try:
             archive = _server_archive(detect_accelerator(), variant="plain")
-            self._notify("Downloading compatibility engine...")
+            self._notify("Downloading a safer speech engine for this PC…")
             runtime = _runtime_dir(self.config.config_dir)
             archive_path = runtime / archive
             url = f"{RELEASE_URL}/{archive}"
@@ -2882,7 +2884,7 @@ class LocalBackend:
             _prepare_engine_runtime(_plain_dir(self.config.config_dir))
             self._record_cpu_fallback("cpu-plain")
             log("[BACKEND] plain compatibility engine installed")
-            self._notify("Compatibility engine ready — slower, but stable on this PC")
+            self._notify("Switched to a safer speech engine. It is slower, but it works on this PC.")
             return True
         except Exception as e:
             log(f"[BACKEND] could not download plain engine: {e}")

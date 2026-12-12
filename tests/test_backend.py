@@ -1815,8 +1815,7 @@ def test_plain_engine_is_not_fetched_twice_in_one_session(
     for _ in range(3):
         local_backend.note_crash(0xC0000005)
     fetch.assert_not_called()
-    assert any("both" in note.lower() and "compatibility" in note.lower()
-               for note in notified)
+    assert any("can't run on this pc" in note.lower() for note in notified)
 
 
 # ------------------------------------------------- CLI fallback

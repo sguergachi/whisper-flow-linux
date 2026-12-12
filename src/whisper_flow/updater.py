@@ -99,7 +99,7 @@ def check(notify=None) -> str | None:
         # impossible to tell from a release that is genuinely missing.
         log(f"[UPDATE] check failed against {UPDATE_URL}: {e}")
         if notify:
-            notify("Could not check for updates")
+            notify("Couldn't check for updates")
         return None
 
     if not update:
@@ -122,12 +122,12 @@ def apply_now(notify=None) -> bool:
         update = _discover_update()
         if not update:
             if notify:
-                notify("whisper-flow is up to date")
+                notify("Whisper Flow is up to date")
             return False
 
         version = _version_of(update)
         if notify:
-            notify(f"Downloading {version}...")
+            notify(f"Downloading Whisper Flow {version}…")
         # One attempt: the user clicked, and a 50s retry loop would look
         # like a hang. Background fetches are the ones that retry.
         if isinstance(update, _LinuxUpdate):
@@ -137,12 +137,12 @@ def apply_now(notify=None) -> bool:
         else:
             _manager().download_updates(update)
         if notify:
-            notify(f"Restarting into {version}")
+            notify(f"Restarting into Whisper Flow {version}")
         return _apply_update(update, notify)
     except Exception as e:
         log(f"[UPDATE] could not apply the update: {e}")
         if notify:
-            notify(f"Update failed: {e}")
+            notify(f"The update failed: {e}")
         return False
 
 
@@ -170,8 +170,8 @@ def check_in_background(notify=None) -> None:
     def work():
         version = check(notify=None)     # quiet: startup is not the moment
         if version and notify:
-            notify(f"whisper-flow {version} is available - "
-                   f"use 'Check for updates' to install it")
+            notify(f"Whisper Flow {version} is available. Choose Check for "
+                   f"updates in the tray menu to install it.")
 
     threading.Thread(target=work, daemon=True,
                      name="whisper-flow-update-check").start()
@@ -304,7 +304,7 @@ def _fetch_with_retries(version, update, notify) -> bool:
         try:
             if notify and attempt == 0:
                 try:
-                    notify(f"Downloading whisper-flow {version} in the background...")
+                    notify(f"Downloading Whisper Flow {version} in the background…")
                 except Exception:
                     pass
             manager.download_updates(update)
@@ -317,7 +317,7 @@ def _fetch_with_retries(version, update, notify) -> bool:
     log(f"[UPDATE] giving up on {version} until the next check")
     if notify:
         try:
-            notify(f"Could not download whisper-flow {version} - will retry later")
+            notify(f"Couldn't download Whisper Flow {version}. Will try again later.")
         except Exception:
             pass
     return False
@@ -341,7 +341,7 @@ def apply_pending(notify=None) -> bool:
     try:
         if notify:
             try:
-                notify(f"Restarting into whisper-flow {version or ''}".rstrip())
+                notify(f"Restarting into Whisper Flow {version or ''}".rstrip())
             except Exception:
                 pass
         return _apply_update(update, notify)
@@ -363,7 +363,7 @@ def apply_pending(notify=None) -> bool:
         log(f"[UPDATE] fresh apply round failed: {e}")
         if notify:
             try:
-                notify(f"Update failed: {e}")
+                notify(f"The update failed: {e}")
             except Exception:
                 pass
         return False
@@ -398,8 +398,8 @@ def start_auto_update(notify=None, on_ready=None,
             _notified_version = version
         if notify:
             try:
-                notify(f"whisper-flow {version} downloaded — "
-                       f"right-click the tray and pick Update to restart into it")
+                notify(f"Whisper Flow {version} is ready. Right-click the "
+                       f"tray icon and choose Update to install it.")
             except Exception as e:
                 log(f"[UPDATE] notify failed: {e}")
 
@@ -451,8 +451,7 @@ def _auto_update_round(notify=None, on_ready=None) -> None:
             _consecutive_failures = 0   # re-arm for the next streak
     if streak >= 3 and notify:
         try:
-            notify("Couldn't reach the update server — will keep trying "
-                   "in the background")
+            notify("Couldn't reach the update server. Will keep trying.")
         except Exception as e:
             log(f"[UPDATE] notify failed: {e}")
 
@@ -676,7 +675,7 @@ def _linux_fetch_with_retries(version, update: _LinuxUpdate, notify) -> bool:
         try:
             if notify and attempt == 0:
                 try:
-                    notify(f"Downloading whisper-flow {version} in the background...")
+                    notify(f"Downloading Whisper Flow {version} in the background…")
                 except Exception:
                     pass
             _http_download(update.url, dest, update.sha256)
@@ -690,7 +689,7 @@ def _linux_fetch_with_retries(version, update: _LinuxUpdate, notify) -> bool:
     log(f"[UPDATE] giving up on {version} until the next check")
     if notify:
         try:
-            notify(f"Could not download whisper-flow {version} - will retry later")
+            notify(f"Couldn't download Whisper Flow {version}. Will try again later.")
         except Exception:
             pass
     return False

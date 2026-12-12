@@ -60,14 +60,14 @@ class SystemManager:
             return
 
         if IS_WINDOWS:
-            system_win.notify("Whisper-Flow", message)
+            system_win.notify("Whisper Flow", message)
             return
         if shutil.which("notify-send"):
             subprocess.Popen(
                 [
                     "notify-send",
                     f"--expire-time={self.config.notification_timeout}",
-                    "Whisper-Flow",
+                    "Whisper Flow",
                     message,
                 ],
             )

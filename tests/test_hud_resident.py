@@ -476,6 +476,7 @@ def _stop_reader(win):
     # the Windows job with WinError 32. Stop the thread and join it first;
     # the join also waits for whatever read is in flight.
     win._levels_done.set()
+    win._level_wake.set()      # a parked reader sleeps on this
     win._levels_thread.join(timeout=5)
 
 

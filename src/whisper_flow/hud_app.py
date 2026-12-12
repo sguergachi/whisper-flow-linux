@@ -252,6 +252,11 @@ MAX_LIFETIME_S = 600
 # costs nothing the render loop can feel.
 LEVEL_POLL_S = 0.02
 
+
+def _per_frame(ease: float, dt: float) -> float:
+    """An ease written for one 60Hz frame, for a frame `dt` seconds long."""
+    return 1.0 - (1.0 - ease) ** (dt * 60.0)
+
 DRAG_SLOP = 4  # movement under this is a tap, not a drag
 POSITION_FILE = os.path.join(
     os.path.expanduser("~"), ".config", "whisper-flow", "hud-position.json",
@@ -437,6 +442,7 @@ class HudWindow(Gtk.Window):
     def __init__(self, level_file: str, monitor_hint: str | None, on_quit=None,
                  resident: bool = False):
         super().__init__()
+        self._level_wake = threading.Event()
         self.level_file = level_file
         # Resident: stay alive between recordings and wait for orders on
         # stdin, instead of being spawned and killed for each one. Starting
@@ -603,7 +609,13 @@ class HudWindow(Gtk.Window):
         motion.connect("leave", self._on_leave)
         area.add_controller(motion)
 
-        GLib.timeout_add(16, self._frame)
+        # On the frame clock, not a 16ms timer. The clock ticks in step with
+        # the display (60, 120, 144Hz alike) and only while the pill is
+        # mapped: a parked overlay used to wake sixty times a second all day
+        # to find it had nothing to draw.
+        self._last_tick = None
+        self._tick_failed = False
+        area.add_tick_callback(self._on_tick)
         # The lifetime cap is all that is left on the main loop; the levels
         # are followed on their own thread so disk never lands in a frame.
         GLib.timeout_add(500, self._watchdog)
@@ -1759,7 +1771,23 @@ class HudWindow(Gtk.Window):
         self.want_hover = False
         self.stop_hover_target = 0.0
 
-    def _frame(self):
+    def _on_tick(self, _widget, clock) -> bool:
+        """One display frame. Never lets an exception end the animation:
+        a tick callback that raises is removed, and a resident pill would
+        then sit frozen on screen for the rest of the session."""
+        now = clock.get_frame_time() / 1_000_000
+        last, self._last_tick = self._last_tick, now
+        # The first frame after parking has a gap of minutes behind it.
+        dt = 1 / 60 if last is None else min(max(now - last, 0.0), 0.25)
+        try:
+            self._frame(dt)
+        except Exception as e:
+            if not self._tick_failed:
+                self._tick_failed = True
+                print(f"[HUD] frame failed: {e!r}", flush=True)
+        return GLib.SOURCE_CONTINUE
+
+    def _frame(self, dt: float = 1 / 60):
         if self._resident and not self.get_visible():
             return True                 # parked between recordings
         if not self._placed:
@@ -1780,21 +1808,37 @@ class HudWindow(Gtk.Window):
         # Processing is past the microphone, whatever it was waiting on.
         dim_target = (WAITING_LIT if self.waiting and not self.processing
                       else 1.0)
-        self.ready_mix += (dim_target - self.ready_mix) * READY_EASE
-        self.hover += ((1.0 if self.want_hover else 0.0) - self.hover) * 0.25
-        self.stop_hover += (self.stop_hover_target - self.stop_hover) * 0.25
+        # The ease constants are per 60Hz frame; scaled to the frame that
+        # actually elapsed, so a 144Hz display does not animate 2.4x faster.
+        ready_k, hover_k = _per_frame(READY_EASE, dt), _per_frame(0.25, dt)
+        level_k, risk_k = _per_frame(LEVEL_EASE, dt), _per_frame(RISK_EASE, dt)
+        self.ready_mix += (dim_target - self.ready_mix) * ready_k
+        self.hover += ((1.0 if self.want_hover else 0.0) - self.hover) * hover_k
+        self.stop_hover += (self.stop_hover_target - self.stop_hover) * hover_k
         if self.processing:
             targets = self._processing_levels(now)
         else:
             with self._levels_lock:
                 targets = list(self.targets)
         for i, target in enumerate(targets):
-            self.shown[i] += (target - self.shown[i]) * LEVEL_EASE
+            self.shown[i] += (target - self.shown[i]) * level_k
         with self._levels_lock:
             risk_target = self.noise_risk
-        self.shown_risk += (risk_target - self.shown_risk) * RISK_EASE
+        self.shown_risk += (risk_target - self.shown_risk) * risk_k
         self.area.queue_draw()
         return True
+
+    @property
+    def level_file(self) -> str:
+        return getattr(self, "_level_file", "")
+
+    @level_file.setter
+    def level_file(self, value: str) -> None:
+        # Set before the wake, so the reader finds the path when it wakes.
+        self._level_file = value or ""
+        wake = getattr(self, "_level_wake", None)
+        if value and wake is not None:
+            wake.set()
 
     def _processing_levels(self, now):
         """Bar heights for the processing sweep. See hud_anim.sweep."""
@@ -1813,7 +1857,18 @@ class HudWindow(Gtk.Window):
         the lock only to copy out the levels, and never holds it across a
         read.
         """
-        while not self._levels_done.wait(LEVEL_POLL_S):
+        while not self._levels_done.is_set():
+            if not self.level_file:
+                # Parked: nothing to follow. Sleep until a recording names a
+                # file (the setter wakes this) rather than polling fifty
+                # times a second all day. Cleared after the wait, and the
+                # path is read again before sleeping: a wake can be lost
+                # only if the path was already there to read.
+                self._level_wake.wait(1.0)
+                self._level_wake.clear()
+                continue
+            if self._levels_done.wait(LEVEL_POLL_S):
+                break
             path = self.level_file
             if not path:
                 continue

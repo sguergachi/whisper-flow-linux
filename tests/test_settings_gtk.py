@@ -42,7 +42,7 @@ elif scenario == "mic_remap":
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import GLib, Gtk, Gdk, Pango
+from gi.repository import Adw, GLib, Gtk, Gdk, Pango
 
 from whisper_flow import settings_def, settings_gtk
 
@@ -336,7 +336,7 @@ elif scenario == "daemon_moved_on":
     # throwing away what they had typed on it.
     assert w._stack.get_visible_child_name() == "hotkeys"
     assert w._rows["hotkey_transcribe"].get_text() == "ctrl+alt+k"
-    subtitle = w._status_row.get_subtitle() or ""
+    subtitle = w._status_label.get_text() or ""
     assert subtitle == "Running", f"status says {subtitle!r}"
     # The pid is for debugging, so it is in the tooltip, not the row.
     tip = w._status_row.get_tooltip_text() or ""
@@ -653,7 +653,7 @@ elif scenario == "model_rows":
     # Recommended is part of what to choose by: the row's own line. Which
     # model that is depends on the machine (Turbo only with a GPU), so ask.
     for item in w.backend.model_inventory():
-        line = w._model_rows[item["name"]].get_subtitle()
+        line = w._model_rows[item["name"]].get_tooltip_text() or ""
         assert line.startswith("Recommended") == bool(item["recommended"]), (
             item["name"], line)
 
@@ -747,6 +747,23 @@ elif scenario == "quiet_window":
         assert copied == [], "an error replaced what was on the clipboard"
         w._last_error_dialog.close()
 
+    # One line per row, everywhere: what a setting does is in its tooltip.
+    for name in ("speech", "hotkeys", "dictation", "general"):
+        for row in _walk(w._page_hosts[name]):
+            if isinstance(row, Adw.PreferencesRow) and hasattr(row, "get_subtitle"):
+                assert not row.get_subtitle(), (name, row.get_title(),
+                                                row.get_subtitle())
+            if isinstance(row, Adw.PreferencesGroup):
+                assert not row.get_description() or name == "speech", (
+                    name, row.get_description())
+
+    # Page titles stand alone: no line under them restating the sidebar.
+    for name in ("hotkeys", "dictation", "general"):
+        header = next(g for g in _walk(w._page_hosts[name])
+                      if isinstance(g, Adw.PreferencesGroup)
+                      and g.has_css_class("page-header"))
+        assert not header.get_description(), (name, header.get_description())
+
     # A dropdown shows a word, and saves the value the .env has always held.
     repeat = w._rows["repeat_decode"]
     shown = [repeat.get_model().get_string(i)
@@ -780,7 +797,7 @@ elif scenario == "version":
     from whisper_flow.version import build_version
 
     version = build_version()
-    assert w._version_row.get_subtitle() == version
+    assert w._version_label.get_label() == version
 
     def walk(widget):
         yield widget

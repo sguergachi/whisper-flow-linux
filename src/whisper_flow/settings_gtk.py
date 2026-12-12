@@ -138,13 +138,6 @@ SECTION_ICONS = {
     "Dictation": "audio-input-microphone-symbolic",
     "General": "emblem-system-symbolic",
 }
-# One line under each page's title: what the page is for.
-SECTION_LINES = {
-    "Speech": "The model that turns your voice into text.",
-    "Hotkeys": "The keys that start and stop dictation.",
-    "Dictation": "Your microphone, live typing, and when a recording ends.",
-    "General": "Status, notifications and the version you are running.",
-}
 # object-select-symbolic, not emblem-ok-symbolic: Adwaita 50 dropped the
 # latter, and the running-daemon row would have drawn the broken-image glyph.
 # The selftest caught it, which is the whole reason it checks these by name.
@@ -259,6 +252,8 @@ button.model-stop { color: #fafafa; }
 .model-chosen { color: #fafafa; }
 .model-warning { color: #fbbf24; font-size: 0.87em; font-weight: 500; }
 .engine-line { font-size: 0.87em; color: #a1a1aa; }
+/* A row's value, on its right: the version, whether the app is running. */
+.row-value { color: #a1a1aa; font-feature-settings: "tnum"; }
 button.quiet-action {
     min-height: 26px;
     padding: 0 10px;
@@ -1250,7 +1245,8 @@ class _HotkeyRow(Adw.ActionRow):
     def __init__(self, title: str, subtitle: str = ""):
         super().__init__(title=title)
         if subtitle:
-            self.set_subtitle(subtitle)
+            # One line per row: what the setting does waits under the pointer.
+            self.set_tooltip_text(subtitle)
         self.add_css_class("hotkey-row")
         self.set_activatable(True)
         self._text = ""
@@ -1892,9 +1888,11 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     @staticmethod
     def _page_header(section: str, line: str | None = None) -> Adw.PreferencesGroup:
-        """The page's name, large, and one line on what it is for."""
-        group = Adw.PreferencesGroup(title=section,
-                                     description=line or SECTION_LINES[section])
+        """The page's name, large. Nothing under it unless there is something
+        to do: a line restating what the sidebar had just said ("The keys
+        that start and stop dictation") was one more thing to read on every
+        page. The one that stays is the first-run hint on Speech."""
+        group = Adw.PreferencesGroup(title=section, description=line or "")
         group.add_css_class("page-header")
         return group
 
@@ -1918,9 +1916,6 @@ class SettingsWindow(Adw.ApplicationWindow):
             # collapsed row named for it, not a heading over a lone expander.
             hidden = all(field.advanced for field in fields)
             group = Adw.PreferencesGroup() if hidden else Adw.PreferencesGroup(title=name)
-            description = settings_def.GROUP_HELP.get((section, name), "")
-            if description:
-                group.set_description(description)
             page.add(group)
 
             for row in (lead_rows or {}).get(name, ()):
@@ -1940,13 +1935,9 @@ class SettingsWindow(Adw.ApplicationWindow):
             # rate belongs with the microphone, not with a watchdog timer.
             advanced = [field for field in fields if field.advanced]
             if advanced:
-                expander = (Adw.ExpanderRow(
-                                title=name,
-                                subtitle=settings_def.ADVANCED_SUBTITLES.get(
-                                    name, "Advanced"))
-                            if hidden else Adw.ExpanderRow(title="Advanced"))
-                if settings_def.ADVANCED_HELP and not hidden:
-                    expander.set_subtitle(settings_def.ADVANCED_HELP)
+                expander = Adw.ExpanderRow(title=name if hidden else "Advanced")
+                expander.set_tooltip_text(
+                    settings_def.ADVANCED_SUBTITLES.get(name, "Advanced"))
                 for field in advanced:
                     expander.add_row(self._build_row(field))
                 group.add(expander)
@@ -1968,6 +1959,10 @@ class SettingsWindow(Adw.ApplicationWindow):
         icon = Gtk.Box(valign=Gtk.Align.CENTER)
         icon.add_css_class("status-dot")
         row.add_suffix(icon)
+        # The value on the right, beside its dot, like every other row's.
+        self._status_label = Gtk.Label(valign=Gtk.Align.CENTER)
+        self._status_label.add_css_class("row-value")
+        row.add_suffix(self._status_label)
         self._status_row, self._status_icon = row, icon
         self._apply_daemon_status()
 
@@ -1984,8 +1979,12 @@ class SettingsWindow(Adw.ApplicationWindow):
         window is where people already go looking for one.
         """
         group = Adw.PreferencesGroup(title="About")
-        self._version_row = Adw.ActionRow(
-            title="Version", subtitle=build_version())
+        self._version_row = Adw.ActionRow(title="Version")
+        version = Gtk.Label(label=build_version(), valign=Gtk.Align.CENTER)
+        version.add_css_class("row-value")
+        version.set_selectable(True)
+        self._version_row.add_suffix(version)
+        self._version_label = version
         # Selectable in the sense that matters: a button that puts it on the
         # clipboard. Label text in a row is not selectable by dragging.
         copy = Gtk.Button(icon_name="edit-copy-symbolic",
@@ -2022,7 +2021,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._status_icon.remove_css_class("daemon-bad")
         self._status_icon.add_css_class("daemon-ok" if pid else "daemon-bad")
         # The pid is for whoever is debugging, so it waits in the tooltip.
-        self._status_row.set_subtitle("Running" if pid else "Not running")
+        self._status_label.set_text("Running" if pid else "Not running")
         self._status_row.set_tooltip_text(f"Process {pid}" if pid else None)
 
     def _build_speech_page(self, section: str):
@@ -2163,11 +2162,14 @@ class SettingsWindow(Adw.ApplicationWindow):
         if row is None:
             return
         self._model_items[name] = item
+        # One line: the name. What to choose it by - recommended, languages,
+        # size - waits under the pointer; the row's line is only used while
+        # something is happening to it (a download under way).
         if name not in (self._downloading_keys or ()):
-            row.set_subtitle(settings_def.model_details(
-                item, on_cpu=any_gpu and not item["accelerated"]))
-        # The figures nobody chooses by, for whoever wants them.
-        row.set_tooltip_text(settings_def.model_sizes(item))
+            row.set_subtitle("")
+        row.set_tooltip_text(settings_def.model_details(
+            item, on_cpu=any_gpu and not item["accelerated"])
+            + "\n" + settings_def.model_sizes(item))
         # On disk: the whole row chooses it. Not on disk: the download
         # button is the one thing to press, and a click anywhere else on
         # the row does not start a 1.6 GB download.
@@ -2386,7 +2388,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         if field.kind == "bool":
             row = Adw.ActionRow(title=field.label)
             if field.help:
-                row.set_subtitle(field.help)
+                row.set_tooltip_text(field.help)
             switch = Gtk.Switch(valign=Gtk.Align.CENTER)
             row.add_suffix(switch)
             row.set_activatable_widget(switch)
@@ -2421,7 +2423,7 @@ class SettingsWindow(Adw.ApplicationWindow):
                 "notify::selected",
                 lambda r, *_a, key=field.key: self._cache_choice(key, r))
             if field.help:
-                row.set_subtitle(field.help)
+                row.set_tooltip_text(field.help)
             self._rows[field.key] = row
             return row
 
@@ -2434,7 +2436,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             row = Adw.SpinRow(adjustment=adjustment, climb_rate=step,
                               digits=digits, title=field.label)
             if field.help:
-                row.set_subtitle(field.help)
+                row.set_tooltip_text(field.help)
             self._rows[field.key] = row
             return row
 
@@ -3365,7 +3367,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             current.set_active(True)
         self._model_group.set_header_suffix(self._engine_suffix())
         self._speech_header.set_description(
-            SECTION_LINES["Speech"] if self._current_model
+            "" if self._current_model
             else self._NO_MODEL_LINE)
         for slot in self._model_slots.values():
             stop = slot.get_child_by_name("progress")

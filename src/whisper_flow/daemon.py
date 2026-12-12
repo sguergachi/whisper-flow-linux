@@ -3042,6 +3042,9 @@ Use 'whisper-flow stop' to exit daemon
                 # when the first press comes). Idempotent: setup_hotkeys asks
                 # again and finds it already running.
                 self.hud.prewarm()
+                # And keep it working: a running overlay is not a working one.
+                # See hud.SHOW_CONFIRM_S.
+                self.hud.start_health_checks()
 
                 # Start watchdog for health monitoring
                 self._start_watchdog()

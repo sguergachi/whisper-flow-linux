@@ -448,6 +448,153 @@ def test_the_overlay_starts_and_stops():
             process.kill()
 
 
+# The resident overlay, driven by the daemon's own supervisor: the pill has to
+# be on screen - visible, uncloaked, on a monitor, drawn - on every press, and
+# come back from whatever left the process running and the window unseen.
+@pytest.fixture
+def overlay(monkeypatch):
+    from whisper_flow import hud as hud_module
+    messages = []
+    monkeypatch.setattr(hud_module, "log", messages.append)
+    monkeypatch.setattr(hud_module, "HEARTBEAT_S", 3600.0)
+    supervisor = hud_module.HUD()
+    supervisor.messages = messages
+    supervisor.start_health_checks()
+    supervisor.prewarm()
+    assert supervisor.wait_ready(90) or _until(
+        lambda: supervisor.wait_ready(0), 30), (
+        f"the overlay never got ready: {messages}")
+    yield supervisor
+    supervisor.shutdown()
+
+
+def _overlay_window(pid):
+    """The overlay's HWND, found the way any other program would."""
+    import ctypes
+    user32 = ctypes.windll.user32
+    found = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def each(hwnd, _):
+        owner = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd),
+                                        ctypes.byref(owner))
+        if owner.value == pid:
+            buf = ctypes.create_unicode_buffer(64)
+            user32.GetWindowTextW(ctypes.c_void_p(hwnd), buf, 64)
+            if buf.value == "whisper-flow-hud":
+                found.append(hwnd)
+        return True
+
+    user32.EnumWindows(each, None)
+    return found[0] if found else None
+
+
+def _on_screen(hwnd):
+    import ctypes
+    user32 = ctypes.windll.user32
+    user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+    user32.MonitorFromRect.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    user32.MonitorFromRect.restype = ctypes.c_void_p
+    rect = (ctypes.c_long * 4)()
+    user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rect))
+    return bool(user32.IsWindowVisible(ctypes.c_void_p(hwnd))
+                and user32.MonitorFromRect(ctypes.byref(rect), 0))
+
+
+def _recording(tmp_path, n):
+    level = tmp_path / f"rec{n}.levels"
+    level.write_bytes(b"")
+    return str(level)
+
+
+def test_the_pill_is_really_on_screen_on_every_press(overlay, tmp_path):
+    for n in range(5):
+        level = _recording(tmp_path, n)
+        overlay.prepare(level_file=level)
+        overlay.show(level_file=level)
+        assert overlay._ping(overlay._process, 10) == "ok", (
+            f"press {n}: {overlay.messages}")
+        hwnd = _overlay_window(overlay._process.pid)
+        assert hwnd and _on_screen(hwnd), f"press {n}: the pill is not up"
+        overlay.processing(level)
+        overlay.hide()
+        os.unlink(level)
+        assert _until(lambda: not _on_screen(hwnd), 5), (
+            f"press {n}: the pill stayed up")
+    assert not any("replacing" in m for m in overlay.messages), (
+        overlay.messages)
+
+
+def test_a_pill_hidden_behind_the_overlays_back_comes_back(overlay, tmp_path):
+    import ctypes
+    user32 = ctypes.windll.user32
+    user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    level = _recording(tmp_path, 0)
+    overlay.show(level_file=level)
+    assert overlay._ping(overlay._process, 10) == "ok", overlay.messages
+    hwnd = _overlay_window(overlay._process.pid)
+    user32.ShowWindow(ctypes.c_void_p(hwnd), 0)         # SW_HIDE, from outside
+    assert "hidden" in (overlay._ping(overlay._process, 10) or ""), (
+        "the check did not see the window had gone")
+    overlay.hide()
+    level = _recording(tmp_path, 1)
+    overlay.show(level_file=level)
+    assert overlay._ping(overlay._process, 10) == "ok", overlay.messages
+    assert _on_screen(_overlay_window(overlay._process.pid))
+
+
+def test_a_frozen_overlay_is_replaced_and_the_pill_shown(overlay, tmp_path,
+                                                        monkeypatch):
+    """Suspended outright - main loop, pipe reader, everything - the way a
+    hung overlay looks from outside. It used to take orders into a pipe for
+    the rest of the session."""
+    import ctypes
+    from whisper_flow import hud as hud_module
+    monkeypatch.setattr(hud_module, "SHOW_CONFIRM_S", 1.5)
+    frozen = overlay._process
+    handle = ctypes.windll.kernel32.OpenProcess(0x0800, False, frozen.pid)
+    assert handle, "could not open the overlay to suspend it"
+    try:
+        ctypes.windll.ntdll.NtSuspendProcess(ctypes.c_void_p(handle))
+    finally:
+        ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+    level = _recording(tmp_path, 0)
+    began = time.monotonic()
+    overlay.show(level_file=level)
+    assert time.monotonic() - began < 2, "the show waited on a frozen overlay"
+    assert _until(lambda: overlay._process is not None
+                  and overlay._process is not frozen, 30), overlay.messages
+    assert _until(lambda: overlay.wait_ready(0), 90), overlay.messages
+    assert _until(lambda: (hwnd := _overlay_window(overlay._process.pid))
+                  and _on_screen(hwnd), 30), (
+        f"the replacement never showed the pill: {overlay.messages}")
+    assert any("did not answer" in m for m in overlay.messages)
+    assert _until(lambda: frozen.poll() is not None, 10), (
+        "the frozen overlay was left running")
+
+
+def test_a_restarted_daemon_gets_a_working_pill(overlay, tmp_path):
+    """Restarting the app is what the user reported the pill going missing
+    around: the old overlay must leave with the old daemon, and the new one
+    must show."""
+    from whisper_flow import hud as hud_module
+    old = overlay._process
+    overlay.shutdown()
+    assert _until(lambda: old.poll() is not None, 10), "the old overlay stayed"
+    fresh = hud_module.HUD()
+    fresh.start_health_checks()
+    fresh.prewarm()
+    try:
+        assert _until(lambda: fresh.wait_ready(0), 90)
+        level = _recording(tmp_path, 0)
+        fresh.show(level_file=level)
+        assert fresh._ping(fresh._process, 10) == "ok"
+        assert _on_screen(_overlay_window(fresh._process.pid))
+    finally:
+        fresh.shutdown()
+
+
 def test_importing_the_overlay_stays_cheap():
     """The overlay is what the user waits for; it must not pull in the app.
 

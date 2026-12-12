@@ -517,7 +517,7 @@ def test_the_overlay_stops_reading_levels_once_it_is_processing():
 
 def test_a_new_recording_leaves_the_processing_state():
     """Or the second dictation of a session shows a spinner for its waveform."""
-    body = _hud_app_source().split("def begin_show(", 1)[1].split(
+    body = _hud_app_source().split("def _begin_show(", 1)[1].split(
         "\n    def ", 1)[0]
     assert "self.processing = False" in body
 

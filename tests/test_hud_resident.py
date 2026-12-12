@@ -202,6 +202,10 @@ def test_a_per_recording_overlay_is_told_about_the_stop_button(monkeypatch):
 def test_shutdown_closes_the_pipe_so_the_overlay_leaves(hud, monkeypatch):
     process = _running(hud, monkeypatch)
     hud.shutdown()
+    # Closed off the calling thread, which a blocked write cannot then hold.
+    deadline = time.monotonic() + 5
+    while not process.stdin.close.called and time.monotonic() < deadline:
+        time.sleep(0.01)
     process.stdin.close.assert_called_once()
     assert hud._process is None
 
@@ -596,6 +600,101 @@ elif scenario == "stale_fade_timer":
     assert win.get_visible(), "a stale timer hid the next recording's pill"
     _stop_reader(win)
     os.unlink(path)
+elif scenario == "level_file_gone_race":
+    import os
+    import tempfile
+    _stop_reader(win)                   # this test plays the level thread
+    fd, first = tempfile.mkstemp(suffix=".levels")
+    os.close(fd)
+    fd, second = tempfile.mkstemp(suffix=".levels")
+    os.close(fd)
+    win.begin_show(first, "")
+    os.unlink(first)                    # the first recording ends...
+    win.begin_prepare(second, "")       # ...and the next press lands
+    # The level thread saw the first file gone just before that press, and
+    # its verdict reaches the main loop only now.
+    win._level_file_gone(first)
+    assert win.level_file == second, "the old recording took the new file"
+    assert not win._quitting, "the old recording took the new pill down"
+    assert win.get_visible()
+    # The second recording's own end still closes it.
+    os.unlink(second)
+    win._level_file_gone(second)
+    assert win._quitting
+elif scenario == "health":
+    import os
+    import tempfile
+    import time
+    def pump(seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(0.005)
+    fd, path = tempfile.mkstemp(suffix=".levels")
+    os.close(fd)
+    assert win._health() == "ok", "a parked overlay is a healthy one"
+    win.begin_show(path, "")
+    pump(0.8)
+    assert win._health() == "ok", win._health()
+    if sys.platform == "win32":
+        # Where GDK paints on its own timer, a shown pill draws - and one
+        # put up with nothing drawn since is a window GTK is not painting.
+        assert win._draws > win._draws_at_show, "nothing drew the shown pill"
+        win._draws_at_show = win._draws
+        assert win._health().startswith("bad nothing has been drawn"), (
+            win._health())
+    # A show that raised is remembered, not lost in GLib's handler.
+    real = win._move_to_monitor
+    def broken(point):
+        raise RuntimeError("monitor went away")
+    win._move_to_monitor = broken
+    win.begin_show(path, "")
+    assert win._health().startswith("bad the last show failed"), win._health()
+    win._move_to_monitor = real
+    win.begin_show(path, "")
+    pump(0.8)
+    assert win._health() == "ok", win._health()
+    if sys.platform == "win32":
+        import ctypes
+        user32 = ctypes.windll.user32
+        user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        # Hidden behind GTK's back, the way the shell or a display change
+        # can: GTK still believes it is up, and present() would do nothing.
+        user32.ShowWindow(ctypes.c_void_p(win._hwnd), 0)        # SW_HIDE
+        assert "hidden" in win._health(), win._health()
+        win.begin_show(path, "")        # the next press puts it back
+        pump(0.8)
+        user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+        assert user32.IsWindowVisible(ctypes.c_void_p(win._hwnd))
+        assert win._health() == "ok", win._health()
+    win.begin_hide()
+    win._after_fade_out(win._quit_gen)
+    assert win._health() == "ok", "hidden on purpose is not a fault"
+    _stop_reader(win)
+    os.unlink(path)
+elif scenario == "ping_answer":
+    import os
+    import tempfile
+    import time
+    fd, ready = tempfile.mkstemp(suffix=".ready")
+    os.close(fd)
+    os.environ[hud_app.READY_FILE_ENV] = ready
+    fd, path = tempfile.mkstemp(suffix=".levels")
+    os.close(fd)
+    win.begin_show(path, "")
+    asked = time.monotonic()
+    win.answer_ping("41")
+    pong = ready + hud_app.PONG_SUFFIX
+    while time.monotonic() - asked < 5 and not os.path.exists(pong):
+        GLib.MainContext.default().iteration(False)
+        time.sleep(0.005)
+    # Not answered until the pill has had its moment to draw.
+    assert time.monotonic() - asked >= hud_app.HEALTH_SETTLE_S - 0.05
+    with open(pong, encoding="utf-8") as answer:
+        assert answer.read() == "41 ok"
+    _stop_reader(win)
+    for leftover in (path, ready, pong):
+        os.unlink(leftover)
 elif scenario == "processing_is_not_resurrected":
     import os
     import tempfile
@@ -660,6 +759,9 @@ def test_a_second_recording_resets_the_waveform(tmp_path):
 
 @pytest.mark.skipif(not _gtk_available(), reason="needs GTK4 and a display")
 @pytest.mark.parametrize("scenario", ["prepare_then_show",
+                                      "level_file_gone_race",
+                                      "health",
+                                      "ping_answer",
                                       "stale_fade_timer",
                                       "show_for_another_recording",
                                       "processing_is_not_resurrected"])
@@ -893,7 +995,7 @@ def test_the_hold_cannot_strand_the_pill_off_screen():
     source = _hud_app_source()
     assert "self._placed = not IS_WINDOWS" in source, (
         "off Windows the compositor places the surface; nothing holds it")
-    show = source.split("def begin_show(", 1)[1].split("\n    def ", 1)[0]
+    show = source.split("def _begin_show(", 1)[1].split("\n    def ", 1)[0]
     assert "self._placed" in show, (
         "showing again must decide afresh whether a correction is coming")
     for way_out in ("not IS_WINDOWS", "self.get_mapped()",

@@ -497,6 +497,12 @@ class HudWindow(Gtk.Window):
         self.set_decorated(False)
         self.set_default_size(WIDTH, self._window_height())
         self.set_resizable(False)
+        # What a health check compares: when the pill was last put up, and
+        # how many frames had been drawn by then. See answer_ping.
+        self._shown_at = None
+        self._draws = 0
+        self._draws_at_show = 0
+        self._show_failed = None
 
         provider = Gtk.CssProvider()
         _load_css(provider, CSS)
@@ -615,6 +621,11 @@ class HudWindow(Gtk.Window):
         self.connect("realize", self._on_realize)
         if not IS_WINDOWS:
             self.connect("unrealize", self._on_unrealize)
+        try:
+            Gdk.Display.get_default().get_monitors().connect(
+                "items-changed", self._on_monitors_changed)
+        except Exception as e:
+            print(f"[HUD] cannot follow screen changes: {e}", flush=True)
         if IS_WINDOWS:
             # Position again once the window is on screen. Placing it at
             # realize is too early: GTK sets the surface's own position as
@@ -716,21 +727,57 @@ class HudWindow(Gtk.Window):
         connector, so the pill returns to where it was dragged on *this*
         screen rather than carrying the other screen's offset across.
         """
-        if not point:
+        if point:
+            monitor = self._pick_monitor(None, point)
+        elif self._monitor_still_there():
             return
-        monitor = self._pick_monitor(None, point)
+        else:
+            # No window to follow, and the screen the pill was on has gone -
+            # unplugged, or re-enumerated by a dock, a resume or a remote
+            # session. Its geometry is a memory of a screen that is not
+            # there, and the pill was being put up on it.
+            monitor = self._pick_monitor(None, None)
         if monitor is None or monitor is self._monitor:
             return
+        self._adopt_monitor(monitor)
+        print(f"[HUD] following the active window to {self._connector}",
+              flush=True)
+
+    def _monitor_still_there(self) -> bool:
+        """Whether the output the pill is on is still one of the display's."""
+        if self._monitor is None:
+            return False
+        try:
+            monitors = Gdk.Display.get_default().get_monitors()
+            return any(monitors.get_item(i) is self._monitor
+                       for i in range(monitors.get_n_items()))
+        except Exception:
+            return True
+
+    def _on_monitors_changed(self, *_):
+        """Screens came or went: leave a screen that is no longer there."""
+        if self._monitor_still_there():
+            return
+        monitor = self._pick_monitor(None, None)
+        if monitor is None:
+            return
+        self._adopt_monitor(monitor)
+        print(f"[HUD] screens changed; now on {self._connector}", flush=True)
+        if self.get_visible():
+            self._apply_position()
+
+    def _adopt_monitor(self, monitor) -> None:
         self._monitor = monitor
-        self._connector = (monitor.get_connector()
-                           if hasattr(monitor, "get_connector") else "")
+        # "default" when GDK has no name for it, as the constructor does:
+        # positions are saved under that, and looking one up under None
+        # never found it.
+        self._connector = ((monitor.get_connector() or "default")
+                           if hasattr(monitor, "get_connector") else "default")
         saved = _load_positions().get(self._connector)
         self._pos = (tuple(saved[:2])
                      if isinstance(saved, list) and len(saved) >= 2 else None)
         if LayerShell is not None:
             LayerShell.set_monitor(self, monitor)
-        print(f"[HUD] following the active window to {self._connector}",
-              flush=True)
 
     def _on_realize(self, *_):
         """Attach platform window effects once there is a surface for them."""
@@ -1150,6 +1197,7 @@ class HudWindow(Gtk.Window):
         if self._resident:
             self._fade_out_t0 = None
             self.alpha = 0.0
+            self._shown_at = None
             self.hide()
             self._quitting = False
             return False
@@ -1281,7 +1329,7 @@ class HudWindow(Gtk.Window):
         self._apply_position()
         self._placed = (not IS_WINDOWS or self.get_mapped()
                         or self._pin_proc is not None)
-        self.present()
+        self._put_up()
         print(f"[HUD] toast {time.time():.6f} {text!r}", flush=True)
         GLib.timeout_add_seconds(self.TOAST_SECONDS, self._end_toast, token)
         return False
@@ -1311,6 +1359,25 @@ class HudWindow(Gtk.Window):
 
     def begin_show(self, level_file: str, point: str = "",
                    stop_button: bool = False, waiting: bool = False):
+        """Show for a new recording; see _begin_show.
+
+        A show that raised used to vanish into GLib's handler: printed,
+        dropped, and the process carried on looking healthy while the pill
+        never appeared. It is remembered now, and the health check reports
+        it, so the daemon replaces an overlay that cannot show rather than
+        sending it every press of the session.
+        """
+        try:
+            self._begin_show(level_file, point, stop_button, waiting)
+            self._show_failed = None
+        except Exception as e:
+            self._show_failed = f"{type(e).__name__}: {e}"
+            print(f"[HUD] could not show the pill: {self._show_failed}",
+                  flush=True)
+        return False
+
+    def _begin_show(self, level_file: str, point: str = "",
+                    stop_button: bool = False, waiting: bool = False):
         """Show for a new recording. No process start, no window creation.
 
         When this recording's pill is already up and waiting, the microphone
@@ -1361,15 +1428,147 @@ class HudWindow(Gtk.Window):
         # on this frame rather than the one after next idle.
         self._placed = (not IS_WINDOWS or self.get_mapped()
                         or self._pin_proc is not None)
-        self.present()
+        self._put_up()
         print(f"[HUD] {'waiting' if waiting else 'visible'} "
               f"{time.time():.6f}", flush=True)
+
+    def _put_up(self):
+        """Map the window, and on Windows make sure Windows agrees it is up.
+
+        present() asks GTK, and GTK only shows a window it believes is
+        hidden. Something outside it - the shell, a display change, another
+        program - can hide or minimise the HWND without GTK hearing of it,
+        and from then on every present() was a no-op on a window nobody
+        could see. Showing it through Win32 as well costs one call and
+        cannot steal focus: SW_SHOWNOACTIVATE, on a NOACTIVATE window.
+        """
+        self.present()
+        self._shown_at = time.monotonic()
+        self._draws_at_show = self._draws
+        if IS_WINDOWS and self._hwnd:
+            try:
+                SW_SHOWNOACTIVATE = 4
+                user32 = ctypes.windll.user32
+                user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                user32.ShowWindow(ctypes.c_void_p(self._hwnd),
+                                  SW_SHOWNOACTIVATE)
+            except Exception as e:
+                print(f"[HUD] could not show the window through Win32: {e}",
+                      flush=True)
+            self._raise_win32()
+
+    def answer_ping(self, seq: str):
+        """Tell the daemon whether the pill is really on screen.
+
+        Runs on the main loop, so an answer at all proves the loop is alive
+        and taking orders - a hung overlay never answers. And the answer is
+        about the window, not the process: whether Windows has it visible,
+        uncloaked, on a screen, and whether anything has been drawn since it
+        was put up. The daemon replaces an overlay that fails, instead of
+        sending orders for the rest of the session to one that cannot show
+        them.
+
+        A pill put up a moment ago has not had its first frame yet, so the
+        check waits for it to settle before judging.
+        """
+        if self._is_up():
+            settle = HEALTH_SETTLE_S - (time.monotonic() - self._shown_at)
+            if settle > 0:
+                GLib.timeout_add(int(settle * 1000) + 1, self.answer_ping, seq)
+                return False
+        _leave_pong(seq, self._health())
+        return False
+
+    def _is_up(self) -> bool:
+        """Whether the pill is meant to be on screen right now."""
+        return (self._shown_at is not None and self.get_visible()
+                and not self._quitting)
+
+    def _health(self) -> str:
+        """"ok", or "bad <why>" when the pill could not be seen."""
+        try:
+            if self._show_failed:
+                return f"bad the last show failed: {self._show_failed}"
+            if IS_WINDOWS:
+                problem = self._win32_problem()
+                if problem:
+                    return f"bad {problem}"
+            # Windows only. There GDK paints on a timer of its own, so a
+            # visible pill that has not drawn once in HEALTH_SETTLE_S is a
+            # window GTK has stopped painting. A Wayland compositor stops
+            # asking for frames whenever it sees fit, and silence there
+            # proves nothing - nor does any overlay there outlive a
+            # recording for this to matter.
+            if (IS_WINDOWS and self._is_up()
+                    and self._draws == self._draws_at_show):
+                return "bad nothing has been drawn since the pill was put up"
+        except Exception as e:
+            return f"bad the check itself failed: {e}"
+        return "ok"
+
+    def _win32_problem(self) -> str | None:
+        """What stops Windows showing the pill, or None."""
+        user32 = ctypes.windll.user32
+        hwnd = self._hwnd
+        if not hwnd:
+            return "there is no window"
+        user32.IsWindow.argtypes = [ctypes.c_void_p]
+        if not user32.IsWindow(ctypes.c_void_p(hwnd)):
+            return "the window was destroyed"
+        if not self._is_up():
+            return None
+        user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+        if not user32.IsWindowVisible(ctypes.c_void_p(hwnd)):
+            return "Windows has the window hidden"
+        user32.IsIconic.argtypes = [ctypes.c_void_p]
+        if user32.IsIconic(ctypes.c_void_p(hwnd)):
+            return "the window is minimised"
+        # Cloaked: on another virtual desktop, or hidden by the shell. It is
+        # "visible" to IsWindowVisible and on no screen anyone can see.
+        cloaked = ctypes.c_uint(0)
+        try:
+            dwmapi = ctypes.windll.dwmapi
+            dwmapi.DwmGetWindowAttribute.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+            DWMWA_CLOAKED = 14
+            if dwmapi.DwmGetWindowAttribute(
+                    ctypes.c_void_p(hwnd), DWMWA_CLOAKED,
+                    ctypes.byref(cloaked), ctypes.sizeof(cloaked)) != 0:
+                cloaked.value = 0
+        except Exception:
+            cloaked.value = 0
+        if cloaked.value:
+            return f"the window is cloaked ({cloaked.value})"
+        rect = (ctypes.c_long * 4)()
+        user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        if not user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rect)):
+            return "the window has no rectangle"
+        user32.MonitorFromRect.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        user32.MonitorFromRect.restype = ctypes.c_void_p
+        MONITOR_DEFAULTTONULL = 0
+        if not user32.MonitorFromRect(ctypes.byref(rect),
+                                      MONITOR_DEFAULTTONULL):
+            return (f"the window is on no screen "
+                    f"({rect[0]},{rect[1]})-({rect[2]},{rect[3]})")
+        return None
 
     def begin_hide(self):
         """Fade out and hide, keeping the process and window for next time."""
         if self._quitting:
             return
         self.quit()
+
+    def _level_file_gone(self, path: str):
+        """The recording `path` belonged to is over: close, unless a newer
+        recording has taken the pill since the level thread looked."""
+        if self.level_file != path:
+            return False
+        self.level_file = ""
+        if self._resident and not self.get_visible():
+            return False            # already parked; nothing to close
+        print("[HUD] level file gone, closing", flush=True)
+        self.quit()
+        return False
 
     def _check_lifetime(self):
         """Backstop against an overlay outliving whatever spawned it."""
@@ -1397,7 +1596,10 @@ class HudWindow(Gtk.Window):
             # Win32 coordinates are absolute and physical; layer-shell margins
             # were local, and everything above this line is in GDK's logical
             # units. This is the one place the two meet.
-            local = self._pos if self._pos is not None else self._default_pos()
+            # Clamped: a position saved on a larger screen, or at another
+            # resolution, put the pill off the edge of this one.
+            local = (self._clamp(*self._pos) if self._pos is not None
+                     else self._default_pos())
             g = self._monitor.get_geometry() if self._monitor else None
             scale = self._monitor_scale()
             self._apply_position_win32(
@@ -1619,9 +1821,14 @@ class HudWindow(Gtk.Window):
             # it is gone this overlay has been orphaned - it must never sit
             # on screen forever because whoever spawned it failed to.
             if not os.path.exists(path):
-                print("[HUD] level file gone, closing", flush=True)
-                self.level_file = ""
-                GLib.idle_add(self.quit)
+                # Decided on the main loop, against the file the pill is
+                # following *then*. Clearing it from here raced the next
+                # recording: its show could land between this thread reading
+                # the old path and the quit it queued, and the quit took the
+                # new pill down for the whole of a recording that had only
+                # just started.
+                GLib.idle_add(self._level_file_gone, path)
+                self._levels_done.wait(LEVEL_POLL_S * 5)
                 continue
             # An overlay spawned per recording has no pipe to be told
             # anything on - that is Windows-only - so the daemon leaves a
@@ -1786,6 +1993,7 @@ class HudWindow(Gtk.Window):
         cr.stroke()
 
     def _draw(self, area, cr, w, h):
+        self._draws += 1
         if not getattr(self, "_drew", False):
             self._drew = True
             _mark("first draw")
@@ -2049,6 +2257,11 @@ def _command_loop(win: "HudWindow"):
                 _post(win.begin_toast, command[6:].strip())
             elif command == "hide":
                 _post(win.begin_hide)
+            elif command.startswith("ping "):
+                # Answered from the main loop, never from here: this thread
+                # reads the pipe even while the loop is hung, and an answer
+                # from it would vouch for a window nothing is drawing.
+                _post(win.answer_ping, command[5:].strip())
             elif command == "quit":
                 os._exit(0)
     except Exception:
@@ -2059,6 +2272,41 @@ def _command_loop(win: "HudWindow"):
 # Where the daemon asked to be told the overlay is ready. Kept in step with
 # hud.READY_FILE_ENV, which is not imported: see PROCESSING_SUFFIX there.
 READY_FILE_ENV = "WHISPER_FLOW_HUD_READY_FILE"
+# Where a health check is answered, beside the ready marker. Kept in step
+# with hud.PONG_SUFFIX.
+PONG_SUFFIX = ".pong"
+# How long a freshly shown pill is given to draw its first frames before a
+# health check judges it. Kept in step with nothing: the daemon's wait for an
+# answer is longer than this by design.
+HEALTH_SETTLE_S = 0.5
+
+
+def _leave_pong(seq: str, status: str) -> None:
+    """Answer a health check, beside the ready marker: "<seq> <status>".
+
+    Written whole and then renamed into place, so the daemon never reads half
+    an answer. The rename is retried because on Windows it fails while the
+    daemon has the old answer open for the instant it takes to read it.
+    """
+    path = os.environ.get(READY_FILE_ENV)
+    if not path:
+        return
+    target = path + PONG_SUFFIX
+    scratch = target + ".tmp"
+    try:
+        with open(scratch, "w", encoding="utf-8") as answer:
+            answer.write(f"{seq} {status}")
+    except OSError as e:
+        print(f"[HUD] could not answer the health check: {e}", flush=True)
+        return
+    for _ in range(20):
+        try:
+            os.replace(scratch, target)
+            break
+        except OSError:
+            time.sleep(0.01)
+    if status != "ok":
+        print(f"[HUD] health check {seq}: {status}", flush=True)
 
 
 def _signal_ready() -> None:

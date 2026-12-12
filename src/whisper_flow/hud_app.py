@@ -1662,6 +1662,9 @@ class HudWindow(Gtk.Window):
         self._drag_relative = bool(pointer and pointer.available and gesture
                                    and gesture.get_current_sequence() is None)
         self._drag_delta = (0.0, 0.0)
+        # Windows: where the cursor is on the screen. See _drag_travel.
+        self._drag_cursor0 = (self._cursor_win32()
+                              if sys.platform == "win32" else None)
         if os.environ.get("WHISPER_FLOW_HUD_DEBUG_DRAG"):
             print(f"[HUD] drag begin origin={self._drag_origin} "
                   f"press=({sx:.0f},{sy:.0f})", flush=True)
@@ -1689,6 +1692,34 @@ class HudWindow(Gtk.Window):
             pass
         return False
 
+    @staticmethod
+    def _cursor_win32():
+        """The cursor's position on the screen, in SetWindowPos's units."""
+        from ctypes import wintypes
+        point = wintypes.POINT()
+        if not ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
+            return None
+        return (point.x, point.y)
+
+    def _drag_travel(self, dx, dy):
+        """How far the cursor has moved since the press, in logical units.
+
+        On Windows, from the cursor's place on the screen. The gesture's
+        offsets are measured inside the pill, and the pill is what moves: each
+        step of the drag carried the press point along with it, so the next
+        offset came out short by the distance just travelled, the pill was
+        put back towards where it started, and the one after overshot - it
+        flickered between its old and new place and trailed the cursor. The
+        screen does not move.
+        """
+        start = getattr(self, "_drag_cursor0", None)
+        if start is not None:
+            now = self._cursor_win32()
+            if now is not None:
+                scale = self._monitor_scale() or 1.0
+                return ((now[0] - start[0]) / scale, (now[1] - start[1]) / scale)
+        return (dx, dy)
+
     def _on_drag_update(self, gesture, dx, dy):
         if self._drag_origin is None:
             return
@@ -1699,6 +1730,7 @@ class HudWindow(Gtk.Window):
             # measures the pointer independently of compositor placement.
             return
         ox, oy = self._drag_origin
+        dx, dy = self._drag_travel(dx, dy)
         self._pos = self._clamp(ox + dx, oy + dy)
         self._request_pos_flush()
 
@@ -1707,6 +1739,8 @@ class HudWindow(Gtk.Window):
             return
         if self._drag_relative:
             dx, dy = self._drag_delta
+        else:
+            dx, dy = self._drag_travel(dx, dy)
         moved = abs(dx) + abs(dy)
         self._drag_origin = None
         self._dragging = False

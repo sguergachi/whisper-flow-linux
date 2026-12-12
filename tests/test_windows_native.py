@@ -716,3 +716,72 @@ def test_sendinput_accepts_our_events():
     assert sent == len(events), (
         f"SendInput accepted {sent}/{len(events)}; "
         f"error {ctypes.get_last_error()}")
+
+
+def test_dragging_the_pill_follows_the_mouse_without_snapping_back(
+        tmp_path, monkeypatch):
+    """A real drag, with the real mouse, on the real overlay.
+
+    The pill used to place itself from the gesture's offsets, which are
+    measured inside the pill while the pill moves - so each step was short
+    by the distance just travelled and it flickered between its old place
+    and the cursor. Here the cursor is walked up and to the left in steps
+    while the button is held, and the window must follow every step and
+    never move back.
+    """
+    import ctypes
+    from whisper_flow import hud as hud_module
+
+    # The dragged position is saved under the profile; keep it out of the
+    # runner's own.
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    messages = []
+    monkeypatch.setattr(hud_module, "log", messages.append)
+    monkeypatch.setattr(hud_module, "HEARTBEAT_S", 3600.0)
+    supervisor = hud_module.HUD()
+    user32 = ctypes.windll.user32
+    user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    try:
+        supervisor.prewarm()
+        assert supervisor.wait_ready(90), messages
+        level = _recording(tmp_path, 0)
+        supervisor.prepare(level_file=level)
+        supervisor.show(level_file=level)
+        assert supervisor._ping(supervisor._process, 10) == "ok", messages
+        hwnd = _overlay_window(supervisor._process.pid)
+        assert hwnd and _on_screen(hwnd)
+        time.sleep(0.6)                 # placed and faded in
+
+        def rect():
+            r = (ctypes.c_long * 4)()
+            user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(r))
+            return tuple(r)
+
+        left, top, right, bottom = rect()
+        # The left third of the pill's top half: clear of the close X at
+        # its right end and of anything hanging below it.
+        grab_x, grab_y = left + (right - left) // 3, top + (bottom - top) // 4
+        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x2, 0x4
+        user32.SetCursorPos(grab_x, grab_y)
+        time.sleep(0.1)
+        user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        time.sleep(0.1)
+        trail = []
+        try:
+            for step in range(1, 21):
+                user32.SetCursorPos(grab_x - 8 * step, grab_y - 6 * step)
+                time.sleep(0.04)
+                trail.append(rect()[:2])
+        finally:
+            user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        assert _until(lambda: rect()[:2] == (left - 160, top - 120), 2), (
+            f"the pill ended at {rect()[:2]}, not {(left - 160, top - 120)}; "
+            f"trail {trail}")
+        # Never back towards where it started.
+        xs, ys = [p[0] for p in trail], [p[1] for p in trail]
+        assert all(b <= a for a, b in zip(xs, xs[1:])), trail
+        assert all(b <= a for a, b in zip(ys, ys[1:])), trail
+        supervisor.hide()
+        os.unlink(level)
+    finally:
+        supervisor.shutdown()

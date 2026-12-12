@@ -300,3 +300,47 @@ def test_tapping_the_stop_tab_stops_without_closing(monkeypatch):
 
     assert stop_calls == [True]
     assert quit_calls == []
+
+
+# ------------------------------------------- Windows: follow the screen
+def test_a_windows_drag_follows_the_cursor_not_the_moving_pill(monkeypatch):
+    """The gesture's offsets are measured inside the pill, which is moving.
+
+    Fed the offsets a moving window really reports - the travel so far,
+    minus however far the pill has already been carried - the old code put
+    the pill back and forth between its start and the cursor. Following the
+    cursor's screen position it lands where the cursor went, every step.
+    """
+    calls = {}
+    monkeypatch.setattr(hud_app_module.sys, "platform", "win32")
+    monkeypatch.setattr(hud_app_module, "LayerShell", None)
+    monkeypatch.setattr(hud_app_module.GLib, "idle_add",
+                        lambda *a, **k: calls.setdefault("idle", []).append(a) or 1)
+    win = _drag_window((100, 200))
+    win._relative_pointer = None
+    win._monitor_scale = lambda monitor=None: 1.5      # 150% display
+    cursor = [(1000, 900)]                              # physical pixels
+    win._cursor_win32 = lambda: cursor[0]
+    win._on_drag_begin(None, 40, 10)
+
+    seen = []
+    for step in range(1, 11):
+        # The cursor moves 15 physical pixels (10 logical) right per step...
+        cursor[0] = (1000 + 15 * step, 900)
+        travelled = 10 * step
+        # ...while the pill has already been carried most of that way, so
+        # the in-pill offset GTK reports is nearly nothing.
+        carried = win._pos[0] - 100
+        win._on_drag_update(None, travelled - carried, 0)
+        seen.append(win._pos)
+    assert seen == [(100 + 10 * s, 200) for s in range(1, 11)], seen
+
+    # And a press that never moved the cursor is a tap, whatever the
+    # gesture says.
+    win._dragging = True
+    win._drag_origin = (200, 200)
+    win._drag_cursor0 = cursor[0]
+    win._drag_start_xy = (40, 10)
+    win.stop_button = False
+    win._on_drag_end(None, 7, 0)
+    assert "saved" not in calls

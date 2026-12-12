@@ -1663,8 +1663,11 @@ class HudWindow(Gtk.Window):
                                    and gesture.get_current_sequence() is None)
         self._drag_delta = (0.0, 0.0)
         # Windows: where the cursor is on the screen. See _drag_travel.
+        # Only where the pill is a plain window moved by SetWindowPos -
+        # a layer-shell surface has the compositor to place it.
         self._drag_cursor0 = (self._cursor_win32()
-                              if sys.platform == "win32" else None)
+                              if sys.platform == "win32" and LayerShell is None
+                              else None)
         if os.environ.get("WHISPER_FLOW_HUD_DEBUG_DRAG"):
             print(f"[HUD] drag begin origin={self._drag_origin} "
                   f"press=({sx:.0f},{sy:.0f})", flush=True)

@@ -270,16 +270,17 @@ button.quiet-action {
 }
 button.quiet-action:hover { background-color: alpha(#ffffff, 0.06); }
 
-/* The unsaved-changes bar floats over the page, at its foot. The margin
-   on every side is room for its shadow inside the revealer, which clips
-   what it holds. */
+/* The unsaved-changes bar floats over the page, at its foot. Lifted by a
+   lighter fill and a hairline, never a shadow: on Windows the window is
+   see-through acrylic, and a soft shadow's half-transparent pixels let the
+   backdrop through as a pale halo around the bar. */
 .save-bar {
-    margin: 16px 24px 24px 24px;
+    margin: 0 0 24px 0;
     padding: 8px 8px 8px 16px;
     border-radius: 12px;
-    background-color: #18181b;
-    border: 1px solid alpha(#ffffff, 0.10);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    background-color: #1c1c1f;
+    border: 1px solid alpha(#ffffff, 0.14);
+    box-shadow: none;
 }
 
 /* Motion: quick and quiet. A press answers in 160ms with a slight scale,
@@ -411,6 +412,10 @@ window.blurred overlaysplitview,
 window.blurred .settings-sidebar,
 window.blurred list.navigation-sidebar { background-color: transparent; background-image: none; }
 
+/* Except the save bar, which floats over rows and has to cover them: the
+   rule above clears every box, and left it a see-through outline. */
+window.blurred box.save-bar { background-color: #1c1c1f; }
+
 /* DWM rounds the window; GTK must paint square so frost is not clipped short. */
 window.blurred,
 window.blurred > .background { border-radius: 0; }
@@ -472,6 +477,8 @@ window.blurred viewswitcher button:not(:checked) { background-color: transparent
 window.blurred viewswitcher button:checked {
     background-color: rgba(255, 255, 255, 0.10);
 }
+
+window.blurred box.save-bar { background-color: #1c1c1f; }
 
 /* The unsaved-changes banner, on the frost rather than on a filled strip. */
 window.blurred banner > revealer > widget {
@@ -1772,12 +1779,17 @@ class SettingsWindow(Adw.ApplicationWindow):
             self._banner.instant = False
 
     def _sidebar_row(self, section: str, name: str) -> Gtk.ListBoxRow:
-        # Words only. Four icons drawn at four different weights - a wide
-        # keyboard, a loudspeaker standing for speech - added noise and no
-        # information to a list of four words.
         row = Gtk.ListBoxRow()
         row._wf_page = name
-        row.set_child(Gtk.Label(label=section, xalign=0.0))
+        box = Gtk.Box(spacing=12)
+        icon = Gtk.Image.new_from_icon_name(SECTION_ICONS[section])
+        # One size for all four, in the row's own colour: dim with the
+        # words beside it, white with them on the page you are on.
+        icon.set_pixel_size(16)
+        icon.add_css_class("sidebar-icon")
+        box.append(icon)
+        box.append(Gtk.Label(label=section, xalign=0.0))
+        row.set_child(box)
         self._sidebar_rows[name] = row
         return row
 

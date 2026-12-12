@@ -637,9 +637,12 @@ elif scenario == "model_rows":
     assert not any(x.get_label() == "Engine" for x in speech), (
         "the engine is a row in the list of models again")
 
-    # Recommended is part of what to choose by: the row's own line.
-    turbo = w._model_rows["ggml-large-v3-turbo"]
-    assert turbo.get_subtitle().startswith("Recommended"), turbo.get_subtitle()
+    # Recommended is part of what to choose by: the row's own line. Which
+    # model that is depends on the machine (Turbo only with a GPU), so ask.
+    for item in w.backend.model_inventory():
+        line = w._model_rows[item["name"]].get_subtitle()
+        assert line.startswith("Recommended") == bool(item["recommended"]), (
+            item["name"], line)
 
     # The radios hold the choice but are not drawn.
     assert all(c.get_parent() is None for c in w._model_checks.values())
@@ -710,9 +713,18 @@ elif scenario == "quiet_window":
         "the bar animated away from a key press")
     assert w._banner.instant is False, "the next mouse exit would snap"
 
-    # The sidebar is words.
-    for row in w._sidebar_rows.values():
-        assert not [x for x in _walk(row) if isinstance(x, Gtk.Image)]
+    # Every sidebar icon at one size, so none reads heavier than the rest.
+    sizes = {x.get_pixel_size() for row in w._sidebar_rows.values()
+             for x in _walk(row) if isinstance(x, Gtk.Image)}
+    assert sizes == {16}, sizes
+
+    # No soft shadow on the save bar: on Windows acrylic it is a pale halo.
+    css = settings_gtk.CSS.decode()
+    bar = css.split(".save-bar {", 1)[1].split("}", 1)[0]
+    assert "box-shadow: none" in bar, bar
+    # And the acrylic stylesheets, which clear every box, give it its fill.
+    for sheet in (settings_gtk.CSS_WIN_BACKDROP, settings_gtk.CSS_BLUR):
+        assert b"window.blurred box.save-bar { background-color" in sheet
 
     # An error dialog leaves the clipboard alone: this app pastes.
     copied = []
@@ -1313,8 +1325,8 @@ def test_the_window_is_quiet_where_it_should_be(tmp_path):
     """Motion and side effects, kept to what was asked for.
 
     The save bar goes quicker than it comes and not at all when Escape or
-    Ctrl+S sent it; the sidebar is four words; an error does not overwrite
-    the clipboard of an app whose job is pasting; and a mic test does not
-    outlive the page it was started on.
+    Ctrl+S sent it, and casts no halo; the sidebar icons are one size; an
+    error does not overwrite the clipboard of an app whose job is pasting;
+    and a mic test does not outlive the page it was started on.
     """
     assert _run(tmp_path, "quiet_window").returncode == 0

@@ -321,6 +321,24 @@ def test_every_catalogued_model_is_ranked_for_the_meters():
     assert tiny[0] > turbo[0] and tiny[1] < turbo[1]
 
 
+def test_the_model_list_runs_from_most_accurate_down():
+    from whisper_flow.backend import MODELS
+
+    names = [item["name"] for item in settings_def.by_accuracy(
+        [{"name": name} for name in MODELS])]
+    assert set(names) == set(MODELS), "a catalogued model has no place"
+    assert names[0] == "cohere-transcribe-2.0-Q4_K_M"
+    assert names[-1] == "ggml-tiny.en-q8_0"
+    # Never against the meter: a model above another has at least its bars.
+    bars = [settings_def.model_traits({"name": n})[1] for n in names]
+    assert bars == sorted(bars, reverse=True), list(zip(names, bars))
+    # A file the app is using that nobody catalogued stays on top.
+    mixed = [{"name": "ggml-tiny.en-q8_0"}, {"name": "my-own-model"},
+             {"name": "cohere-transcribe-2.0-Q4_K_M"}]
+    assert [i["name"] for i in settings_def.by_accuracy(mixed)] == [
+        "my-own-model", "cohere-transcribe-2.0-Q4_K_M", "ggml-tiny.en-q8_0"]
+
+
 def test_every_catalogued_model_says_how_heavy_it_is():
     from whisper_flow.backend import MODELS
 

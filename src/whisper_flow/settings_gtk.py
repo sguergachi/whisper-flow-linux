@@ -2515,7 +2515,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._model_meters_by_name = {}
         self._model_facts = {}
 
-        items = self.backend.model_inventory()
+        items = settings_def.by_accuracy(self.backend.model_inventory())
         any_gpu = any(item["accelerated"] for item in items)
         leader = None
         for item in items:
@@ -3989,7 +3989,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         if not self._model_rows:
             return False
         try:
-            items = self.backend.model_inventory()
+            items = settings_def.by_accuracy(self.backend.model_inventory())
         except Exception as e:
             log(f"[SETTINGS] could not read the models: {e}")
             return True

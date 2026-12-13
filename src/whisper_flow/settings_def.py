@@ -405,6 +405,38 @@ def model_traits(item: dict) -> tuple[int, int] | None:
     return (gpu if item.get("accelerated") else cpu), accuracy
 
 
+# The model list, most accurate first, by the same published error rates
+# the Accuracy meter is ranked from - finer than its five bars, so models
+# sharing a rank still come in the order of their numbers: Transcribe 2
+# 4.39%, its Nano 5.22, Parakeet v3 6.38, Large v3 Turbo about Large v3's
+# 7.8, then Whisper's English models by size.
+_ACCURACY_ORDER = (
+    "cohere-transcribe-2.0-Q4_K_M",
+    "cohere-transcribe-2.0-nano-Q8_0",
+    "ggml-parakeet-tdt-0.6b-v3-q8_0",
+    "ggml-large-v3-turbo",
+    "ggml-medium.en-q8_0",
+    "ggml-small.en-q8_0",
+    "ggml-base.en-q8_0",
+    "ggml-tiny.en-q8_0",
+)
+
+
+def by_accuracy(items: list[dict]) -> list[dict]:
+    """The model list, most accurate first.
+
+    A model not in the catalogue - a bundled or hand-placed file the app is
+    using - stays at the top, where the inventory puts it: it is the one
+    that is true now, and there is no rank to place it by.
+    """
+    def rank(item):
+        try:
+            return _ACCURACY_ORDER.index(item["name"])
+        except ValueError:
+            return -1
+    return sorted(items, key=rank)
+
+
 def model_load(item: dict) -> int | None:
     """How heavy the model is on this machine, 1 light to 5 heavy.
 

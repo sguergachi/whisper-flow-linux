@@ -6,6 +6,15 @@
 push it to `master`. Do not open a PR, do not ask whether one is wanted, and
 do not leave finished work sitting on a branch waiting to be merged.
 
+## Definition of done
+
+Before handing work back:
+
+- the relevant tests pass (and the full suite when the change warrants it)
+- the work is committed
+- the commit is pushed to `master`
+- CI is checked and the run/link is reported
+
 ## Design
 
 Anything the app draws follows `DESIGN.md`. Read it before changing the

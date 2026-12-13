@@ -209,9 +209,15 @@ def test_a_windows_click_passes_the_foreground_to_the_window(daemon, monkeypatch
 
     import whisper_flow.daemon as daemon_module
 
+    import whisper_flow
+
     granted = []
-    monkeypatch.setitem(sys.modules, "whisper_flow.system_win",
-                        SimpleNamespace(allow_foreground=lambda: granted.append(1)))
+    fake = SimpleNamespace(allow_foreground=lambda: granted.append(1))
+    # Both places `from . import system_win` looks: the package attribute,
+    # which is what it finds on Windows where the real module is already
+    # imported, and sys.modules, which is all there is elsewhere.
+    monkeypatch.setitem(sys.modules, "whisper_flow.system_win", fake)
+    monkeypatch.setattr(whisper_flow, "system_win", fake, raising=False)
     monkeypatch.setattr(daemon_module.sys, "platform", "win32")
     daemon._open_tool_window("--settings", "m")
     assert granted == [1]

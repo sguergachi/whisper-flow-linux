@@ -103,7 +103,7 @@ import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
 _mark("gtk imported")
 
@@ -707,6 +707,35 @@ def _wide_list_factory(row) -> Gtk.SignalListItemFactory:
     factory.connect("bind", bind)
     factory.connect("unbind", unbind)
     row.connect("notify::selected", selection_changed)
+    return factory
+
+
+def _closed_value_factory() -> Gtk.SignalListItemFactory:
+    """The chosen microphone, in full, on the closed Device row.
+
+    AdwComboRow caps the value it shows at twenty characters, so the first
+    row - "System default · " and then the microphone it resolves to - was
+    cut off right after "Microphone", which is the part every device name
+    shares. The row has the width for the whole name, so the value takes
+    it. Still ellipsized: a narrow window shortens the name rather than
+    growing to fit it. The full name is the tooltip either way.
+    """
+    factory = Gtk.SignalListItemFactory()
+
+    def setup(_factory, item):
+        label = Gtk.Label(xalign=1.0)
+        label.set_ellipsize(Pango.EllipsizeMode.END)
+        item.set_child(label)
+
+    def bind(_factory, item):
+        value = item.get_item()
+        text = value.get_string() if value else ""
+        label = item.get_child()
+        label.set_text(text)
+        label.set_tooltip_text(text or None)
+
+    factory.connect("setup", setup)
+    factory.connect("bind", bind)
     return factory
 
 
@@ -1435,6 +1464,8 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._single_seen = 0.0
         _mark("config and backend read")
         self._working = False
+        # The "Saving…" toast on screen, until what it waits on answers.
+        self._progress_toast = None
         # One raise cycle and one backdrop re-apply at a time. A tray click
         # storm (clicks queue while the daemon's message loop is blocked, then
         # all arrive at once) used to schedule a fresh present + _finish_raise
@@ -2564,6 +2595,7 @@ class SettingsWindow(Adw.ApplicationWindow):
                 # do not ellipsize lets the popup take its natural width, and
                 # the CSS floor covers the case where the popover declines to
                 # grow past the row it hangs off.
+                row.set_factory(_closed_value_factory())
                 row.set_list_factory(_wide_list_factory(row))
                 row.add_css_class("mic-row")
                 # Device choice for an in-progress Test - never polled from
@@ -3162,14 +3194,37 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     # --------------------------------------------------------------- actions
     def _toast(self, message: str, button: str | None = None,
-               on_button=None):
+               on_button=None, progress: bool = False):
+        """Say something at the foot of the window.
+
+        `progress` is for "Saving…" and its kind: it stays until whatever
+        it is waiting on reports, and that report takes its place. Queued
+        behind it instead, the result never appeared - libadwaita stops a
+        toast's clock while the pointer is over it, and the toast comes up
+        exactly where the Save button was, under the pointer that just
+        clicked it. "Saving…" then sat there for as long as the mouse did,
+        with "Saved" waiting in line behind it.
+        """
+        self._end_progress_toast()
         toast = Adw.Toast.new(message)
-        toast.set_timeout(8)
+        toast.set_timeout(0 if progress else 8)
+        if progress:
+            self._progress_toast = toast
         if button and on_button:
             toast.set_button_label(button)
             toast.connect("button-clicked", lambda *_: on_button())
         self._last_toast_title = message
         self._toasts.add_toast(toast)
+
+    def _end_progress_toast(self) -> None:
+        """Take down a "…ing" toast: what it was waiting on has answered."""
+        toast, self._progress_toast = (
+            getattr(self, "_progress_toast", None), None)
+        if toast is not None:
+            try:
+                toast.dismiss()
+            except Exception:
+                pass
 
     def _copy_text(self, text: str) -> bool:
         """Put `text` on the system clipboard, best effort.
@@ -3204,6 +3259,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         details go on the clipboard there, and the "(details copied to
         clipboard)" suffix says where the story went.
         """
+        self._end_progress_toast()
         self._last_toast_title = title
         message = detail or title
         self._last_error_dialog = None
@@ -3285,7 +3341,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         if self._mic_meter_active:
             self._stop_mic_test()
         # Honest until the write lands - "Saved" only after success.
-        self._toast("Saving…")
+        self._toast("Saving…", progress=True)
         GLib.idle_add(self._begin_save)
 
     def _begin_save(self) -> bool:
@@ -3395,7 +3451,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         if self._mic_meter_active:
             self._stop_mic_test()
         self._show_daemon_working(True)
-        self._toast(toast_start)
+        self._toast(toast_start, progress=True)
 
         def work():
             try:

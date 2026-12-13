@@ -177,6 +177,73 @@ elif scenario == "save":
         and os.path.exists(config_dir + "/.env")
         and (w._last_toast_title or "") == "Saved"
     )), f"async save never finished: toast={w._last_toast_title!r}"
+elif scenario == "save_toast_under_pointer":
+    # The toast comes up where Save was, under the pointer that clicked it,
+    # and libadwaita stops a toast's clock while it is hovered. So the
+    # result must take "Saving…" down itself: left to time out, "Saving…"
+    # stayed for as long as the mouse did, with "Saved" queued behind it.
+    added = []
+    real_add = w._toasts.add_toast
+
+    def recording(toast):
+        added.append(toast)
+        real_add(toast)
+
+    w._toasts.add_toast = recording
+    w.present()
+    assert pump(lambda: w.get_visible())
+
+    def check(start, label):
+        before = len(added)
+        start()
+        waiting = [t for t in added[before:] if t.get_title().endswith("…")]
+        assert waiting, f"{label}: no progress toast"
+        gone = []
+        waiting[0].connect("dismissed", lambda *_: gone.append(1))
+        assert pump(lambda: not w._working), f"{label} never finished"
+        # Well inside the 8s a toast lives on its own clock.
+        assert pump(lambda: gone, 2.0), (
+            f"{waiting[0].get_title()!r} outlived {label}: under the pointer "
+            f"it would never go")
+        assert [t.get_title() for t in added[before:]][-1] != (
+            waiting[0].get_title())
+
+    w._rows["live_interval"].set_value(1.4)
+    check(w._on_save, "the save")
+    check(lambda: w._restart_daemon("Restarting…", "Restarted",
+                                    "Couldn't restart"), "the restart")
+elif scenario == "mic_full_name":
+    # AdwComboRow caps the closed value at twenty characters: "System
+    # default · Mi…" on a row with room for the whole name.
+    assert pump(mics_listed), "the microphone list never arrived"
+    name = "Microphone (Logi USB Headset)"
+    w._apply_mics([(18, name), (17, "Microphone (2- Realtek(R) Audio)")],
+                  None, name)
+    mic = mic_row()
+    mic.set_selected(0)
+    # Chosen before the window is up: under xvfb a page switched to after
+    # the first frame is not always laid out again.
+    w._stack.set_visible_child_name("dictation")
+    w.present()
+    assert pump(lambda: w.get_mapped() and w.get_width() > 0)
+    width = w.get_width()
+    wanted = f"System default · {name}"
+
+    def value_label():
+        for widget in _walk(mic):
+            if isinstance(widget, Gtk.Label) and widget.get_text() == wanted:
+                return widget
+        return None
+
+    assert pump(lambda: value_label() is not None
+                and value_label().get_mapped()
+                and value_label().get_width() > 0), (
+        "the Device row never showed the system default")
+    pump(lambda: False, 0.3)
+    label = value_label()
+    assert not label.get_layout().is_ellipsized(), (
+        f"the Device row cut {wanted!r} short at {label.get_width()}px")
+    assert w.get_width() == width, "showing the name resized the window"
 elif scenario == "save_write_fail":
     # Disk error must not claim success, and must leave edits dirty.
     def _boom(*_a, **_k):
@@ -1277,6 +1344,17 @@ def test_saving_a_change_writes_the_env_file(tmp_path):
     from whisper_flow import envfile
     assert envfile.get(tmp_path / ".env",
                        "WHISPER_FLOW_LIVE_INTERVAL") == "1.4"
+
+
+def test_the_result_replaces_saving_rather_than_queueing_behind_it(
+        tmp_path):
+    result = _run(tmp_path, "save_toast_under_pointer")
+    assert "OK" in result.stdout, result.stderr
+
+
+def test_the_device_row_shows_the_whole_microphone_name(tmp_path):
+    result = _run(tmp_path, "mic_full_name")
+    assert "OK" in result.stdout, result.stderr
 
 
 def test_a_failed_write_does_not_claim_success(tmp_path):

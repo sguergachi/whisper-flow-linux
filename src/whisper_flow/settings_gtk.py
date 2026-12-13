@@ -1770,14 +1770,13 @@ class SettingsWindow(Adw.ApplicationWindow):
             hwnd = blur_win.surface_handle(_gobject_pointer(surface))
             if not hwnd:
                 return
-            import ctypes
-            from ctypes import wintypes
-            user32 = ctypes.windll.user32
-            user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-            user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-            SW_RESTORE = 9
-            user32.ShowWindow(wintypes.HWND(hwnd), SW_RESTORE)
-            user32.SetForegroundWindow(wintypes.HWND(hwnd))
+            from . import system_win
+            # Restored only if it is minimised: SW_RESTORE on a maximised
+            # window un-maximises it. Then focus, attached to the foreground
+            # thread's input, which is what makes Windows honour it from a
+            # process that was not clicked.
+            if not system_win.bring_to_front(hwnd):
+                log("[SETTINGS] Windows did not give the window the focus")
         except Exception as e:
             log(f"[SETTINGS] Win32 raise failed: {e}")
 

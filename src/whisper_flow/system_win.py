@@ -270,6 +270,40 @@ def last_injection() -> tuple[float, str]:
     return (time.monotonic() - when if when else float("inf")), what
 
 
+def allow_foreground() -> bool:
+    """Let another process take the foreground, as a click here entitles us to.
+
+    A tray click hands the foreground right to this process, the one that
+    owns the icon - but the window it opens lives in another process, and
+    Windows refuses that one SetForegroundWindow: the settings window came
+    up behind everything, or only as a flashing taskbar button. Passing the
+    right on (to any process, because the window may belong to one this
+    daemon did not start) is the documented way. It lapses on the next
+    input, so it lends nothing beyond this click.
+    """
+    try:
+        ASFW_ANY = wintypes.DWORD(-1 & 0xFFFFFFFF)
+        return bool(_user32.AllowSetForegroundWindow(ASFW_ANY))
+    except Exception as e:
+        log(f"[WIN] could not pass the foreground on: {e}")
+        return False
+
+
+def bring_to_front(hwnd: int) -> bool:
+    """Restore `hwnd` if it is minimised, show it, and give it the focus."""
+    if not hwnd:
+        return False
+    try:
+        SW_SHOW, SW_RESTORE = 5, 9
+        handle = wintypes.HWND(hwnd)
+        _user32.ShowWindow(handle, SW_RESTORE if _user32.IsIconic(handle) else SW_SHOW)
+        _user32.BringWindowToTop(handle)
+        return focus_window(hwnd)
+    except Exception as e:
+        log(f"[WIN] could not bring {hwnd} to the front: {e}")
+        return False
+
+
 def foreground_window() -> int:
     """The window that had focus, to type back into later. 0 if there is none."""
     try:

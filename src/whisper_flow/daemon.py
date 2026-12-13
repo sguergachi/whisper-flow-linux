@@ -1677,6 +1677,14 @@ class WhisperFlowDaemon:
         if not _has_display():
             log("[DAEMON] no display to open a window on")
             return False                # headless: fall back to downloading
+        if sys.platform == "win32":
+            # The click was ours; the window is another process's. Pass the
+            # right to the foreground on, or it opens behind everything.
+            try:
+                from . import system_win
+                system_win.allow_foreground()
+            except Exception as e:
+                log(f"[DAEMON] could not pass the foreground on: {e}")
         # One window at a time, whoever made it. The window holds a lock while
         # it is on screen; if there is a live one, ask it to come forward and
         # make nothing. This reaches windows this daemon never started - the

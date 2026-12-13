@@ -198,3 +198,21 @@ def test_the_lock_is_given_up_on_close_and_on_quit():
     source = _settings_source()
     assert "release_single()" in source.split("def _quit_settings(", 1)[1]
     assert 'connect("close-request"' in source and "release_single" in source
+
+
+def test_a_windows_click_passes_the_foreground_to_the_window(daemon, monkeypatch):
+    """The tray click entitles the daemon to the foreground, not the settings
+    process. Without passing it on, Windows opens the window behind
+    everything, or only as a flashing taskbar button."""
+    import sys
+    from types import SimpleNamespace
+
+    import whisper_flow.daemon as daemon_module
+
+    granted = []
+    monkeypatch.setitem(sys.modules, "whisper_flow.system_win",
+                        SimpleNamespace(allow_foreground=lambda: granted.append(1)))
+    monkeypatch.setattr(daemon_module.sys, "platform", "win32")
+    daemon._open_tool_window("--settings", "m")
+    assert granted == [1]
+    daemon._start_tool_window.assert_called_once()

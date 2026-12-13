@@ -194,6 +194,39 @@ def test_no_saved_window_is_not_an_error(system_win):
     assert system_win.focus_window(0) is False
 
 
+def _front_stub(iconic):
+    from unittest.mock import Mock
+
+    user32 = Mock()
+    user32.IsWindow.return_value = True
+    user32.IsIconic.return_value = iconic
+    user32.GetForegroundWindow.return_value = 1234   # focus lands
+    return user32
+
+
+@pytest.mark.parametrize("iconic, show", [(True, 9), (False, 5)])
+def test_a_window_brought_to_front_is_restored_only_when_minimised(
+        system_win, monkeypatch, iconic, show):
+    """SW_RESTORE on a minimised window; SW_SHOW otherwise, because
+    restoring a maximised one would un-maximise it."""
+    user32 = _front_stub(iconic)
+    monkeypatch.setattr(system_win, "_user32", user32)
+    assert system_win.bring_to_front(1234) is True
+    assert user32.ShowWindow.call_args[0][1] == show
+    user32.BringWindowToTop.assert_called_once()
+
+
+def test_the_daemon_passes_the_foreground_to_any_process(system_win, monkeypatch):
+    from unittest.mock import Mock
+
+    user32 = Mock()
+    user32.AllowSetForegroundWindow.return_value = 1
+    monkeypatch.setattr(system_win, "_user32", user32)
+    assert system_win.allow_foreground() is True
+    (arg,), _ = user32.AllowSetForegroundWindow.call_args
+    assert arg.value == 0xFFFFFFFF          # ASFW_ANY
+
+
 # --------------------------------------------------- blinding the listener
 def test_the_listener_is_blinded_for_exactly_the_injection(system_win):
     """Not for a guess at how long the injection will take.

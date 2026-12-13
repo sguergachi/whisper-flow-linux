@@ -515,6 +515,89 @@ def test_a_device_that_will_not_open_falls_back_to_the_default(recorder, monkeyp
     assert opened == [9, None]
 
 
+def _wasapi_device(recorder, channels, api="Windows WASAPI"):
+    recorder.pa.get_device_info_by_index.side_effect = lambda i: {
+        "index": i, "name": "Microphone (USB Audio Device)", "hostApi": 3,
+        "maxInputChannels": channels, "defaultSampleRate": 48000.0}
+    recorder.pa.get_host_api_info_by_index.side_effect = lambda i: {
+        "name": api}
+
+
+def test_a_stereo_wasapi_mic_is_opened_with_both_channels(recorder, monkeypatch):
+    """Issue #26: PortAudio 19.7.0 cannot hand a blocking reader mono.
+
+    Asked for one channel from an endpoint Windows runs in stereo, its
+    OpenStream installs a stereo-to-mono mixer that ReadStream never
+    calls, and the interleaved samples come back as one half-speed,
+    chopped-up channel at a normal level - nonsense to every model. The
+    device's own channel count keeps that mixer out of the picture.
+    """
+    import whisper_flow.audio as audio_module
+
+    monkeypatch.setattr(audio_module, "pyaudio", Mock(paInt16=8))
+    monkeypatch.setattr(recorder, "_input_device_index", lambda: 23)
+    _wasapi_device(recorder, 2)
+    recorder.pa.open.return_value = Mock()
+    recorder._open_input_stream(480)
+    assert recorder.pa.open.call_args.kwargs["channels"] == 2
+    assert recorder._capture_channels == 2
+
+
+def test_other_capture_apis_keep_asking_for_mono(recorder, monkeypatch):
+    """MME and ALSA convert to mono properly; nothing changes for them."""
+    _wasapi_device(recorder, 2, api="MME")
+    assert recorder._native_channels(1) == 1
+    assert recorder._native_channels(None) == 1
+
+
+def test_a_stereo_capture_reads_back_as_the_voice_at_its_own_speed(recorder):
+    """What leaves the read is one channel, the right length, the same sound."""
+    import numpy as np
+
+    recorder._capture_rate = 48000
+    recorder._capture_channels = 2
+    recorder._reset_resampler()
+    chunk = 480
+    frames = recorder._capture_frames(chunk, 48000)
+    moment = np.arange(frames * 20) / 48000
+    voice = (np.sin(2 * np.pi * 220 * moment) * 9000).astype(np.int16)
+    stereo = np.repeat(voice, 2)                 # left, right, left, right
+    reads = iter(stereo.reshape(20, -1))
+
+    class Stream:
+        def read(self, n, exception_on_overflow=False):
+            block = next(reads)
+            assert block.size == n * 2, "read the frames asked for, both channels"
+            return block.tobytes()
+
+    out = np.concatenate([
+        np.frombuffer(recorder._read_audio_with_timeout(Stream(), chunk),
+                      dtype=np.int16) for _ in range(20)]).astype(float)
+    assert out.size == chunk * 20
+    # The tone's own pitch survives: 220Hz, not the 110Hz of half speed.
+    spectrum = np.abs(np.fft.rfft(out[chunk:] * np.hanning(out.size - chunk)))
+    peak_hz = np.argmax(spectrum) * 16000 / (out.size - chunk)
+    assert abs(peak_hz - 220) < 5, f"the voice came out at {peak_hz:.0f}Hz"
+
+
+def test_a_failed_open_does_not_leave_stereo_reads_behind(recorder, monkeypatch):
+    """The fallback opens mono; reading it as stereo would halve it again."""
+    import whisper_flow.audio as audio_module
+
+    monkeypatch.setattr(audio_module, "pyaudio", Mock(paInt16=8))
+    monkeypatch.setattr(recorder, "_input_device_index", lambda: 23)
+    _wasapi_device(recorder, 2)
+
+    def fake_open(**kw):
+        if kw["input_device_index"] is not None:
+            raise OSError("[Errno -9996] Invalid device")
+        return Mock()
+
+    recorder.pa.open.side_effect = lambda **kw: fake_open(**kw)
+    recorder._open_input_stream(480)
+    assert recorder._capture_channels == 1
+
+
 def test_the_default_device_failing_is_still_reported(recorder, monkeypatch):
     monkeypatch.setattr(recorder, "_input_device_index", lambda: None)
     recorder.pa.open.side_effect = OSError("no audio device at all")

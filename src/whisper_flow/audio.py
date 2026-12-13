@@ -51,6 +51,12 @@ from .system import SystemManager
 # invents text when handed a fraction of a second of audio.
 MIN_RECORDING_SECONDS = 0.35
 
+# The most channels a capture is opened with. A WASAPI endpoint is opened
+# with all of its own (see AudioRecorder._native_channels); array
+# microphones run four, and a device claiming more is not a microphone
+# worth reading every channel of.
+MAX_CAPTURE_CHANNELS = 8
+
 # How long the capture stream is held open after a recording. Long enough
 # that a run of dictations pays to open the microphone once, short enough
 # that the in-use indicator does not simply stay lit.
@@ -534,6 +540,7 @@ class AudioRecorder:
         # rate until a stream opens at something else, which is the usual
         # case on Windows: the arrays run at 48kHz and will not do 16.
         self._capture_rate = config.sample_rate
+        self._capture_channels = 1
         self._warm_timer = None
         self._stream_lock = threading.Lock()
         # Another app (a Teams or Zoom call) is using the microphone: hold
@@ -815,6 +822,50 @@ class AudioRecorder:
         except Exception:
             return self.config.sample_rate
 
+    def _native_channels(self, device: int | None) -> int:
+        """How many channels to open this device with: its own, on WASAPI.
+
+        PortAudio 19.7.0's WASAPI driver cannot give a blocking reader mono
+        from a stereo endpoint. Opening one channel on a device Windows runs
+        in stereo makes OpenStream install a stereo-to-mono mixer - and
+        ReadStream, the blocking path this recorder reads through, never
+        calls it. The interleaved left/right samples come back as if they
+        were one channel: the voice at half speed, cut up where its
+        bookkeeping of what was consumed goes wrong, at a perfectly normal
+        level. Every model then transcribes nonsense from a microphone that
+        meters fine (issue #26: a USB headset, every model, from the day
+        recording moved onto WASAPI).
+
+        So a WASAPI device is opened with the channels it really has and
+        mixed down here, where it is tested. Everything else - MME, ALSA,
+        the platform default - converts to mono correctly and keeps 1.
+        """
+        if device is None or self.pa is None:
+            return 1
+        try:
+            info = self.pa.get_device_info_by_index(device)
+            api = str(self.pa.get_host_api_info_by_index(
+                info["hostApi"]).get("name", ""))
+            if "wasapi" not in api.lower():
+                return 1
+            channels = int(info.get("maxInputChannels") or 1)
+        except Exception:
+            return 1
+        return max(1, min(channels, MAX_CAPTURE_CHANNELS))
+
+    @staticmethod
+    def _to_mono(data: bytes, channels: int) -> bytes:
+        """Interleaved int16 frames, averaged down to one channel."""
+        if channels <= 1 or not data:
+            return data
+        samples = np.frombuffer(data, dtype=np.int16)
+        usable = samples.size - samples.size % channels
+        if usable <= 0:
+            return b""
+        mixed = samples[:usable].reshape(-1, channels).astype(
+            np.int32).mean(axis=1)
+        return np.round(mixed).astype(np.int16).tobytes()
+
     def _log_device_choice(self, device: int, rate: int) -> None:
         # Idle identity checks run every two seconds. They do not open a
         # stream, and must not evict dictation evidence from the report.
@@ -1061,15 +1112,17 @@ class AudioRecorder:
         self.log_input_devices()
         device = self._input_device_index()
         capture_rate = self._native_rate(device)
+        channels = self._native_channels(device)
         name = self._device_name(device)
         log(f"[AUDIO] opening input {name} "
             f"{'' if device is None else f'(index {device}) '}"
-            f"@ {capture_rate}Hz")
+            f"@ {capture_rate}Hz"
+            f"{f', {channels} channels mixed to mono' if channels > 1 else ''}")
         try:
             with suppress_alsa_warnings():
                 stream = self.pa.open(
                     format=pyaudio.paInt16,
-                    channels=1,
+                    channels=channels,
                     rate=capture_rate,
                     input_device_index=device,
                     input=True,
@@ -1077,12 +1130,14 @@ class AudioRecorder:
                     **extra,
                 )
             self._capture_rate = capture_rate
+            self._capture_channels = channels
             if capture_rate != self.config.sample_rate:
                 log(f"[AUDIO] capturing at {capture_rate}Hz, converting to "
                     f"{self.config.sample_rate}Hz")
             self._last_open_device = (device, name)
             return stream
         except Exception as e:
+            self._capture_channels = 1
             if device is None:
                 self._capture_rate = self.config.sample_rate
                 raise
@@ -1308,6 +1363,7 @@ class AudioRecorder:
         try:
             data = stream.read(self._capture_frames(chunk, capture_rate),
                                exception_on_overflow=False)
+            data = self._to_mono(data, getattr(self, "_capture_channels", 1))
         except Exception as e:
             log(f"Audio read error: {e}")
             # Remembered, so a stream that failed to read is closed instead of

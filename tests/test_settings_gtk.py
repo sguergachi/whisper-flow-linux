@@ -1402,6 +1402,30 @@ def test_windows_frost_clears_the_slab_that_hides_acrylic():
     assert 'setdefault("GSK_RENDERER", "cairo")' in source
 
 
+def test_a_tooltip_is_an_opaque_floating_surface():
+    """Adwaita paints tooltips near-black at 80% alpha.
+
+    On this near-black page, and on Windows' acrylic, that leaves white text
+    with no box under it - the tooltip reads as transparent or invisible.
+    Every explanation now lives in a row's tooltip, so it has to be the same
+    opaque surface as the save bar and a toast.
+    """
+    source = (Path(__file__).resolve().parents[1]
+              / "src/whisper_flow/settings_gtk.py").read_text(encoding="utf-8")
+    css = source.split('CSS = b"""', 1)[1].split('"""', 1)[0]
+    fill = css.split("tooltip.background {", 1)[1].split("}", 1)[0]
+    assert "background-color: #18181b" in fill, fill
+    assert "color: #fafafa" in fill, fill
+    shape = css.split("tooltip {", 1)[1].split("}", 1)[0]
+    assert "box-shadow: none" in shape, shape
+    # The frost sheets clear every .background child of the window, and the
+    # tooltip's node is one of those: each has to hand its fill back.
+    for name in ("CSS_BLUR", "CSS_WIN_BACKDROP"):
+        sheet = source.split(f'{name} = b"""', 1)[1].split('"""', 1)[0]
+        assert ("window.blurred > tooltip.background { "
+                "background-color: #18181b" in sheet), name
+
+
 def test_the_meter_does_not_skip_alsa_zero_available():
     """Regression: available < 32 continued without reading.
 

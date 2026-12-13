@@ -296,6 +296,22 @@ popover > contents {
     border-radius: 12px;
     box-shadow: none;
 }
+/* A tooltip is a floating surface, so it takes the same one. Adwaita paints
+   it near-black at 80% alpha; on this near-black page and on Windows' acrylic
+   that is white text with no box under it, which reads as no tooltip at all -
+   the figures and explanations every row now keeps in its tooltip become
+   unreadable exactly where they are needed. Opaque, so it always separates
+   from whatever it is explaining, wherever it is drawn. */
+tooltip.background {
+    background-color: #18181b;
+    background-clip: padding-box;
+    border: 1px solid alpha(#ffffff, 0.12);
+    color: #fafafa;
+}
+tooltip {
+    border-radius: 10px;
+    box-shadow: none;
+}
 window.messagedialog, window.dialog-action-area, dialog.alert > sheet {
     border: 1px solid alpha(#ffffff, 0.12);
     box-shadow: none;
@@ -444,6 +460,12 @@ window.blurred list.navigation-sidebar { background-color: transparent; backgrou
    rule above clears every box, and left it a see-through outline. */
 window.blurred box.save-bar { background-color: #18181b; }
 
+/* And except the tooltip. Its window is a direct child of this window's
+   node and carries the same .background class, so the clear above erased
+   its fill - leaving white text and a hairline floating over the page with
+   nothing behind them. That is what a tooltip looked like on Windows. */
+window.blurred > tooltip.background { background-color: #18181b; }
+
 /* DWM rounds the window; GTK must paint square so frost is not clipped short. */
 window.blurred,
 window.blurred > .background { border-radius: 0; }
@@ -507,6 +529,11 @@ window.blurred viewswitcher button:checked {
 }
 
 window.blurred box.save-bar { background-color: #18181b; }
+
+/* A tooltip is a native popup and its node sits directly under this
+   window's node with the same .background class, so the glass fill above
+   landed on it. It floats: give it its own surface at the usual corner. */
+window.blurred > tooltip.background { background-color: #18181b; }
 
 /* The unsaved-changes banner, on the frost rather than on a filled strip. */
 window.blurred banner > revealer > widget {

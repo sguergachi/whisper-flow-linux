@@ -1618,7 +1618,7 @@ def test_new_default_mic_switches_and_toasts(temp_config_dir):
     # One drop per app (the fixture shares a single app Mock, so one
     # recorder sees all three drops).
     assert daemon.transcribe_app.audio_recorder.drop_warm_stream.call_count == 3
-    daemon.hud.toast.assert_called_once_with("Microphone: Headset")
+    daemon.hud.toast.assert_called_once_with("Switched microphone to: Headset")
     # Settled: the next pass is quiet.
     assert daemon._maybe_switch_microphone() is False
     assert daemon.hud.toast.call_count == 1
@@ -1695,7 +1695,7 @@ def test_plug_in_rescans_and_toasts_the_new_default(temp_config_dir,
         None, "Headset", frozenset({"Mic A", "Headset"}))
     assert daemon._maybe_switch_microphone() is True
     assert len(calls) == 1
-    daemon.hud.toast.assert_called_once_with("Microphone: Headset")
+    daemon.hud.toast.assert_called_once_with("Switched microphone to: Headset")
 
 
 def test_unplug_falls_back_to_what_remains(temp_config_dir, monkeypatch):
@@ -1708,7 +1708,7 @@ def test_unplug_falls_back_to_what_remains(temp_config_dir, monkeypatch):
     _rescanning(daemon, monkeypatch)
     rec.input_signature.return_value = (None, "Mic A", frozenset({"Mic A"}))
     assert daemon._maybe_switch_microphone() is True
-    daemon.hud.toast.assert_called_once_with("Microphone: Mic A")
+    daemon.hud.toast.assert_called_once_with("Switched microphone to: Mic A")
 
 
 def test_the_rescan_covers_every_recorder(temp_config_dir, monkeypatch):

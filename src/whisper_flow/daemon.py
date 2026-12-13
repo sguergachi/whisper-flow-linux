@@ -3312,7 +3312,10 @@ Use 'whisper-flow stop' to exit daemon
         log(f"[AUDIO] input switched (default {old_default!r} -> "
             f"{new_default!r}); next recording uses the new microphone")
         try:
-            self.hud.toast(f"Microphone: {self._short_mic_name(new_default)}")
+            # Says what happened, not only a device name: "Microphone" next
+            # to a name read as a status nobody could place.
+            self.hud.toast(
+                f"Switched microphone to: {self._short_mic_name(new_default)}")
         except Exception as e:
             log(f"[DAEMON] mic toast failed: {e}")
         return True

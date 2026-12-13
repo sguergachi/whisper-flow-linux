@@ -518,6 +518,9 @@ class HudWindow(Gtk.Window):
         # so a recording always takes the pill back.
         self.toast_text: str | None = None
         self._toast_token = 0
+        # How wide the capsule is while a label is up: as wide as the label
+        # needs, so a device name is read whole. See _toast_width.
+        self._toast_w = WIDTH
         # Which layer-shell anchoring is currently applied.
         self._layer_top_left = False
         # Which mode this overlay is showing for. A resident overlay learns
@@ -1245,12 +1248,24 @@ class HudWindow(Gtk.Window):
             self._fade_out_t0 = None
             self.alpha = 0.0
             self._shown_at = None
+            self.toast_text = None
             self.hide()
             self._quitting = False
             return False
         os._exit(0)
 
     # ------------------------------------------------------- resident mode
+    def _window_width(self):
+        """How wide the overlay is: the pill, or wider for a label.
+
+        A recording's pill is always WIDTH - its three slots are laid out
+        on it. A label has no slots: the capsule grows to carry the whole
+        of it, so a microphone switch says which microphone, in full.
+        """
+        if getattr(self, "toast_text", None) is not None:
+            return getattr(self, "_toast_w", WIDTH)
+        return WIDTH
+
     def _window_height(self):
         """How tall the whole overlay is: the pill, plus the hanging stop
         button when this recording has one. The button is only there while
@@ -1267,7 +1282,7 @@ class HudWindow(Gtk.Window):
     def _blur_rows(self):
         """Rows tracing everything the glass covers: the pill, and the stop
         button hanging off it. One region, because both are drawn as glass."""
-        rows = pill_rects(WIDTH, HEIGHT, SQUIRCLE_N, BLUR_INSET)
+        rows = pill_rects(self._window_width(), HEIGHT, SQUIRCLE_N, BLUR_INSET)
         if self.stop_button and not self.processing:
             rows += rows_translated(
                 rounded_rect_rows(STOP_BTN_W, STOP_BTN_H, STOP_BTN_R,
@@ -1280,16 +1295,16 @@ class HudWindow(Gtk.Window):
         plus the stop button. Also moves the blur and the Win32 cut with it,
         so the shape on screen and the shape the compositor blurs never
         disagree."""
-        height = self._window_height()
-        if height == self.get_height():
+        width, height = self._window_width(), self._window_height()
+        if height == self.get_height() and width == self.get_width():
             return
-        self.set_default_size(WIDTH, height)
+        self.set_default_size(width, height)
         # Pin the min and max too. set_default_size alone does not reliably
         # shrink an already-mapped, non-resizable window on Windows, so after
         # an auto-transcribe session the window stayed tall and the pill with
         # it. With min == max there is nowhere else for it to go.
-        self.set_size_request(WIDTH, height)
-        self.area.set_content_width(WIDTH)
+        self.set_size_request(width, height)
+        self.area.set_content_width(width)
         self.area.set_content_height(height)
         self._chrome = None
         self._chrome_size = None
@@ -1403,6 +1418,7 @@ class HudWindow(Gtk.Window):
         self._quit_gen += 1
         token = self._toast_token
         self.toast_text = text
+        self._toast_w = self._toast_width(text)
         self.processing = False
         self.stop_button = False
         self.start = time.monotonic()
@@ -1421,7 +1437,8 @@ class HudWindow(Gtk.Window):
         """Take a label down, unless a recording owns the pill by now."""
         if token != self._toast_token or self.toast_text is None:
             return False
-        self.toast_text = None
+        # The label stays while the capsule fades: dropping it first faded
+        # out an empty waveform in its place. Cleared once the pill is down.
         self.begin_hide()
         return False
 
@@ -1668,7 +1685,7 @@ class HudWindow(Gtk.Window):
         if self._monitor is None:
             return (0, 0)
         g = self._monitor.get_geometry()
-        return ((g.width - WIDTH) // 2,
+        return ((g.width - self._window_width()) // 2,
                 g.height - self._window_height() - BOTTOM_MARGIN)
 
     def _apply_position(self):
@@ -1679,8 +1696,8 @@ class HudWindow(Gtk.Window):
             # units. This is the one place the two meet.
             # Clamped: a position saved on a larger screen, or at another
             # resolution, put the pill off the edge of this one.
-            local = (self._clamp(*self._pos) if self._pos is not None
-                     else self._default_pos())
+            local = (self._clamp(*self._centred(self._pos))
+                     if self._pos is not None else self._default_pos())
             g = self._monitor.get_geometry() if self._monitor else None
             scale = self._monitor_scale()
             self._apply_position_win32(
@@ -1696,6 +1713,9 @@ class HudWindow(Gtk.Window):
             self._applied_pos = None
             return
         x, y = self._pos
+        if self._window_width() != WIDTH:
+            # A label wider than the pill: about its centre, on screen.
+            x, y = self._clamp(*self._centred(self._pos))
         # Anchors, and the zeroed BOTTOM margin, only on the transition.
         # Each setter can schedule a GTK layout and a compositor commit, and
         # re-sending values that have not changed made the compositor
@@ -1715,11 +1735,21 @@ class HudWindow(Gtk.Window):
         LayerShell.set_margin(self, LayerShell.Edge.LEFT, int(x))
         LayerShell.set_margin(self, LayerShell.Edge.TOP, int(y))
 
+    def _centred(self, pos):
+        """A dragged pill's spot, for whatever width the overlay has now.
+
+        The saved position is the pill's top-left. A label wider than the
+        pill grows out of both ends of it, about the same centre, rather
+        than off to the right of where the pill was put.
+        """
+        x, y = pos
+        return (x - (self._window_width() - WIDTH) // 2, y)
+
     def _clamp(self, x, y):
         if self._monitor is None:
             return (x, y)
         g = self._monitor.get_geometry()
-        return (max(0, min(int(x), g.width - WIDTH)),
+        return (max(0, min(int(x), g.width - self._window_width())),
                 max(0, min(int(y), g.height - self._window_height())))
 
     def _on_drag_begin(self, gesture, sx, sy):
@@ -1826,7 +1856,8 @@ class HudWindow(Gtk.Window):
             if self._in_stop_button(sx, sy):
                 self._request_stop()
                 return
-            if sy <= HEIGHT and sx >= WIDTH - 34 * SIZE_SCALE:
+            if (getattr(self, "toast_text", None) is None and sy <= HEIGHT
+                    and sx >= WIDTH - 34 * SIZE_SCALE):
                 # Closing the pill cancels the dictation, in any mode and at
                 # any stage: recording stops, live typing stops, and nothing
                 # more is typed or pasted. It used to end an auto-transcribe
@@ -2306,15 +2337,34 @@ class HudWindow(Gtk.Window):
         """
         layout = self._toast_layout(cr, w)
         text = self.toast_text or ""
-        layout.set_markup(_toast_markup(text), -1)
-        if layout.is_ellipsized():
-            # The label is what is already known; the value is the news.
-            # When both cannot fit, the value has the line to itself.
-            layout.set_markup(_toast_markup(text, label=False), -1)
+        key = (text, int(w))
+        if getattr(self, "_toast_fit", (None, None))[0] != key:
+            self._toast_fit = (key, _fit_toast(layout, text))
+        layout.set_markup(self._toast_fit[1], -1)
         width, height = layout.get_pixel_size()
         cr.set_source_rgba(*INK_RGB, a)
         cr.move_to((w - width) / 2, mid - height / 2)
         _PangoCairo.show_layout(cr, layout)
+
+    def _toast_width(self, text: str) -> int:
+        """The capsule width that carries `text` whole, label and all.
+
+        The text plus a cap's radius at each end, the same inset the label
+        is set with. Never narrower than the pill, and never wider than
+        TOAST_MAX_W or the screen: past that the name is cut in the middle.
+        """
+        try:
+            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
+            layout = self._toast_layout(cairo.Context(surface), None)
+            layout.set_markup(_toast_markup(text), -1)
+            needed = layout.get_pixel_size()[0] + 2 * RADIUS + 2 * TOAST_PAD
+        except Exception as e:
+            print(f"[HUD] could not measure a label: {e}", flush=True)
+            return WIDTH
+        widest = TOAST_MAX_W
+        if self._monitor is not None:
+            widest = min(widest, self._monitor.get_geometry().width - 48)
+        return int(max(WIDTH, min(widest, math.ceil(needed))))
 
     def _toast_layout(self, cr, w):
         """A one-line layout that ellipsizes in the middle to fit the capsule.
@@ -2336,8 +2386,9 @@ class HudWindow(Gtk.Window):
         font.set_weight(_Pango.Weight.MEDIUM)
         font.set_absolute_size(TOAST_PX * _Pango.SCALE)
         layout.set_font_description(font)
-        layout.set_width(int((w - 2 * RADIUS) * _Pango.SCALE))
-        layout.set_ellipsize(_Pango.EllipsizeMode.MIDDLE)
+        if w is not None:
+            layout.set_width(int((w - 2 * RADIUS) * _Pango.SCALE))
+            layout.set_ellipsize(_Pango.EllipsizeMode.MIDDLE)
         layout.set_single_paragraph_mode(True)
         return layout
 
@@ -2390,6 +2441,10 @@ class HudWindow(Gtk.Window):
 _Pango = None
 _PangoCairo = None
 TOAST_PX = 12.0
+# A label grows the capsule to fit, to this width at most (logical pixels),
+# with this much air at each end beyond the cap's radius.
+TOAST_MAX_W = 560
+TOAST_PAD = 4
 
 
 def _ui_font_family() -> str:
@@ -2402,8 +2457,33 @@ def _ui_font_family() -> str:
     return family or "Sans"
 
 
+def _fit_toast(layout, text: str) -> str:
+    """The label's markup, cut to fit the layout's width.
+
+    The label stays whole - without it a device name is a word on a pill
+    nobody can place - and the name gives way, from its middle, where it
+    carries the least: "Microphone Array (Intel® Smart…Microphones)".
+    """
+    markup = _toast_markup(text)
+    layout.set_markup(markup, -1)
+    name, sep, value = text.partition(": ")
+    value = value.strip()
+    if not layout.is_ellipsized() or not sep or not value:
+        return markup
+    keep = len(value)
+    while keep > 4:
+        keep -= 1
+        head = (keep + 1) // 2
+        short = value[:head].rstrip() + "…" + value[len(value) - (keep - head):].lstrip()
+        markup = _toast_markup(f"{name}: {short}")
+        layout.set_markup(markup, -1)
+        if not layout.is_ellipsized():
+            return markup
+    return _toast_markup(text, label=False)
+
+
 def _toast_markup(text: str, label: bool = True) -> str:
-    """"Microphone: AirPods Pro" as a label and its value.
+    """"Switched microphone to: AirPods Pro" as a label and its value.
 
     The label is in the secondary ink and the value in the primary one, so
     the eye lands on what changed. Text with no label is all primary; with

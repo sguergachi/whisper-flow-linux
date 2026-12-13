@@ -1,0 +1,77 @@
+"""A label on the pill is read whole: the capsule grows to carry it."""
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+cairo = pytest.importorskip("cairo")
+gi = pytest.importorskip("gi")
+
+import whisper_flow.hud_app as hud_app_module
+
+H = hud_app_module
+
+
+def _window(text=None, monitor_width=None):
+    win = H.HudWindow.__new__(H.HudWindow)
+    win.toast_text = text
+    win._toast_w = H.WIDTH
+    win._monitor = None
+    if monitor_width:
+        win._monitor = SimpleNamespace(get_geometry=lambda: SimpleNamespace(
+            x=0, y=0, width=monitor_width, height=1080))
+    if text:
+        win._toast_w = win._toast_width(text)
+    return win
+
+
+def _layout(width):
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
+    win = _window()
+    return win._toast_layout(cairo.Context(surface), width)
+
+
+def test_a_recording_keeps_the_pill_width():
+    assert _window()._window_width() == H.WIDTH
+
+
+def test_a_short_label_never_shrinks_the_pill():
+    assert _window("Hi")._window_width() == H.WIDTH
+
+
+def test_a_device_name_grows_the_capsule_to_fit_it_whole():
+    text = "Switched microphone to: Microphone Array (Realtek(R) Audio)"
+    win = _window(text, monitor_width=1920)
+    width = win._window_width()
+    assert H.WIDTH < width < H.TOAST_MAX_W
+    layout = _layout(width)
+    assert H._fit_toast(layout, text) == H._toast_markup(text)
+    assert not layout.is_ellipsized()
+
+
+def test_the_capsule_stops_at_its_cap_and_at_the_screen():
+    text = "Switched microphone to: " + "Very Long Device Name " * 12
+    assert _window(text, monitor_width=1920)._window_width() == H.TOAST_MAX_W
+    assert _window(text, monitor_width=400)._window_width() == 400 - 48
+
+
+def test_past_the_cap_the_name_gives_way_and_the_label_stays():
+    name = "Microphone Array (Intel Smart Sound Technology for Digital Microphones) x" * 2
+    text = f"Switched microphone to: {name}"
+    layout = _layout(H.TOAST_MAX_W)
+    markup = H._fit_toast(layout, text)
+    assert "Switched microphone to" in markup
+    assert "…" in markup
+    assert markup.rstrip().endswith("x")          # the name's end survives
+    assert not layout.is_ellipsized()
+
+
+def test_a_wide_label_grows_about_the_dragged_pills_centre():
+    win = _window("Switched microphone to: Microphone Array (Realtek(R) Audio)",
+                  monitor_width=1920)
+    extra = win._window_width() - H.WIDTH
+    assert win._centred((500, 40)) == (500 - extra // 2, 40)

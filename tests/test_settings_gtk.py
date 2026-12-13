@@ -921,6 +921,91 @@ elif scenario in ("sidebar_backdrop", "sidebar_backdrop_frosted"):
     # Opaque black, or see-through to the acrylic - never a grey slab.
     assert unfocused[3] == 0 or max(unfocused[:3]) < 40, (
         f"sidebar out of focus is {unfocused}")
+elif scenario == "win_sidebar_on_screen":
+    # What the screen shows, not what GTK paints: on Windows the sidebar sat
+    # on DWM's acrylic, and out of focus it went a pale grey. Read the
+    # composed desktop - acrylic and all - at the sidebar and at the page,
+    # with the window in front and then with another window in front.
+    import ctypes
+    from ctypes import wintypes
+    from whisper_flow import blur_win
+    user32 = ctypes.WinDLL("user32")
+    gdi32 = ctypes.WinDLL("gdi32")
+    user32.GetDC.restype = ctypes.c_void_p
+    user32.GetDC.argtypes = [ctypes.c_void_p]
+    user32.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    gdi32.GetPixel.restype = ctypes.c_uint32
+    gdi32.GetPixel.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+    user32.GetClientRect.argtypes = [ctypes.c_void_p,
+                                     ctypes.POINTER(wintypes.RECT)]
+    user32.ClientToScreen.argtypes = [ctypes.c_void_p,
+                                      ctypes.POINTER(wintypes.POINT)]
+    user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                    ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int, ctypes.c_uint]
+    user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+
+    def hwnd_of(window):
+        return blur_win.surface_handle(
+            settings_gtk._gobject_pointer(window.get_surface()))
+
+    w.set_default_size(760, 560)
+    w.present()
+    assert pump(lambda: w.get_mapped() and w.get_width() > 0)
+    pump(lambda: False, seconds=1.5)
+    hwnd = hwnd_of(w)
+    assert hwnd, "no HWND for the settings window"
+    SWP = 0x0001 | 0x0004            # NOSIZE | NOZORDER
+    user32.SetWindowPos(hwnd, None, 40, 40, 0, 0, SWP)
+
+    def screen_pixel(fx, fy):
+        rect = wintypes.RECT()
+        user32.GetClientRect(hwnd, ctypes.byref(rect))
+        point = wintypes.POINT(int(rect.right * fx), int(rect.bottom * fy))
+        user32.ClientToScreen(hwnd, ctypes.byref(point))
+        dc = user32.GetDC(None)
+        try:
+            c = gdi32.GetPixel(dc, point.x, point.y)
+        finally:
+            user32.ReleaseDC(None, dc)
+        return (c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF)
+
+    def read(label):
+        pump(lambda: False, seconds=1.0)      # past the 200ms fades
+        return {
+            "sidebar": screen_pixel(0.08, 0.85),
+            "page": screen_pixel(0.60, 0.97),
+            "backdrop_flag": bool(w.get_state_flags()
+                                  & Gtk.StateFlags.BACKDROP),
+            "foreground": user32.GetForegroundWindow() == hwnd,
+        }
+
+    user32.SetForegroundWindow(hwnd)
+    focused = read("focused")
+    other = Gtk.Window(title="other")
+    other.set_default_size(120, 80)
+    other.present()
+    assert pump(lambda: other.get_mapped())
+    pump(lambda: False, seconds=0.5)
+    other_hwnd = hwnd_of(other)
+    rect = wintypes.RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(rect))
+    user32.SetWindowPos(other_hwnd, None, 60 + rect.right, 60, 0, 0, SWP)
+    user32.SetForegroundWindow(other_hwnd)
+    unfocused = read("unfocused")
+    print("WINDIAG", {"backdrop": w._win_backdrop,
+                      "remote": user32.GetSystemMetrics(0x1000),
+                      "focused": focused, "unfocused": unfocused},
+          flush=True)
+    assert not unfocused["foreground"], f"focus never left: {unfocused}"
+    near = lambda a, b: max(abs(x - y) for x, y in zip(a, b)) <= 12
+    assert near(focused["sidebar"], unfocused["sidebar"]), (
+        f"sidebar {focused['sidebar']} in focus, "
+        f"{unfocused['sidebar']} out of it")
+    # And never lighter than the page beside it.
+    assert sum(unfocused["sidebar"]) <= sum(unfocused["page"]) + 24, (
+        f"sidebar {unfocused['sidebar']} over page {unfocused['page']}")
 elif scenario == "version":
     # The build, on screen, where someone writing a bug report can find it.
     # Nowhere in the window said which version it was.

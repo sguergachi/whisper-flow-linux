@@ -108,6 +108,19 @@ def test_cohere_is_offered_where_its_worker_is(linux_backend, tmp_path, monkeypa
     assert not rows[COHERE_MODEL]["gpu_only"]
 
 
+def test_the_list_recommends_cohere_transcribe_2_where_it_can_run(linux_backend, tmp_path,
+                                                                   monkeypatch):
+    monkeypatch.setattr(bm, "usable_cores", lambda: 6)
+    monkeypatch.setattr(bm, "total_ram_gb", lambda: 16)
+    monkeypatch.setattr(bm, "available_ram_gb", lambda: 16)
+    _workers(tmp_path, monkeypatch, cohere=False)
+    rows = {row["name"]: row for row in linux_backend.model_inventory()}
+    assert rows[PARAKEET_MODEL]["recommended"]
+    _workers(tmp_path, monkeypatch)
+    rows = {row["name"]: row for row in linux_backend.model_inventory()}
+    assert [name for name, row in rows.items() if row["recommended"]] == [COHERE_MODEL]
+
+
 def test_the_whisper_engines_are_never_handed_a_cohere_model(linux_backend):
     _have(linux_backend, COHERE_MODEL, "ggml-small.en-q8_0")
     assert linux_backend._for_whisper_engine(COHERE_MODEL) == "ggml-small.en-q8_0"

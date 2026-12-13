@@ -756,10 +756,15 @@ def _fits_now(model: str, available_gb: float) -> bool:
     return MODELS[model][1] / 1000 * MEMORY_HEADROOM <= available_gb
 
 
-def recommended_model(accelerator: str, parakeet: bool = False) -> str:
+def recommended_model(accelerator: str, parakeet: bool = False,
+                      cohere: bool = False) -> str:
     """The best model this machine can run now without falling behind speech.
 
     In order:
+      Cohere 2        where its worker is installed (`cohere`): 4+ cores,
+                      8GB, and room for it in free memory. The most accurate
+                      in the list, and it keeps up on a CPU (eight times
+                      speech on six cores), so it comes before the GPU tier.
       large-v3-turbo  an NVIDIA GPU with GPU_MIN_VRAM_GB of video memory
       Parakeet        where our worker is installed (`parakeet`): 4+ cores,
                       8GB, and room for it in free memory
@@ -771,15 +776,19 @@ def recommended_model(accelerator: str, parakeet: bool = False) -> str:
     one that does not steps down a tier. A too-small model is merely less
     accurate. A too-large one is unusable, so every boundary rounds down.
     """
+    cores = usable_cores()
+    ram = total_ram_gb()
+    free = available_ram_gb()
+    if (cohere and cores >= 4 and (not ram or ram >= 8)
+            and _fits_now(COHERE_MODEL, free)):
+        return COHERE_MODEL
+
     if accelerator.startswith("cuda"):
         vram = gpu_vram_gb()
         if not vram or vram >= GPU_MIN_VRAM_GB:
             return "ggml-large-v3-turbo"
         # A small card: no better than the CPU for turbo; size as a CPU.
 
-    cores = usable_cores()
-    ram = total_ram_gb()
-    free = available_ram_gb()
     if (parakeet and cores >= 4 and (not ram or ram >= 8)
             and _fits_now(PARAKEET_MODEL, free)):
         return PARAKEET_MODEL
@@ -2117,7 +2126,8 @@ class LocalBackend:
         this machine would be recommended.
         """
         recommended = recommended_model(
-            detect_accelerator(), parakeet=self.worker_exe() is not None)
+            detect_accelerator(), parakeet=self.worker_exe() is not None,
+            cohere=self.worker_exe("cohere") is not None)
         current = self.working_model()
         on_gpu = {name: self.model_on_gpu(name) for name in MODELS}
 
@@ -2367,7 +2377,8 @@ class LocalBackend:
         """install() with the cross-process download mutex already held."""
         accelerator = detect_accelerator()
         model = model or recommended_model(
-            accelerator, parakeet=self.worker_exe() is not None)
+            accelerator, parakeet=self.worker_exe() is not None,
+            cohere=self.worker_exe("cohere") is not None)
         log(f"[BACKEND] accelerator={accelerator} model={model}")
 
         wanted = self.installed_engine() if self.resident_available() else wanted_engine(accelerator)

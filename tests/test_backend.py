@@ -75,6 +75,26 @@ def test_parakeet_is_recommended_on_a_cpu_where_the_worker_is(monkeypatch):
     assert recommended_model("cpu", parakeet=True) == "ggml-tiny.en-q8_0"
 
 
+def test_cohere_transcribe_2_is_recommended_wherever_its_worker_is(monkeypatch):
+    c = backend_module.COHERE_MODEL
+    _machine(monkeypatch, 4, 8)
+    assert recommended_model("cpu", parakeet=True, cohere=True) == c
+    # Ahead of turbo too: more accurate, and it keeps up on the GPU worker
+    # and on a CPU alike.
+    _machine(monkeypatch, 8, 32, vram=8.0)
+    assert recommended_model("cuda12", parakeet=True, cohere=True) == c
+    # No worker for it: the tiers it would have replaced.
+    assert recommended_model("cuda12", parakeet=True) == "ggml-large-v3-turbo"
+    # Too few cores, too little memory, or no room right now: step down.
+    _machine(monkeypatch, 2, 16)
+    assert recommended_model("cpu", cohere=True) == "ggml-tiny.en-q8_0"
+    _machine(monkeypatch, 8, 4)
+    assert recommended_model("cpu", parakeet=True, cohere=True) != c
+    _machine(monkeypatch, 8, 16, free=2.0)          # 1.6GB x 1.5 headroom
+    assert recommended_model("cpu", parakeet=True, cohere=True) == \
+        backend_module.PARAKEET_MODEL
+
+
 def test_a_busy_machine_steps_down_to_what_fits_in_free_memory(monkeypatch):
     _machine(monkeypatch, 8, 32, free=0.6)      # small needs ~0.8GB free
     assert recommended_model("cpu") == "ggml-base.en-q8_0"

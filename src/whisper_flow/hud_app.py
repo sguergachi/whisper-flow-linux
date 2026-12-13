@@ -2483,7 +2483,7 @@ def _fit_toast(layout, text: str) -> str:
 
 
 def _toast_markup(text: str, label: bool = True) -> str:
-    """"Switched microphone to: AirPods Pro" as a label and its value.
+    """"Mic: AirPods Pro" as a label and its value.
 
     The label is in the secondary ink and the value in the primary one, so
     the eye lands on what changed. Text with no label is all primary; with

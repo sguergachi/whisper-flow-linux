@@ -142,9 +142,10 @@ SECTION_ICONS = {
 # latter, and the running-daemon row would have drawn the broken-image glyph.
 # The selftest caught it, which is the whole reason it checks these by name.
 STATUS_ICONS = ("object-select-symbolic", "dialog-warning-symbolic")
-# The copy button beside the version, on the About group, and the download
-# button in a model row's slot.
-ACTION_ICONS = ("edit-copy-symbolic", "folder-download-symbolic")
+# The copy button beside the version, on the About group, the download
+# button in a model row's slot, and the start/restart button on Status.
+ACTION_ICONS = ("edit-copy-symbolic", "folder-download-symbolic",
+                "view-refresh-symbolic")
 ICON_NAMES = tuple(SECTION_ICONS.values()) + STATUS_ICONS + ACTION_ICONS
 
 CSS = b"""
@@ -160,6 +161,13 @@ CSS = b"""
 @define-color headerbar_bg_color #0a0a0b;
 @define-color headerbar_shade_color rgba(0, 0, 0, 0);
 @define-color sidebar_bg_color #0a0a0b;
+/* And the same when the window loses focus. libadwaita repaints the sidebar
+   pane in its own backdrop colour (#28282c in dark) the moment focus goes,
+   so the darkest part of the window became its brightest - a pale grey
+   slab beside a black page, inverted for no reason a person could see. */
+@define-color sidebar_backdrop_color #0a0a0b;
+@define-color secondary_sidebar_bg_color #0a0a0b;
+@define-color secondary_sidebar_backdrop_color #0a0a0b;
 @define-color card_bg_color #141416;
 @define-color card_shade_color rgba(0, 0, 0, 0);
 @define-color popover_bg_color #18181b;
@@ -239,14 +247,14 @@ switch:checked > slider { background-color: #0a0a0b; }
    button, the ring of a download under way, or the check of the model in
    use. Grey until pointed at, so five rows of buttons are not five calls
    to action. */
-.model-slot { min-width: 32px; min-height: 32px; }
-button.model-action {
+.model-slot, .row-slot { min-width: 32px; min-height: 32px; }
+button.model-action, button.row-action {
     min-width: 32px;
     min-height: 32px;
     padding: 0;
     color: #a1a1aa;
 }
-button.model-action:hover { color: #fafafa; }
+button.model-action:hover, button.row-action:hover { color: #fafafa; }
 /* A download under way is the one live thing on the page: full white. */
 button.model-stop { color: #fafafa; }
 .model-chosen { color: #fafafa; }
@@ -432,6 +440,8 @@ CSS_WIN_BACKDROP = b"""
 @define-color headerbar_bg_color rgba(0, 0, 0, 0);
 @define-color sidebar_bg_color rgba(0, 0, 0, 0);
 @define-color secondary_sidebar_bg_color rgba(0, 0, 0, 0);
+@define-color sidebar_backdrop_color rgba(0, 0, 0, 0);
+@define-color secondary_sidebar_backdrop_color rgba(0, 0, 0, 0);
 
 /* Every node between the surface and the content. */
 window.blurred,
@@ -2049,6 +2059,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._status_label = Gtk.Label(valign=Gtk.Align.CENTER)
         self._status_label.add_css_class("row-value")
         row.add_suffix(self._status_label)
+        row.add_suffix(self._build_daemon_slot())
         self._status_row, self._status_icon = row, icon
         self._apply_daemon_status()
 
@@ -2097,6 +2108,60 @@ class SettingsWindow(Adw.ApplicationWindow):
             display.get_clipboard().set_content(provider)
         self._toast(f"Copied {version}")
 
+    def _build_daemon_slot(self) -> Gtk.Stack:
+        """The Status row's one action: start the app, or restart it.
+
+        A daemon that died left this row saying "Not running" with nothing
+        to do about it short of finding the AppImage again. The button is
+        there in both states, so the row never grows or shifts when the
+        daemon comes and goes (and a daemon that is up but stuck - a dead
+        hotkey - is the other reason to want it). While it works the slot
+        holds a spinner instead, in the same 32px, as a model download does.
+        """
+        slot = Gtk.Stack()
+        slot.add_css_class("row-slot")
+        slot.set_hhomogeneous(True)
+        slot.set_vhomogeneous(True)
+        slot.set_valign(Gtk.Align.CENTER)
+        slot.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        slot.set_transition_duration(SLOT_FADE_MS)
+
+        button = Gtk.Button(icon_name="view-refresh-symbolic")
+        button.add_css_class("flat")
+        button.add_css_class("circular")
+        button.add_css_class("row-action")
+        button.set_valign(Gtk.Align.CENTER)
+        button.set_halign(Gtk.Align.CENTER)
+        button.connect("clicked", lambda *_: self._on_daemon_action())
+        slot.add_named(button, "action")
+
+        # Adw.Spinner from libadwaita 1.6; Gtk.Spinner before it.
+        if hasattr(Adw, "Spinner"):
+            spinner = Adw.Spinner()
+        else:
+            spinner = Gtk.Spinner(spinning=True)
+        spinner.set_size_request(16, 16)
+        spinner.set_valign(Gtk.Align.CENTER)
+        spinner.set_halign(Gtk.Align.CENTER)
+        slot.add_named(spinner, "working")
+
+        self._daemon_slot, self._daemon_button = slot, button
+        return slot
+
+    def _on_daemon_action(self) -> None:
+        """Start the daemon if it is down, restart it if it is up."""
+        if self._daemon_pid:
+            self._on_restart()
+        else:
+            self._restart_daemon(toast_start="Starting Whisper Flow…",
+                                 toast_ok="Whisper Flow is running",
+                                 toast_fail_prefix="Couldn't start")
+
+    def _show_daemon_working(self, working: bool) -> None:
+        slot = getattr(self, "_daemon_slot", None)
+        if slot is not None:
+            slot.set_visible_child_name("working" if working else "action")
+
     def _apply_daemon_status(self) -> None:
         """Say whether the daemon is running, as of now."""
         pid = self._daemon_pid
@@ -2109,6 +2174,10 @@ class SettingsWindow(Adw.ApplicationWindow):
         # The pid is for whoever is debugging, so it waits in the tooltip.
         self._status_label.set_text("Running" if pid else "Not running")
         self._status_row.set_tooltip_text(f"Process {pid}" if pid else None)
+        verb = "Restart Whisper Flow" if pid else "Start Whisper Flow"
+        self._daemon_button.set_tooltip_text(verb)
+        self._daemon_button.update_property(
+            [Gtk.AccessibleProperty.LABEL], [verb])
 
     def _build_speech_page(self, section: str):
         page = Adw.PreferencesPage()
@@ -3325,6 +3394,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._working = True
         if self._mic_meter_active:
             self._stop_mic_test()
+        self._show_daemon_working(True)
         self._toast(toast_start)
 
         def work():
@@ -3336,6 +3406,14 @@ class SettingsWindow(Adw.ApplicationWindow):
 
         def done(ok, result):
             self._working = False
+            self._show_daemon_working(False)
+            # Now, not at the next two-second watch: the row said "Not
+            # running" while the toast beside it said the app was back.
+            try:
+                self._daemon_pid = restart.daemon_pid()
+                self._apply_daemon_status()
+            except Exception as e:
+                log(f"[SETTINGS] could not re-read the daemon status: {e}")
             if not ok:
                 self._toast_error(
                     f"{toast_fail_prefix}: {_format_error(result)}",

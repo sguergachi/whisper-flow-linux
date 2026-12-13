@@ -832,6 +832,95 @@ elif scenario == "quiet_window":
     assert w._mic_meter_active
     w._stack.set_visible_child_name("general")
     assert not w._mic_meter_active, "leaving the page left the mic open"
+elif scenario == "daemon_start":
+    # The daemon died. The Status row said so and offered nothing; now its
+    # slot starts it again, and the row catches up the moment it is back.
+    pids = [None]
+    settings_gtk.restart.daemon_pid = lambda: pids[0]
+    calls = []
+    def fake_restart():
+        calls.append(1)
+        pids[0] = 5151
+        return True, "daemon restarted"
+    settings_gtk.restart.restart_daemon = fake_restart
+    w._daemon_pid = None
+    w._apply_daemon_status()
+    w.present()
+    assert pump(lambda: w.get_visible())
+    w._stack.set_visible_child_name("general")
+    assert w._status_label.get_text() == "Not running"
+    button = w._daemon_button
+    assert button.get_tooltip_text() == "Start Whisper Flow"
+    assert button.get_icon_name() == "view-refresh-symbolic"
+    # The button sits in the row, not off in a corner of the window.
+    ancestor = button.get_parent()
+    while ancestor is not None and ancestor is not w._status_row:
+        ancestor = ancestor.get_parent()
+    assert ancestor is w._status_row, "start button is not on the Status row"
+    width = w._daemon_slot.get_width() or w._daemon_slot.measure(
+        Gtk.Orientation.HORIZONTAL, -1)[1]
+
+    button.emit("clicked")
+    assert w._daemon_slot.get_visible_child_name() == "working"
+    assert pump(lambda: not w._working), "start never finished"
+    assert calls == [1], f"restart_daemon called {len(calls)} times"
+    assert w._daemon_slot.get_visible_child_name() == "action"
+    # Not two seconds later, at the next watch: now.
+    assert w._status_label.get_text() == "Running"
+    assert button.get_tooltip_text() == "Restart Whisper Flow"
+    assert "start" in (w._last_toast_title or "").lower() or \
+        "running" in (w._last_toast_title or "").lower(), w._last_toast_title
+    # Same slot, same size, whichever state the row is in.
+    after = w._daemon_slot.get_width() or w._daemon_slot.measure(
+        Gtk.Orientation.HORIZONTAL, -1)[1]
+    assert after == width, f"slot changed width {width} -> {after}"
+elif scenario in ("sidebar_backdrop", "sidebar_backdrop_frosted"):
+    # Out of focus, the sidebar turned a pale grey (libadwaita's own
+    # sidebar backdrop colour) beside the black page. It must look the same
+    # whether or not the window has focus. Frosted is the case people saw,
+    # on Windows: the acrylic stylesheet clears the sidebar's fill, and
+    # libadwaita's backdrop colour for the pane under it was left standing.
+    if scenario == "sidebar_backdrop_frosted":
+        w._frost_win32()
+    w.set_default_size(760, 560)
+    w.present()
+    assert pump(lambda: w.get_mapped() and w.get_width() > 0)
+    pump(lambda: False, seconds=0.3)
+
+    def sidebar_pixel(backdrop):
+        if backdrop:
+            w.set_state_flags(Gtk.StateFlags.BACKDROP, False)
+        else:
+            w.unset_state_flags(Gtk.StateFlags.BACKDROP)
+        # Past the 200ms colour transition libadwaita runs on backdrop.
+        pump(lambda: False, seconds=0.5)
+        # The pane libadwaita paints, not the list inside it.
+        pane = w._sidebar
+        while pane is not None and not pane.has_css_class("sidebar-pane"):
+            pane = pane.get_parent()
+        assert pane is not None, "no sidebar pane"
+        width, height = pane.get_width(), pane.get_height()
+        snap = Gtk.Snapshot()
+        Gtk.WidgetPaintable.new(pane).snapshot(snap, width, height)
+        node = snap.to_node()
+        assert node is not None, "the sidebar drew nothing"
+        texture = w.get_native().get_renderer().render_texture(node, None)
+        downloader = Gdk.TextureDownloader.new(texture)
+        downloader.set_format(Gdk.MemoryFormat.R8G8B8A8)
+        data, stride = downloader.download_bytes()
+        data = data.get_data()
+        # Low in the sidebar, below its four rows and clear of its edge.
+        x, y = 60, texture.get_height() - 40
+        i = y * stride + x * 4
+        return tuple(data[i:i + 4])
+
+    focused = sidebar_pixel(False)
+    unfocused = sidebar_pixel(True)
+    assert max(abs(a - b) for a, b in zip(focused, unfocused)) <= 4, (
+        f"sidebar {focused} in focus but {unfocused} out of it")
+    # Opaque black, or see-through to the acrylic - never a grey slab.
+    assert unfocused[3] == 0 or max(unfocused[:3]) < 40, (
+        f"sidebar out of focus is {unfocused}")
 elif scenario == "version":
     # The build, on screen, where someone writing a bug report can find it.
     # Nowhere in the window said which version it was.
@@ -1240,6 +1329,20 @@ def test_the_meter_reads_when_alsa_reports_nothing_available(tmp_path):
 def test_linux_alsa_plugins_are_not_offered_as_mics(tmp_path):
     """lavrate/pulse/default are PCMs, not microphones."""
     result = _run(tmp_path, "mic_linux_devices")
+    assert "OK" in result.stdout, result.stderr
+
+
+def test_the_status_row_starts_a_stopped_daemon(tmp_path):
+    """"Not running" with nothing to do about it was a dead end."""
+    result = _run(tmp_path, "daemon_start")
+    assert "OK" in result.stdout, result.stderr
+
+
+@pytest.mark.parametrize("scenario", ["sidebar_backdrop",
+                                      "sidebar_backdrop_frosted"])
+def test_the_sidebar_stays_dark_when_the_window_loses_focus(tmp_path,
+                                                            scenario):
+    result = _run(tmp_path, scenario)
     assert "OK" in result.stdout, result.stderr
 
 

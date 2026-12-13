@@ -273,7 +273,20 @@ def test_a_live_daemons_pid_is_returned(tmp_path, monkeypatch):
     pid_path.write_text("4321")
     monkeypatch.setattr(restart, "pid_file", lambda: pid_path)
     monkeypatch.setattr(restart, "daemon_mutex_held", lambda: True)
+    monkeypatch.setattr(restart, "_pid_alive", lambda pid: pid == 4321)
     assert restart.daemon_pid() == 4321
+
+
+def test_off_windows_a_dead_pid_in_the_file_names_no_daemon(tmp_path,
+                                                           monkeypatch):
+    """The file outlives a crash; the Status row has to say the app is
+    down, or it never offers to start it."""
+    pid_path = tmp_path / "daemon.pid"
+    pid_path.write_text("4321")
+    monkeypatch.setattr(restart, "pid_file", lambda: pid_path)
+    monkeypatch.setattr(restart.sys, "platform", "linux")
+    monkeypatch.setattr(restart, "_pid_alive", lambda pid: False)
+    assert restart.daemon_pid() is None
 
 
 def test_off_windows_the_pid_file_is_left_to_say(monkeypatch):

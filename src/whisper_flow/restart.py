@@ -85,6 +85,12 @@ def daemon_pid() -> int | None:
         return None
     if not daemon_mutex_held():
         return None
+    # Off Windows there is no mutex to ask, and the file outlives a crash -
+    # or is rewritten by a second copy that then exits on the lock. Either
+    # way it names a dead process, and the settings window said "Running"
+    # with no way to start the app that was not.
+    if sys.platform != "win32" and not _pid_alive(pid):
+        return None
     return pid
 
 

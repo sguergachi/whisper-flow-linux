@@ -547,15 +547,27 @@ def _http_get(url: str, timeout: float = 20.0) -> bytes:
 
 
 def _http_download(url: str, dest: Path, expected_sha: str | None = None,
-                   timeout: float = 60.0) -> None:
-    """Stream `url` to `dest`. Raises on HTTP/IO/hash failure."""
+                   timeout: float = 60.0, progress=None) -> None:
+    """Stream `url` to `dest`. Raises on HTTP/IO/hash failure.
+
+    `progress`, if given, is called with the fraction done (0-1) when the
+    server says how big the file is. The partial file is this process's
+    own: the daemon's background fetch and a click in the settings window
+    can be downloading the same release at once.
+    """
     request = urllib.request.Request(
         url, headers={"User-Agent": _user_agent()})
     hasher = hashlib.sha256()
-    partial = dest.with_name(dest.name + ".partial")
+    partial = dest.with_name(f"{dest.name}.{os.getpid()}.partial")
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
+            try:
+                headers = getattr(response, "headers", None) or {}
+                total = int(headers.get("Content-Length") or 0)
+            except (TypeError, ValueError, AttributeError):
+                total = 0
+            done = 0
             with open(partial, "wb") as handle:
                 while True:
                     chunk = response.read(1024 * 1024)
@@ -563,6 +575,9 @@ def _http_download(url: str, dest: Path, expected_sha: str | None = None,
                         break
                     handle.write(chunk)
                     hasher.update(chunk)
+                    done += len(chunk)
+                    if progress and total:
+                        progress(min(1.0, done / total))
         digest = hasher.hexdigest()
         if expected_sha and digest.lower() != expected_sha.lower():
             raise ValueError(
@@ -711,6 +726,18 @@ def _apply_linux(update: _LinuxUpdate, notify=None) -> bool:
     A one-second delayed exec starts the new file after the instance lock
     is released by this process dying. On success this does not return.
     """
+    current_path = _swap_linux(update)
+    _linux_respawn(str(current_path))
+    _exit_after_apply()
+    return True                     # tests mock _exit_after_apply
+
+
+def _swap_linux(update: _LinuxUpdate) -> Path:
+    """Put the downloaded AppImage where the running one is. Its path.
+
+    The running file is renamed aside, not overwritten: its FUSE mount
+    stays valid until the processes using it exit.
+    """
     current = _appimage_path()
     if not current:
         raise RuntimeError("not running from an AppImage")
@@ -730,9 +757,7 @@ def _apply_linux(update: _LinuxUpdate, notify=None) -> bool:
         except OSError:
             pass
         raise
-    _linux_respawn(str(current_path))
-    _exit_after_apply()
-    return True                     # tests mock _exit_after_apply
+    return current_path
 
 
 def _linux_respawn(path: str) -> None:
@@ -772,3 +797,123 @@ def cleanup_replaced_appimage() -> None:
             log("[UPDATE] removed the replaced AppImage")
     except OSError as e:
         log(f"[UPDATE] could not remove the replaced AppImage: {e}")
+
+
+# ------------------------------------------------------- settings window
+# The settings window's Updates row drives these, from its own process: one
+# click checks and downloads, a second restarts into the new build. Nothing
+# here talks to the daemon; installing stops it and starts the new one, the
+# way Save restarts it.
+
+def find_update():
+    """("current" | "available" | "failed" | "unavailable", update or None).
+
+    Never raises. "available" carries the update object to hand to
+    fetch_update and install_update.
+    """
+    if not available():
+        return "unavailable", None
+    try:
+        update = _discover_update()
+    except Exception as e:
+        log(f"[UPDATE] settings check failed against {UPDATE_URL}: {e}")
+        return "failed", None
+    if not update:
+        log("[UPDATE] settings check: already current")
+        return "current", None
+    log(f"[UPDATE] settings check: {_version_of(update)} is available")
+    return "available", update
+
+
+def version_of(update) -> str:
+    """The version an update object stands for."""
+    return _version_of(update)
+
+
+def fetch_update(update, progress=None) -> bool:
+    """Download `update`, reporting the fraction done. True when it landed.
+
+    One attempt, as for any click: a retry loop behind a progress ring
+    looks like a hang. A release the daemon already fetched is not fetched
+    again - Velopack keeps its packages, and an AppImage on disk with the
+    published hash is taken as it is.
+    """
+    global _pending_update, _pending_version
+    version = _version_of(update)
+    try:
+        if isinstance(update, _LinuxUpdate):
+            dest = _linux_dest(update)
+            if not (dest.is_file() and update.sha256
+                    and _file_sha256(dest) == update.sha256.lower()):
+                _http_download(update.url, dest, update.sha256,
+                               progress=progress)
+            update.path = dest
+        else:
+            def report(percent):
+                if progress:
+                    try:
+                        progress(max(0.0, min(1.0, float(percent) / 100.0)))
+                    except Exception:
+                        pass
+            _manager().download_updates(update, report)
+    except Exception as e:
+        log(f"[UPDATE] settings download of {version} failed: {e}")
+        return False
+    with _lock:
+        _pending_update = update
+        _pending_version = version
+    log(f"[UPDATE] {version} downloaded from the settings window")
+    return True
+
+
+def downloaded_update():
+    """An update already downloaded and waiting for a restart, or None.
+
+    Windows only, where Velopack can say so without the network: the daemon
+    fetches releases in the background, and a window opened afterwards
+    should offer the restart rather than another check.
+    """
+    if not available() or _is_linux_appimage():
+        return None
+    try:
+        return _manager().get_update_pending_restart()
+    except Exception as e:
+        log(f"[UPDATE] could not ask for a downloaded update: {e}")
+        return None
+
+
+def install_update(update) -> tuple[bool, str]:
+    """Stop the app, put `update` in place, and start the new build.
+
+    From the settings process, which exits afterwards: (True, ...) means the
+    caller should leave now. Windows: the daemon is stopped and Velopack's
+    updater waits for this process to go, applies the release and starts
+    the app. Linux: the new AppImage is swapped in and the daemon restarted
+    from it, as Save does. Never raises; a failure starts the old daemon
+    again where it had been stopped.
+    """
+    from . import restart
+
+    version = _version_of(update)
+    if isinstance(update, _LinuxUpdate):
+        try:
+            _swap_linux(update)
+        except Exception as e:
+            log(f"[UPDATE] could not put {version} in place: {e}")
+            return False, f"Couldn't install {version}: {e}"
+        ok, detail = restart.restart_daemon()
+        log(f"[UPDATE] {version} in place; daemon restart: {detail}")
+        if not ok:
+            return False, f"{version} is installed, but {detail}"
+        return True, f"Restarting into {version}"
+    stopped = restart.stop_daemon()
+    try:
+        _manager().wait_exit_then_apply_updates(
+            update, silent=True, restart=True)
+    except Exception as e:
+        log(f"[UPDATE] could not start the update to {version}: {e}")
+        if stopped:
+            restart.start_daemon()
+        return False, f"Couldn't install {version}: {e}"
+    log(f"[UPDATE] installing {version}; the updater waits for this window")
+    return True, f"Restarting into {version}"

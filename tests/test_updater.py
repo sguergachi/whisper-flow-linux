@@ -5,6 +5,7 @@ not find, and it reports honestly that it is unavailable outside an
 installed Windows build.
 """
 
+import os
 import sys
 from unittest.mock import Mock
 
@@ -626,7 +627,7 @@ def test_http_download_rejects_a_hash_mismatch(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="hash mismatch"):
         updater._http_download("https://example/img", dest, expected_sha="nope")
     assert not dest.exists()
-    assert not dest.with_name("out.AppImage.partial").exists()
+    assert not list(tmp_path.glob("*.partial"))
 
 
 def test_unavailable_updater_names_the_reason_once(monkeypatch):
@@ -645,3 +646,203 @@ def test_unavailable_updater_names_the_reason_once(monkeypatch):
     before = len(recent_log(200))
     assert updater_module.available() is False
     assert len(recent_log(200)) == before
+
+
+# ------------------------------------------------- the settings window's API
+
+_ELF = b"\x7fELF" + b"\0" * 96
+
+
+class _Body:
+    """A response with a size, read in two chunks."""
+
+    def __init__(self, data: bytes, length: bool = True):
+        self._chunks = [data[: len(data) // 2], data[len(data) // 2:], b""]
+        self.headers = {"Content-Length": str(len(data))} if length else {}
+
+    def read(self, n=-1):
+        return self._chunks.pop(0)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_a_download_reports_how_far_it_has_got(monkeypatch, tmp_path):
+    import hashlib
+
+    data = b"\x7fELF" + b"\0" * 96
+    monkeypatch.setattr(updater.urllib.request, "urlopen",
+                        lambda *a, **k: _Body(data))
+    seen = []
+    dest = tmp_path / "out.AppImage"
+    updater._http_download("https://example/img", dest,
+                           hashlib.sha256(data).hexdigest(),
+                           progress=seen.append)
+    assert dest.read_bytes() == data
+    assert seen == [0.5, 1.0]
+    assert not list(tmp_path.glob("*.partial"))
+
+
+def test_a_download_of_unknown_size_reports_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(updater.urllib.request, "urlopen",
+                        lambda *a, **k: _Body(_ELF, length=False))
+    seen = []
+    updater._http_download("https://example/img", tmp_path / "out",
+                           progress=seen.append)
+    assert seen == []
+
+
+def test_two_processes_download_to_their_own_partial_files(
+        monkeypatch, tmp_path):
+    """The daemon's background fetch and a click in the settings window can
+    be on the same release at once; one partial file shared between them
+    was two writers interleaving into one AppImage."""
+    paths = []
+    real_open = open
+
+    def spy(path, *a, **k):
+        paths.append(str(path))
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr("builtins.open", spy)
+    monkeypatch.setattr(updater.urllib.request, "urlopen",
+                        lambda *a, **k: _Body(_ELF))
+    updater._http_download("https://example/img", tmp_path / "out")
+    assert any(p.endswith(f".{os.getpid()}.partial") for p in paths), paths
+
+
+@pytest.mark.parametrize("found, expected", [
+    (None, "current"),
+    (Mock(target_full_release=Mock(version="0.9.0")), "available"),
+])
+def test_a_check_from_the_window_says_where_things_stand(
+        monkeypatch, _clean_updater_state, found, expected):
+    manager = Mock()
+    manager.check_for_updates.return_value = found
+    monkeypatch.setattr(updater, "_is_linux_appimage", lambda: False)
+    monkeypatch.setattr(updater, "_manager", lambda: manager)
+    status, update = updater.find_update()
+    assert status == expected
+    assert update is found
+
+
+def test_a_failed_check_from_the_window_is_a_status_not_a_raise(
+        monkeypatch, _clean_updater_state):
+    monkeypatch.setattr(updater, "_is_linux_appimage", lambda: False)
+    monkeypatch.setattr(updater, "_manager", Mock(side_effect=OSError("down")))
+    assert updater.find_update() == ("failed", None)
+
+
+def test_a_build_that_cannot_update_says_so(monkeypatch):
+    monkeypatch.setattr(updater, "available", lambda: False)
+    assert updater.find_update() == ("unavailable", None)
+
+
+def test_velopack_percent_becomes_a_fraction(monkeypatch, _clean_updater_state):
+    manager = Mock()
+    manager.download_updates.side_effect = (
+        lambda update, report: [report(p) for p in (0, 50, 100)])
+    monkeypatch.setattr(updater, "_manager", lambda: manager)
+    update = Mock(target_full_release=Mock(version="0.9.0"))
+    seen = []
+    assert updater.fetch_update(update, seen.append) is True
+    assert seen == [0.0, 0.5, 1.0]
+    assert updater.pending_version() == "0.9.0"
+
+
+def test_a_failed_download_from_the_window_is_false(
+        monkeypatch, _clean_updater_state):
+    manager = Mock()
+    manager.download_updates.side_effect = OSError("reset")
+    monkeypatch.setattr(updater, "_manager", lambda: manager)
+    update = Mock(target_full_release=Mock(version="0.9.0"))
+    assert updater.fetch_update(update) is False
+    assert updater.pending_version() is None
+
+
+def test_an_appimage_already_on_disk_is_not_fetched_again(
+        monkeypatch, tmp_path, _clean_updater_state):
+    import hashlib
+
+    img = tmp_path / "WhisperFlow-0.4.300-x86_64.AppImage"
+    img.write_bytes(b"old")
+    monkeypatch.setattr(updater, "_appimage_path", lambda: str(img))
+    data = b"\x7fELFNEW"
+    img.with_name(img.name + ".new").write_bytes(data)
+    update = updater._LinuxUpdate(
+        version="0.4.400", url="https://example/img",
+        sha256=hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr(updater, "_http_download",
+                        Mock(side_effect=AssertionError("fetched again")))
+    assert updater.fetch_update(update) is True
+    assert update.path == img.with_name(img.name + ".new")
+
+
+def test_installing_on_windows_hands_over_to_velopack(
+        monkeypatch, _clean_updater_state):
+    """The daemon is stopped first - its files are what gets replaced - and
+    Velopack waits for the settings window to leave before it starts."""
+    from whisper_flow import restart
+
+    calls = []
+    monkeypatch.setattr(restart, "stop_daemon",
+                        lambda: calls.append("stop") or True)
+    monkeypatch.setattr(restart, "start_daemon",
+                        lambda: calls.append("start") or True)
+    manager = Mock()
+    monkeypatch.setattr(updater, "_manager", lambda: manager)
+    update = Mock(target_full_release=Mock(version="0.9.0"))
+
+    ok, _ = updater.install_update(update)
+
+    assert ok
+    assert calls == ["stop"]
+    manager.wait_exit_then_apply_updates.assert_called_once_with(
+        update, silent=True, restart=True)
+
+
+def test_a_failed_windows_install_brings_the_app_back(
+        monkeypatch, _clean_updater_state):
+    from whisper_flow import restart
+
+    calls = []
+    monkeypatch.setattr(restart, "stop_daemon",
+                        lambda: calls.append("stop") or True)
+    monkeypatch.setattr(restart, "start_daemon",
+                        lambda: calls.append("start") or True)
+    manager = Mock()
+    manager.wait_exit_then_apply_updates.side_effect = OSError("no updater")
+    monkeypatch.setattr(updater, "_manager", lambda: manager)
+
+    ok, detail = updater.install_update(
+        Mock(target_full_release=Mock(version="0.9.0")))
+
+    assert not ok
+    assert "0.9.0" in detail
+    assert calls == ["stop", "start"]
+
+
+def test_installing_an_appimage_swaps_it_and_restarts_the_app(
+        monkeypatch, tmp_path, _clean_updater_state):
+    from whisper_flow import restart
+
+    img = tmp_path / "WhisperFlow-0.4.300-x86_64.AppImage"
+    img.write_bytes(b"\x7fELFOLD")
+    new = img.with_name(img.name + ".new")
+    new.write_bytes(b"\x7fELFNEW")
+    monkeypatch.setattr(updater, "_appimage_path", lambda: str(img))
+    restarted = []
+    monkeypatch.setattr(restart, "restart_daemon",
+                        lambda: restarted.append(True) or (True, "ok"))
+    update = updater._LinuxUpdate(version="0.4.400", url="u", sha256="x")
+    update.path = new
+
+    ok, _ = updater.install_update(update)
+
+    assert ok
+    assert img.read_bytes() == b"\x7fELFNEW"
+    assert img.with_name(img.name + ".old").read_bytes() == b"\x7fELFOLD"
+    assert restarted == [True]

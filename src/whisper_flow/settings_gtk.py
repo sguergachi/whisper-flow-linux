@@ -109,7 +109,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 _mark("gtk imported")
 
 from . import (envfile, restart, settings_def,  # noqa: E402
-               settings_single, wayland_blur)
+               settings_single, updater, wayland_blur)
 from .backend import GPU_MODELS, LocalBackend  # noqa: E402
 from .config import Config, reload_config  # noqa: E402
 from .logging import log, set_logging_enabled  # noqa: E402
@@ -1344,9 +1344,12 @@ class _ProgressRing(Gtk.DrawingArea):
 
     SIZE = 18
 
-    def __init__(self):
+    def __init__(self, stop: bool = True):
         super().__init__()
         self._fraction = 0.0
+        # Without the square where there is nothing to stop: an update's
+        # download is one the user cannot take back half-way.
+        self._stop = stop
         self.set_content_width(self.SIZE)
         self.set_content_height(self.SIZE)
         self.set_halign(Gtk.Align.CENTER)
@@ -1384,6 +1387,8 @@ class _ProgressRing(Gtk.DrawingArea):
             start = -math.pi / 2
             cr.arc(cx, cy, radius, start, start + 2 * math.pi * area._fraction)
             cr.stroke()
+        if not area._stop:
+            return
         side = 6.0
         cr.set_source_rgba(r, g, b, 0.95)
         cr.rectangle(cx - side / 2, cy - side / 2, side, side)
@@ -1681,6 +1686,11 @@ class SettingsWindow(Adw.ApplicationWindow):
             return False
         if not self.get_visible() and not self._working:
             self._reload_from_disk()
+            # Built at login, shown hours later: the app may have fetched a
+            # release in between.
+            row = getattr(self, "_update_row", None)
+            if row is not None and row.get_visible():
+                self._look_for_downloaded_update()
         self._raise_to_front()
         # Map re-applies acrylic; also nudge once on idle so a window that
         # was already mapped still gets a fresh composition attribute after
@@ -2207,7 +2217,182 @@ class SettingsWindow(Adw.ApplicationWindow):
         copy.connect("clicked", lambda *_: self._copy_version())
         self._version_row.add_suffix(copy)
         group.add(self._version_row)
+        group.add(self._build_update_row())
         return group
+
+    # --------------------------------------------------------------- updates
+    # One row under Version. Its value says where the update stands, and its
+    # slot holds the one thing to do about it: check, watch the download,
+    # restart into it. One click checks and, if there is something newer,
+    # downloads it - nobody checks for an update they do not want.
+
+    _UPDATE_STATES = ("check", "working", "progress", "install")
+
+    def _build_update_row(self) -> Adw.ActionRow:
+        row = Adw.ActionRow(title="Updates")
+        self._update_label = Gtk.Label(valign=Gtk.Align.CENTER)
+        self._update_label.add_css_class("row-value")
+        row.add_suffix(self._update_label)
+
+        slot = Gtk.Stack()
+        slot.add_css_class("row-slot")
+        slot.set_hhomogeneous(True)
+        slot.set_vhomogeneous(True)
+        slot.set_valign(Gtk.Align.CENTER)
+        slot.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        slot.set_transition_duration(SLOT_FADE_MS)
+
+        def action(icon: str, tip: str, handler, live: bool = False):
+            button = Gtk.Button(icon_name=icon, tooltip_text=tip)
+            button.add_css_class("flat")
+            button.add_css_class("circular")
+            button.add_css_class("row-action")
+            if live:
+                button.add_css_class("model-stop")    # full white: act on me
+            button.set_valign(Gtk.Align.CENTER)
+            button.set_halign(Gtk.Align.CENTER)
+            button.update_property([Gtk.AccessibleProperty.LABEL], [tip])
+            button.connect("clicked", lambda *_: handler())
+            return button
+
+        # The icons this window already draws, and for what they already
+        # mean: a model row's download, the Status row's restart. An update
+        # icon of its own is not in every theme - Breeze drew the
+        # broken-image glyph in its place.
+        self._update_check_button = action(
+            "folder-download-symbolic", "Check for updates",
+            self._on_check_updates)
+        slot.add_named(self._update_check_button, "check")
+        if hasattr(Adw, "Spinner"):
+            spinner = Adw.Spinner()
+        else:
+            spinner = Gtk.Spinner(spinning=True)
+        spinner.set_size_request(16, 16)
+        spinner.set_valign(Gtk.Align.CENTER)
+        spinner.set_halign(Gtk.Align.CENTER)
+        slot.add_named(spinner, "working")
+        self._update_ring = _ProgressRing(stop=False)
+        slot.add_named(self._update_ring, "progress")
+        self._update_install_button = action(
+            "view-refresh-symbolic", "Restart to update",
+            self._on_install_update, live=True)
+        slot.add_named(self._update_install_button, "install")
+        row.add_suffix(slot)
+
+        self._update_slot, self._update_row = slot, row
+        self._update = None
+        self._update_busy = False
+        self._update_percent = -1
+        # A build that cannot update itself (a source checkout) has nothing
+        # to offer here, and a row that can only say so is noise.
+        row.set_visible(updater.available())
+        self._set_update_state("check", "")
+        return row
+
+    def _set_update_state(self, slot: str, text: str) -> None:
+        self._update_slot.set_visible_child_name(slot)
+        self._update_label.set_text(text)
+        self._update_row.set_tooltip_text(None)
+
+    def _look_for_downloaded_update(self) -> None:
+        """Offer the restart if the app already fetched an update.
+
+        The daemon downloads new releases in the background; a window opened
+        afterwards that only offered "check" would fetch it a second time.
+        """
+        def done(ok, update):
+            if not ok or not update or self._update_busy or self._update:
+                return
+            self._update = update
+            self._set_update_state(
+                "install", f"{updater.version_of(update)} is ready")
+        _run_in_background("update-pending", updater.downloaded_update, done)
+
+    def _on_check_updates(self) -> None:
+        if self._update_busy:
+            return
+        self._update_busy = True
+        self._set_update_state("working", "Checking…")
+
+        def done(ok, result):
+            status, update = result if ok else ("failed", None)
+            if status == "available":
+                self._download_update(update)
+                return
+            self._update_busy = False
+            if status == "current":
+                self._set_update_state("check", "Up to date")
+            elif status == "unavailable":
+                self._set_update_state("check", "Not available in this build")
+            else:
+                self._set_update_state("check", "Couldn't check")
+                self._update_row.set_tooltip_text(
+                    "No connection to the update server. Try again later")
+        _run_in_background("update-check", updater.find_update, done)
+
+    def _download_update(self, update) -> None:
+        version = updater.version_of(update)
+        self._update_percent = -1
+        self._update_ring.set_fraction(0.0)
+        self._set_update_state("progress", f"Downloading {version}")
+
+        def progress(fraction):
+            # Called on the download's thread; the label changes on GTK's.
+            percent = int(fraction * 100)
+            if percent != self._update_percent:
+                self._update_percent = percent
+                GLib.idle_add(self._show_update_progress, version, fraction)
+
+        def done(ok, landed):
+            self._update_busy = False
+            if ok and landed:
+                self._update = update
+                self._set_update_state("install", f"{version} is ready")
+                return
+            self._set_update_state("check", "Download failed")
+            self._update_row.set_tooltip_text(
+                f"{version} did not download. Check again to retry")
+        _run_in_background("update-download",
+                           lambda: updater.fetch_update(update, progress),
+                           done)
+
+    def _show_update_progress(self, version: str, fraction: float) -> bool:
+        if self._update_slot.get_visible_child_name() == "progress":
+            self._update_ring.set_fraction(fraction)
+            self._update_label.set_text(
+                f"Downloading {version} · {int(fraction * 100)}%")
+        return False
+
+    def _on_install_update(self) -> None:
+        """Stop the app, put the new build in place, start it, and leave.
+
+        Unsaved changes would go with this window, so they are settled first
+        rather than lost without a word.
+        """
+        update = self._update
+        if update is None or self._update_busy or self._working:
+            return
+        if self._dirty_revealer.get_reveal_child():
+            self._toast("Save or discard your changes first")
+            return
+        self._update_busy = True
+        version = updater.version_of(update)
+        self._set_update_state("working", "Restarting…")
+
+        def done(ok, result):
+            installed, detail = result if ok else (False, _format_error(result))
+            if installed:
+                # Long enough to read; then this window, still the old
+                # build, makes way for the new one.
+                self._toast(f"Updating to {version}…", progress=True)
+                GLib.timeout_add(700, _quit_settings, self)
+                return
+            self._update_busy = False
+            self._set_update_state("install", f"{version} is ready")
+            self._toast_error("Couldn't update", detail,
+                              on_retry=self._on_install_update)
+        _run_in_background("update-install",
+                           lambda: updater.install_update(update), done)
 
     def _copy_version(self) -> None:
         """Put the version on the clipboard, and say that it went there.

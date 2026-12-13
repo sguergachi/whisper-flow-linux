@@ -1105,6 +1105,70 @@ elif scenario == "win_sidebar_on_screen":
     # And never lighter than the page beside it.
     assert sum(unfocused["sidebar"]) <= sum(unfocused["page"]) + 24, (
         f"sidebar {unfocused['sidebar']} over page {unfocused['page']}")
+elif scenario == "updates":
+    # General > About: one click checks and downloads, the next restarts
+    # into the new build - and never over changes nobody has saved.
+    up = settings_gtk.updater
+    assert not w._update_row.get_visible() or up.available(), (
+        "a build that cannot update itself offered to")
+    w._update_row.set_visible(True)
+    slot = w._update_slot
+    up.version_of = lambda update: "9.9.9"
+
+    up.find_update = lambda: ("failed", None)
+    w._on_check_updates()
+    assert pump(lambda: w._update_label.get_text() == "Couldn't check")
+    assert slot.get_visible_child_name() == "check"
+
+    up.find_update = lambda: ("current", None)
+    w._on_check_updates()
+    assert pump(lambda: w._update_label.get_text() == "Up to date")
+
+    halfway = threading.Event()
+    finish = threading.Event()
+
+    def fetch(update, progress):
+        progress(0.42)
+        halfway.set()
+        finish.wait(10)
+        return True
+
+    up.find_update = lambda: ("available", "U")
+    up.fetch_update = fetch
+    w._on_check_updates()
+    assert pump(lambda: w._update_label.get_text()
+                == "Downloading 9.9.9 · 42%"), w._update_label.get_text()
+    assert slot.get_visible_child_name() == "progress"
+    assert abs(w._update_ring.get_fraction() - 0.42) < 1e-6
+    assert not w._update_ring._stop, "a download nobody can stop has a stop"
+    finish.set()
+    assert pump(lambda: slot.get_visible_child_name() == "install")
+    assert w._update_label.get_text() == "9.9.9 is ready"
+
+    installs, quits = [], []
+    up.install_update = lambda update: installs.append(update) or (True, "ok")
+    settings_gtk._quit_settings = lambda win: quits.append(win) or False
+
+    w._dirty_revealer.set_reveal_child(True)
+    w._on_install_update()
+    assert installs == [], "installed over unsaved changes"
+    assert w._last_toast_title == "Save or discard your changes first"
+    w._dirty_revealer.set_reveal_child(False)
+
+    w._on_install_update()
+    assert pump(lambda: quits == [w])
+    assert installs == ["U"]
+
+    # A failed install leaves the restart on offer, and says why.
+    up.install_update = lambda update: (False, "Couldn't install 9.9.9")
+    w._update_busy = False
+    reported = []
+    w._toast_error = lambda title, detail=None, on_retry=None: (
+        reported.append((title, detail)))
+    w._on_install_update()
+    assert pump(lambda: reported)
+    assert slot.get_visible_child_name() == "install"
+    assert reported[0][0] == "Couldn't update"
 elif scenario == "version":
     # The build, on screen, where someone writing a bug report can find it.
     # Nowhere in the window said which version it was.
@@ -1659,6 +1723,11 @@ def test_the_window_says_which_build_it_is(tmp_path):
     away from it, and the settings window is where people already go.
     """
     result = _run(tmp_path, "version")
+    assert "OK" in result.stdout, result.stderr
+
+
+def test_about_checks_for_updates_and_restarts_into_one(tmp_path):
+    result = _run(tmp_path, "updates")
     assert "OK" in result.stdout, result.stderr
 
 

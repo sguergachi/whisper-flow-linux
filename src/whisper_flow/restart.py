@@ -287,18 +287,7 @@ def _restart_daemon() -> tuple[bool, str]:
                 "starting a replacement anyway")
 
     try:
-        # CREATE_NO_WINDOW: a source checkout respawns python.exe; without
-        # this a Save-triggered restart flashes a console on Windows.
-        flags = 0
-        if sys.platform == "win32":
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-        subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            start_new_session=sys.platform != "win32",
-            creationflags=flags,
-        )
+        _spawn(cmd)
     except Exception as e:
         return False, f"could not start the daemon: {e}"
     # Popen succeeding only means a process started, not that the daemon
@@ -309,6 +298,51 @@ def _restart_daemon() -> tuple[bool, str]:
     return False, ("the daemon did not stay up after restart "
                    "(tray missing?) — launch WhisperFlow once by hand, "
                    "then use Copy log from its tray menu")
+
+
+def stop_daemon(timeout: float = 3.0) -> bool:
+    """Stop the running daemon and wait for it to go. False if none ran.
+
+    For an update: the new build cannot be put in place, or start, while
+    the old one holds its files and its single-instance lock.
+    """
+    pid = daemon_pid()
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 15)
+    except OSError as e:
+        log(f"[SETTINGS] could not signal daemon {pid}: {e}")
+        return False
+    if not _wait_for_exit(pid, timeout=timeout):
+        log(f"[SETTINGS] daemon {pid} still running after SIGTERM")
+    return True
+
+
+def _spawn(cmd: list[str]) -> None:
+    """Start `cmd` detached from this process, with no console."""
+    # CREATE_NO_WINDOW: a source checkout respawns python.exe; without
+    # this a Save-triggered restart flashes a console on Windows.
+    flags = 0
+    if sys.platform == "win32":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,
+        start_new_session=sys.platform != "win32",
+        creationflags=flags,
+    )
+
+
+def start_daemon() -> bool:
+    """Start a daemon, as after a stop that led nowhere. Never raises."""
+    try:
+        _spawn(respawn_command())
+        return True
+    except Exception as e:
+        log(f"[SETTINGS] could not start the daemon: {e}")
+        return False
 
 
 def _replacement_is_up(old_pid, timeout: float = 6.0) -> bool:

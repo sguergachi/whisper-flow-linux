@@ -292,3 +292,31 @@ def test_off_windows_a_dead_pid_in_the_file_names_no_daemon(tmp_path,
 def test_off_windows_the_pid_file_is_left_to_say(monkeypatch):
     monkeypatch.setattr(restart.sys, "platform", "linux")
     assert restart.daemon_mutex_held() is True
+
+
+def test_stopping_for_an_update_waits_for_the_daemon_to_go(monkeypatch):
+    monkeypatch.setattr(restart, "daemon_pid", lambda: 4321)
+    waited = []
+    monkeypatch.setattr(restart, "_wait_for_exit",
+                        lambda pid, timeout=10.0: waited.append(pid) or True)
+    kill = Mock()
+    monkeypatch.setattr(restart.os, "kill", kill)
+
+    assert restart.stop_daemon() is True
+    kill.assert_called_once_with(4321, 15)
+    assert waited == [4321]
+
+
+def test_stopping_with_no_daemon_running_does_nothing(monkeypatch):
+    monkeypatch.setattr(restart, "daemon_pid", lambda: None)
+    kill = Mock()
+    monkeypatch.setattr(restart.os, "kill", kill)
+    assert restart.stop_daemon() is False
+    kill.assert_not_called()
+
+
+def test_starting_after_a_failed_update_never_raises(monkeypatch):
+    monkeypatch.setattr(restart, "respawn_command", lambda: ["/nowhere"])
+    monkeypatch.setattr(restart.subprocess, "Popen",
+                        Mock(side_effect=OSError("gone")))
+    assert restart.start_daemon() is False

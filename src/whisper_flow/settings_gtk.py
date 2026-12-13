@@ -156,19 +156,20 @@ ACTION_ICONS = ("edit-copy-symbolic", "folder-download-symbolic",
 ICON_NAMES = tuple(SECTION_ICONS.values()) + STATUS_ICONS + ACTION_ICONS
 
 CSS = b"""
-/* Type. One family - the desktop's own UI font - at three sizes, three
-   weights and three inks, and nothing between them:
+/* Type. One family - the desktop's own UI font, at the size the desktop
+   sets it - and contrast at the ends rather than steps in the middle:
 
-     title   1.43em  600  -0.01em   the page's name
+     display 1.71em  700  -0.025em  the page's name
      body    1em     400            row names, values, the sidebar's pages
-     small   0.857em 400            the line under a row, the list's header
-                                    line, buttons, keycaps
+     small   0.857em 400            the line under a row, buttons, keycaps
+     label   0.857em 600  CAPS +0.06em   a group's name
 
-   600 is for headings (the page, a group, the app's name), 500 for what is
-   pressed (buttons, keycaps), 400 for everything read. Inks: #fafafa for
-   what is read first, #a1a1aa for what explains it, #71717a never for
-   text (under 4.5:1 at the small size). The pill's label is the small
-   size too: 12px against a 14px body. */
+   The page's name is big and heavy, the group names small, spaced
+   capitals: so the eye has a top and a bottom to the page, and the body
+   between them stays quiet. 700 for the page and the app's name, 600 for
+   a group, 500 for what is pressed (a model, a button, a keycap), 400 for
+   what is read. Inks: #fafafa for what is read first, #a1a1aa for what
+   explains it, #71717a never for text. */
 
 /* Monochrome. Near-black surfaces, hairline borders, white for the one
    thing to press; colour is kept for what needs it - a warning, and the
@@ -216,7 +217,7 @@ window.settings headerbar { box-shadow: none; }
     background-color: alpha(#ffffff, 0.10);
     color: #fafafa;
 }
-.sidebar-title { font-weight: 600; }
+.sidebar-title { font-weight: 700; }
 
 /* The page's column: close under the title bar, and room at its foot for
    the save bar to float over without covering the last row. */
@@ -225,21 +226,23 @@ preferencespage > scrolledwindow > viewport > clamp > box {
     margin-bottom: 88px;
 }
 
-/* Group titles: small, sentence case, muted but readable (about 7:1 on
-   the background, where 45% opacity was under the 4.5:1 floor). */
-preferencespage preferencesgroup > box > box.header label.heading,
-.model-header label.heading {
+/* Group titles: small spaced capitals, muted but readable (about 7:1 on
+   the background). A label over a card, not a line to read. */
+preferencespage preferencesgroup > box > box.header label.heading {
     font-size: 0.857em;
     font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
     color: #a1a1aa;
 }
 
 /* Except the first on each page, which is the page's name, and one line
    under it on what the page is for. */
 preferencespage preferencesgroup.page-header > box > box.header label.heading {
-    font-size: 1.43em;
-    font-weight: 600;
-    letter-spacing: -0.01em;
+    font-size: 1.71em;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    text-transform: none;
     color: #fafafa;
 }
 preferencespage preferencesgroup.page-header > box > box.header label.dimmed {
@@ -283,6 +286,7 @@ button.model-stop { color: #fafafa; }
 /* Two lines to a model: the name, and what to choose it by. Room for both
    without crowding, and the second line quieter than the first. */
 row.model-row { min-height: 64px; }
+row.model-row .title { font-weight: 500; }
 row.model-row .subtitle { color: #a1a1aa; opacity: 1; font-size: 0.857em; }
 row.model-row.not-installed .title { color: alpha(#fafafa, 0.78); }
 .model-meters { color: #fafafa; }
@@ -1612,7 +1616,6 @@ class SettingsWindow(Adw.ApplicationWindow):
         # be stale the moment the window changed size.
         self.set_resizable(False)
 
-        _windows_body_size()
         provider = Gtk.CssProvider()
         _load_css(provider, CSS)
         Gtk.StyleContext.add_provider_for_display(
@@ -4319,35 +4322,6 @@ def _command_loop(window: "SettingsWindow") -> None:
     # Asked on the main loop, because that is the thread that knows whether
     # anything is on screen.
     GLib.idle_add(_retire_if_unseen, window)
-
-
-_BODY_SIZED = False
-
-
-def _windows_body_size() -> None:
-    """Set Windows' text at Windows 11's body size, not its dialog size.
-
-    GTK takes the system message font on Windows: Segoe UI 9pt, 12px, the
-    size of a classic dialog. Windows 11's own apps set body text at 14px,
-    and so does every other platform this window runs on, so the whole
-    window read a step small there - its small size came out at 10px. The
-    font is scaled rather than replaced: 7/6 of whatever Windows says, so
-    a text size raised in Windows' accessibility settings is raised here too.
-    """
-    global _BODY_SIZED
-    if sys.platform != "win32" or _BODY_SIZED:
-        return
-    _BODY_SIZED = True              # once: a second call would compound it
-    try:
-        settings = Gtk.Settings.get_default()
-        name = settings.props.gtk_font_name or ""
-        family, _, size = name.rpartition(" ")
-        points = float(size)
-        if family and points > 0:
-            settings.props.gtk_font_name = f"{family} {points * 7 / 6:g}"
-            log(f"[SETTINGS] type: {name} -> {settings.props.gtk_font_name}")
-    except Exception as e:
-        log(f"[SETTINGS] could not size the type: {e}")
 
 
 def main() -> int:

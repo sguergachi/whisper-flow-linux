@@ -2029,10 +2029,13 @@ class HudWindow(Gtk.Window):
         # Opaque rim covering the blur region's staircase. The region is
         # built from rectangles and cannot be antialiased, so its curved ends
         # are ragged; this hides that boundary rather than leaving it on show.
-        self._outline(cr, 0, 0, w, pill_h)
-        cr.set_line_width(2 * EDGE_COVER)
-        cr.set_source_rgba(*MATERIAL_RGB, EDGE_COVER_ALPHA * a)
-        cr.stroke()
+        # Not over acrylic: DWM blurs the whole window, there is no staircase
+        # to hide, and the rim would only be a dark border inside the frost.
+        if self._style != "accent-acrylic":
+            self._outline(cr, 0, 0, w, pill_h)
+            cr.set_line_width(2 * EDGE_COVER)
+            cr.set_source_rgba(*MATERIAL_RGB, EDGE_COVER_ALPHA * a)
+            cr.stroke()
         cr.restore()
 
         # Solid and fully opaque: a translucent hairline picks up whatever is

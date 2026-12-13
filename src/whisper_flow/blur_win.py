@@ -58,6 +58,12 @@ ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
 # lays this over it, so this single number is the whole tint and nothing
 # else needs to add one.
 ACCENT_TINT_DARK = 0x99181614
+# The pill's own: #18181b, the colour every floating surface is drawn in,
+# at 88%. With the overlay's light tint on top that lands where the Linux
+# pill does - the same grey on both, with only a hint of frost through it.
+# The settings window keeps the lighter tint above; it is a window, not
+# something floating over the user's work.
+HUD_ACCENT_TINT = 0xE01B1818
 
 
 class _ACCENTPOLICY(ctypes.Structure):
@@ -211,7 +217,7 @@ def apply_window_style(hwnd: int) -> str | None:
     outside the pill are transparent because nothing is drawn there, with
     cairo's antialiasing intact rather than a region's hard cut. What the
     pill loses is the frost behind it; what it gains is being a pill. Its
-    own material, sheen, inner shadow and outline are all still drawn.
+    own material and hairline are still drawn.
 
     The name of what was applied comes back so the caller knows whether it
     still needs the window region: only when the alpha could not be enabled,
@@ -259,7 +265,7 @@ def apply_window_style(hwnd: int) -> str | None:
                 ctypes.c_void_p(hwnd), ctypes.byref(margins))
         except Exception:
             pass
-        if _apply_accent_acrylic(hwnd):
+        if _apply_accent_acrylic(hwnd, HUD_ACCENT_TINT):
             # DWM rounds the window, and that rounding is now the pill's
             # outline - there is nothing else shaping it.
             _set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND)

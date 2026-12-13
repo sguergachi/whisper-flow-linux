@@ -230,20 +230,31 @@ EDGE_COVER_ALPHA = 0.96
 # hairline, like every other surface that floats. They were a gloss on top
 # of the glass that made it read as a button.
 
-# In, it decelerates: it answers a key press, so it is moving the moment the
-# press lands and settles into place. Out, it accelerates away: it starts
-# leaving gently and is gone, quicker than it came, because nobody waits to
-# watch it go.
+# How the pill moves. Opacity and size are separate motions:
 #
-# Both read as motion only if the frames show it. A quartic ease-out over
-# 180ms, timed from the order rather than from the first frame, was measured
-# on Windows at 21% opacity on its first frame and 62% on its second - a
-# pop, not a fade - and its 96% start moved the pill's edges four pixels.
-# So the opacity curves are quadratic, the clock starts on the first frame
-# actually drawn, and the pill grows from 92% on a curve of its own.
-FADE_IN_MS = 240.0
+# Opacity is a fade on a clock. In, it decelerates (ease-out): the pill
+# answers a key press, so it is moving the moment the press lands. Out, it
+# accelerates away (ease-in): it starts leaving gently and is gone, quicker
+# than it came, because nobody waits to watch it go. The clock starts on the
+# first frame actually drawn - a quartic curve timed from the order was
+# measured on Windows at 62% opacity by its second frame, a pop. And a fade
+# starts from the opacity the pill has: caught halfway out by the next
+# press, it comes back from halfway rather than blinking to nothing.
+#
+# Size is a spring (hud_anim.spring_step), which keeps its velocity when its
+# target changes, so the same interruption bends the motion instead of
+# restarting it. It grows from 92%, and leaving only shrinks to 96%: an
+# exit is quieter than an entrance.
+FADE_IN_MS = 200.0
 FADE_OUT_MS = 160.0
-FADE_SCALE = 0.08    # grows from 92%: seen to arrive, not seen to zoom
+FADE_SCALE = 0.08    # 0 on the spring is 92%: seen to arrive, not to zoom
+EXIT_GROW = 0.5      # where the spring heads on the way out: 96%
+# When what the pill says changes while it is on screen - a label giving way
+# to a recording - the new content fades up inside the pill that stays.
+CONTENT_FADE_MS = 180.0
+# Listening to processing: the dot turns into the spinner and the bars take
+# the processing ink, as one crossfade of about 200ms rather than one frame.
+PROCESS_EASE = 0.16
 LEVEL_EASE = 0.30    # how fast a bar chases its target height
 RISK_EASE = 0.12     # how fast the wave colour chases noise risk (slower = less flicker)
 # While the daemon is still opening the microphone the pill is already up, but
@@ -358,18 +369,6 @@ def _ease(t: float) -> float:
     """Ease-out (quadratic): moving at once, settling into rest."""
     t = max(0.0, min(1.0, t))
     return 1.0 - (1.0 - t) ** 2
-
-
-def _ease_out_cubic(t: float) -> float:
-    """A firmer ease-out, for the growth: most of it is over early."""
-    t = max(0.0, min(1.0, t))
-    return 1.0 - (1.0 - t) ** 3
-
-
-def _ease_in(t: float) -> float:
-    """Ease-in (quadratic): leaving gently, then gone."""
-    t = max(0.0, min(1.0, t))
-    return t * t
 
 
 def _squircle_points(x, y, w, h, n=SQUIRCLE_N, cap=CAP_EXT, steps=SQUIRCLE_STEPS):
@@ -597,7 +596,11 @@ class HudWindow(Gtk.Window):
               f"{self._pos if self._pos else 'bottom-centre (default)'}", flush=True)
 
         self.alpha = 0.0
-        self.grow = 0.0
+        self.grow = 0.0             # the size spring: 0 is 92%, 1 full size
+        self.grow_v = 0.0
+        self.process_mix = 0.0      # 0 listening, 1 processing, between: both
+        self._content_t0 = None     # when the pill's content last changed
+        self._fade_in_from = 0.0
         self._fade_in_t0 = time.monotonic()
         self._fade_anchor = True   # restarted on the first frame drawn
         self._fade_out_t0 = None
@@ -693,6 +696,8 @@ class HudWindow(Gtk.Window):
         if not self._placed:
             self._placed = True
             self.alpha = 0.0
+            self._fade_in_from = 0.0
+            self.grow, self.grow_v = 0.0, 0.0
             self._fade_in_t0 = time.monotonic()
             self._fade_anchor = True   # restarted on the first frame drawn
         # Re-cut here too: at realize the surface has not been sized yet, so
@@ -1327,6 +1332,44 @@ class HudWindow(Gtk.Window):
         except OSError as e:
             print(f"[HUD] could not request cancel: {e}", flush=True)
 
+    def _start_fade_in(self):
+        """Bring the pill up from wherever it is.
+
+        Off screen, that is nothing: transparent, at 92%, still. On screen -
+        fading out after the last recording, or showing a label - it is
+        where it is: the fade starts from its opacity and the size spring
+        keeps its momentum, so a press in the middle of a fade-out turns the
+        pill round instead of blinking it away and back. Only what it says
+        changes, and that fades up inside it.
+        """
+        now = time.monotonic()
+        on_screen = (self.get_visible() and self._placed
+                     and getattr(self, "alpha", 0.0) > 0.01)
+        if on_screen:
+            self._fade_in_from = self.alpha
+            self._content_t0 = now
+        else:
+            self.alpha = 0.0
+            self._fade_in_from = 0.0
+            self.grow, self.grow_v = 0.0, 0.0
+            self._content_t0 = None
+            self.process_mix = 1.0 if self.processing else 0.0
+        self._fade_in_t0 = now
+        # A pill already on screen is already drawing: its fade runs from
+        # now. One coming up waits for the first frame anyone can see.
+        self._fade_anchor = not on_screen
+        self._fade_out_t0 = None
+
+    def _content_mix(self, now: float) -> float:
+        """How far the pill's current content has faded up, 0 to 1."""
+        if self._content_t0 is None:
+            return 1.0
+        t = (now - self._content_t0) * 1000.0 / CONTENT_FADE_MS
+        if t >= 1.0:
+            self._content_t0 = None
+            return 1.0
+        return _ease(t)
+
     def begin_processing(self):
         """Recording is over; keep the pill up while the words are worked out.
 
@@ -1363,10 +1406,7 @@ class HudWindow(Gtk.Window):
         self.processing = False
         self.stop_button = False
         self.start = time.monotonic()
-        self.alpha = 0.0
-        self._fade_in_t0 = time.monotonic()
-        self._fade_anchor = True   # restarted on the first frame drawn
-        self._fade_out_t0 = None
+        self._start_fade_in()
         self._quitting = False
         self._window_resize()
         self._apply_position()
@@ -1458,10 +1498,7 @@ class HudWindow(Gtk.Window):
             self.noise_risk = 0.0
         self.shown_risk = 0.0
         self.start = time.monotonic()
-        self.alpha = 0.0
-        self._fade_in_t0 = time.monotonic()
-        self._fade_anchor = True   # restarted on the first frame drawn
-        self._fade_out_t0 = None
+        self._start_fade_in()
         self._quitting = False
         self._window_resize()
         self._apply_position()
@@ -1870,8 +1907,8 @@ class HudWindow(Gtk.Window):
                 self._fade_anchor = False
                 self._fade_in_t0 = now
             t = (now - self._fade_in_t0) * 1000.0 / FADE_IN_MS
-            self.alpha = _ease(t)
-            self.grow = _ease_out_cubic(t)
+            self.alpha = _anim.fade_in_alpha(self._fade_in_from, t)
+            grow_to, omega = 1.0, _anim.GROW_OMEGA
             # Only once the glass is opaque: the compositor blur cannot be
             # faded, so switching it while the pill is still translucent shows
             # a bare blurred patch with hard edges instead of a fade.
@@ -1879,10 +1916,19 @@ class HudWindow(Gtk.Window):
                 self._blur.set_active(True)
         else:
             t = (now - self._fade_out_t0) * 1000.0 / FADE_OUT_MS
-            self.alpha = self._fade_out_from * (1.0 - _ease_in(t))
-            self.grow = self.alpha
+            self.alpha = _anim.fade_out_alpha(self._fade_out_from, t)
+            grow_to, omega = EXIT_GROW, _anim.SHRINK_OMEGA
             if t >= 1.0:
                 self._after_fade_out()
+        self.grow, self.grow_v = _anim.spring_step(
+            self.grow, self.grow_v, grow_to, omega, dt)
+        if abs(grow_to - self.grow) < 1e-4 and abs(self.grow_v) < 1e-3:
+            # At rest exactly: full size is scale 1, which hit testing
+            # against unscaled coordinates relies on.
+            self.grow, self.grow_v = grow_to, 0.0
+        process_k = _per_frame(PROCESS_EASE, dt)
+        self.process_mix += ((1.0 if self.processing else 0.0)
+                             - self.process_mix) * process_k
         # Processing is past the microphone, whatever it was waiting on.
         dim_target = (WAITING_LIT if self.waiting and not self.processing
                       else 1.0)
@@ -2087,7 +2133,7 @@ class HudWindow(Gtk.Window):
         self._chrome_size = size
         return surface
 
-    def _draw_spinner(self, cr, mid, a):
+    def _draw_spinner(self, cr, mid, a, size=1.0):
         """A turning arc where the recording dot was.
 
         Same place, same size envelope, so the pill does not appear to
@@ -2095,7 +2141,7 @@ class HudWindow(Gtk.Window):
         spot changes what it is doing.
         """
         t = time.monotonic() - self._processing_t0
-        radius = DOT_R * PROCESS_RING_R
+        radius = DOT_R * PROCESS_RING_R * size
         cr.set_line_cap(cairo.LINE_CAP_ROUND)
         cr.set_line_width(1.8 * SIZE_SCALE)
 
@@ -2140,7 +2186,7 @@ class HudWindow(Gtk.Window):
         # About the pill's centre, not the window's: with the stop tab
         # hanging below, the window's centre is lower and the pill would
         # drift upward as it grew.
-        grow = a if a >= 0.999 else getattr(self, "grow", a)
+        grow = getattr(self, "grow", a)
         scale = 1.0 - FADE_SCALE * (1.0 - grow)
         cr.save()
         cr.translate(w / 2.0, mid)
@@ -2171,30 +2217,38 @@ class HudWindow(Gtk.Window):
 
         # A text label owns the whole capsule while it is up: words
         # instead of the waveform, in the same glass.
+        # What the pill says fades up inside it when it changes on screen.
+        content = (self._content_mix(time.monotonic())
+                   if hasattr(self, "_content_t0") else 1.0)
         if self.toast_text is not None:
-            self._draw_toast_text(cr, w, mid, a)
+            self._draw_toast_text(cr, w, mid, a * content)
             cr.restore()
             return
+        a *= content
 
         # How lit the dot and bars are: dim until the microphone is live.
         lit = self.ready_mix
+        # Listening to processing, as a crossfade: 0 is the dot and the
+        # noise ink, 1 the spinner and the processing ink.
+        mix = getattr(self, "process_mix",
+                      1.0 if self.processing else 0.0)
         # Live recording: wave + dot tint by noise / transcription risk
         # (white → amber → red). Processing sweeps in the secondary ink.
-        if self.processing:
-            wave_rgb = PROCESS_RGB
-        else:
-            wave_rgb = _anim.risk_rgb(self.shown_risk)
+        risk_rgb = _anim.risk_rgb(self.shown_risk)
+        wave_rgb = tuple(r + (p - r) * mix
+                         for r, p in zip(risk_rgb, PROCESS_RGB))
 
-        if self.processing:
-            self._draw_spinner(cr, mid, a)
-        else:
+        if mix > 0.001:
+            self._draw_spinner(cr, mid, a * mix, 0.6 + 0.4 * mix)
+        if mix < 0.999:
             elapsed = time.monotonic() - self.start
             breathe = 0.62 + 0.38 * (0.5 + 0.5 * math.sin(elapsed * 3.0))
             # Dot follows the same risk colour so the whole pill reads one
             # status, not white bars next to a forever-red mic. No halo
-            # round it: a glow is a soft shadow by another name.
-            cr.set_source_rgba(*wave_rgb, breathe * a * lit)
-            cr.arc(DOT_X, mid, DOT_R, 0, 2 * math.pi)
+            # round it: a glow is a soft shadow by another name. It shrinks
+            # into the spinner's centre as the spinner opens round it.
+            cr.set_source_rgba(*risk_rgb, breathe * a * lit * (1.0 - mix))
+            cr.arc(DOT_X, mid, DOT_R * (1.0 - 0.5 * mix), 0, 2 * math.pi)
             cr.fill()
 
         # Bars as round-capped strokes rather than filled rounded rects.

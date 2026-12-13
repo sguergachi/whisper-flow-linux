@@ -174,3 +174,54 @@ def sweep(elapsed: float, bars: int) -> list[float]:
 def spinner_angle(elapsed: float) -> float:
     """Where the lit arc starts, in radians, at `elapsed` seconds."""
     return elapsed * SPIN_HZ * 2.0 * math.pi
+
+
+# --- The pill's own motion --------------------------------------------------
+# Its size moves on a spring, not on a curve from a clock. A curve knows
+# where it started and when; interrupted - a press while the pill is still
+# leaving - it can only restart, and the pill blinks. A spring knows only
+# where it is and how fast it is going, so a new target bends the motion
+# already under way. Critically damped: it settles as fast as a spring can
+# without passing its target, because a bounce on a pill that answers a key
+# press is a toy, and passing full size would also clip it against the edge
+# of its own window.
+GROW_OMEGA = 26.0        # rad/s: about 95% of the way in 180ms
+SHRINK_OMEGA = 34.0      # leaving is quicker than arriving
+SPRING_STEP_S = 1 / 240  # sub-step, so a slow frame cannot destabilise it
+
+
+def spring_step(position: float, velocity: float, target: float,
+                omega: float, dt: float) -> tuple[float, float]:
+    """Advance a critically damped spring by `dt` seconds.
+
+    Semi-implicit Euler in sub-steps of at most SPRING_STEP_S: stable for
+    any frame length, and close enough to the closed form that the motion
+    does not depend on the display's refresh rate.
+    """
+    remaining = max(0.0, float(dt))
+    while remaining > 1e-9:
+        step = min(SPRING_STEP_S, remaining)
+        accel = omega * omega * (target - position) - 2.0 * omega * velocity
+        velocity += accel * step
+        position += velocity * step
+        remaining -= step
+    return position, velocity
+
+
+def fade_in_alpha(start: float, t: float) -> float:
+    """Opacity `t` of the way into a fade-in that began at `start`.
+
+    Ease-out (quadratic), from wherever it was: a pill caught halfway out
+    comes back from halfway, not from nothing.
+    """
+    t = min(1.0, max(0.0, t))
+    return start + (1.0 - start) * (1.0 - (1.0 - t) ** 2)
+
+
+def fade_out_alpha(start: float, t: float) -> float:
+    """Opacity `t` of the way into a fade-out that began at `start`.
+
+    Ease-in (quadratic): it starts leaving gently, then is gone.
+    """
+    t = min(1.0, max(0.0, t))
+    return start * (1.0 - t * t)

@@ -723,3 +723,52 @@ def test_the_resident_overlay_survives_a_disk_that_will_not_take_its_log(
                side_effect=OSError("disk full")):
         assert overlay._resident_process() is None
         overlay.processing("")           # must not raise
+
+
+def test_the_pill_grows_on_a_spring_that_never_overshoots():
+    """Critically damped: it arrives quickly and never passes full size,
+    which would clip the pill against the edge of its own window."""
+    x, v = 0.0, 0.0
+    peak, t, arrived = 0.0, 0.0, None
+    while t < 1.0:
+        x, v = hud_anim.spring_step(x, v, 1.0, hud_anim.GROW_OMEGA, 1 / 60)
+        t += 1 / 60
+        peak = max(peak, x)
+        if arrived is None and x >= 0.95:
+            arrived = t
+    assert peak <= 1.0 + 1e-6, f"overshot to {peak}"
+    assert arrived is not None and 0.12 <= arrived <= 0.25, arrived
+
+
+def test_the_spring_does_not_care_about_the_refresh_rate():
+    def run(hz):
+        x, v = 0.0, 0.0
+        for _ in range(int(0.15 * hz)):
+            x, v = hud_anim.spring_step(x, v, 1.0, hud_anim.GROW_OMEGA, 1 / hz)
+        return x
+    assert abs(run(60) - run(144)) < 0.02
+    # A frame that took a quarter of a second still lands, not explodes.
+    x, _ = hud_anim.spring_step(0.0, 0.0, 1.0, hud_anim.GROW_OMEGA, 0.25)
+    assert 0.9 <= x <= 1.0
+
+
+def test_an_interrupted_spring_bends_rather_than_restarts():
+    """Heading out, then told to come back: it slows, turns and returns,
+    without jumping to where a fresh start would put it."""
+    x, v = 1.0, 0.0
+    for _ in range(4):
+        x, v = hud_anim.spring_step(x, v, 0.5, hud_anim.SHRINK_OMEGA, 1 / 60)
+    assert v < 0
+    before = x
+    x, v = hud_anim.spring_step(x, v, 1.0, hud_anim.GROW_OMEGA, 1 / 60)
+    assert abs(x - before) < 0.05, "the new target made it jump"
+
+
+def test_fades_pick_up_from_where_they_are():
+    assert hud_anim.fade_in_alpha(0.0, 0.0) == 0.0
+    assert hud_anim.fade_in_alpha(0.4, 0.0) == 0.4
+    assert hud_anim.fade_in_alpha(0.4, 1.0) == 1.0
+    # Ease-out in: most of the change early. Ease-in out: most of it late.
+    assert hud_anim.fade_in_alpha(0.0, 0.25) > 0.4
+    assert hud_anim.fade_out_alpha(1.0, 0.25) > 0.9
+    assert hud_anim.fade_out_alpha(0.6, 1.0) == 0.0

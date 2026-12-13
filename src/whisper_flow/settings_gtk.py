@@ -126,6 +126,7 @@ SLOT_FADE_MS = 150
 # the 32px slot, the gap between a row's suffixes and the row's own end
 # padding. The column captions in the list's header stop this far short of
 # its edge, which puts each caption over its column of meters.
+SIDEBAR_WIDTH = 164
 MODEL_SLOT_TRAIL = 32 + 6 + 12 + 2   # and the list's 1px border, twice
 # The save bar comes up over 220ms and goes in 150: an exit is quicker than
 # an entrance. Gone at once when the keyboard put it away (Ctrl+S, Esc).
@@ -1906,8 +1907,11 @@ class SettingsWindow(Adw.ApplicationWindow):
         split.set_collapsed(False)
         split.set_enable_hide_gesture(False)
         split.set_enable_show_gesture(False)
-        split.set_min_sidebar_width(210)
-        split.set_max_sidebar_width(210)
+        # Sized to what it holds - the app's name and four one-word pages -
+        # with room to breathe, not to a quarter of the window. At 210 more
+        # than a third of it was empty, and the pages paid for it.
+        split.set_min_sidebar_width(SIDEBAR_WIDTH)
+        split.set_max_sidebar_width(SIDEBAR_WIDTH)
         self._toasts.set_child(split)
 
         # ------------------------------------------------------- sidebar

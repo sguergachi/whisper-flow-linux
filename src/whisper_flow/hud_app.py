@@ -230,13 +230,20 @@ EDGE_COVER_ALPHA = 0.96
 # hairline, like every other surface that floats. They were a gloss on top
 # of the glass that made it read as a button.
 
-# In fast and out faster. The pill answers a key press, so it eases *out* -
-# all of its movement up front, where the press is - rather than creeping
-# off the line the way an ease-in-out does. Leaving is quicker than
-# arriving: nobody waits to watch it go.
-FADE_IN_MS = 180.0
-FADE_OUT_MS = 130.0
-FADE_SCALE = 0.04    # grows from 96%: enough to feel it arrive, not to see it zoom
+# In, it decelerates: it answers a key press, so it is moving the moment the
+# press lands and settles into place. Out, it accelerates away: it starts
+# leaving gently and is gone, quicker than it came, because nobody waits to
+# watch it go.
+#
+# Both read as motion only if the frames show it. A quartic ease-out over
+# 180ms, timed from the order rather than from the first frame, was measured
+# on Windows at 21% opacity on its first frame and 62% on its second - a
+# pop, not a fade - and its 96% start moved the pill's edges four pixels.
+# So the opacity curves are quadratic, the clock starts on the first frame
+# actually drawn, and the pill grows from 92% on a curve of its own.
+FADE_IN_MS = 240.0
+FADE_OUT_MS = 160.0
+FADE_SCALE = 0.08    # grows from 92%: seen to arrive, not seen to zoom
 LEVEL_EASE = 0.30    # how fast a bar chases its target height
 RISK_EASE = 0.12     # how fast the wave colour chases noise risk (slower = less flicker)
 # While the daemon is still opening the microphone the pill is already up, but
@@ -348,9 +355,21 @@ def _unix_signal_add(sig, callback):
 
 
 def _ease(t: float) -> float:
-    """Ease-out (quartic): fast off the mark, settling into rest."""
+    """Ease-out (quadratic): moving at once, settling into rest."""
     t = max(0.0, min(1.0, t))
-    return 1.0 - (1.0 - t) ** 4
+    return 1.0 - (1.0 - t) ** 2
+
+
+def _ease_out_cubic(t: float) -> float:
+    """A firmer ease-out, for the growth: most of it is over early."""
+    t = max(0.0, min(1.0, t))
+    return 1.0 - (1.0 - t) ** 3
+
+
+def _ease_in(t: float) -> float:
+    """Ease-in (quadratic): leaving gently, then gone."""
+    t = max(0.0, min(1.0, t))
+    return t * t
 
 
 def _squircle_points(x, y, w, h, n=SQUIRCLE_N, cap=CAP_EXT, steps=SQUIRCLE_STEPS):
@@ -578,7 +597,9 @@ class HudWindow(Gtk.Window):
               f"{self._pos if self._pos else 'bottom-centre (default)'}", flush=True)
 
         self.alpha = 0.0
+        self.grow = 0.0
         self._fade_in_t0 = time.monotonic()
+        self._fade_anchor = True   # restarted on the first frame drawn
         self._fade_out_t0 = None
         self._fade_out_from = 1.0
         # Windows places the window itself on map and we move it afterwards;
@@ -673,6 +694,7 @@ class HudWindow(Gtk.Window):
             self._placed = True
             self.alpha = 0.0
             self._fade_in_t0 = time.monotonic()
+            self._fade_anchor = True   # restarted on the first frame drawn
         # Re-cut here too: at realize the surface has not been sized yet, so
         # the region built there is against a provisional rectangle.
         self._apply_shape_win32()
@@ -1343,6 +1365,7 @@ class HudWindow(Gtk.Window):
         self.start = time.monotonic()
         self.alpha = 0.0
         self._fade_in_t0 = time.monotonic()
+        self._fade_anchor = True   # restarted on the first frame drawn
         self._fade_out_t0 = None
         self._quitting = False
         self._window_resize()
@@ -1437,6 +1460,7 @@ class HudWindow(Gtk.Window):
         self.start = time.monotonic()
         self.alpha = 0.0
         self._fade_in_t0 = time.monotonic()
+        self._fade_anchor = True   # restarted on the first frame drawn
         self._fade_out_t0 = None
         self._quitting = False
         self._window_resize()
@@ -1839,7 +1863,15 @@ class HudWindow(Gtk.Window):
             return True         # mapped, but not yet moved where it belongs
         now = time.monotonic()
         if self._fade_out_t0 is None:
-            self.alpha = _ease((now - self._fade_in_t0) * 1000.0 / FADE_IN_MS)
+            if getattr(self, "_fade_anchor", False):
+                # The fade runs from the first frame anyone can see, not from
+                # the order: a window takes a frame or two to come up, and a
+                # clock started before it spends the fade's opening offscreen.
+                self._fade_anchor = False
+                self._fade_in_t0 = now
+            t = (now - self._fade_in_t0) * 1000.0 / FADE_IN_MS
+            self.alpha = _ease(t)
+            self.grow = _ease_out_cubic(t)
             # Only once the glass is opaque: the compositor blur cannot be
             # faded, so switching it while the pill is still translucent shows
             # a bare blurred patch with hard edges instead of a fade.
@@ -1847,7 +1879,8 @@ class HudWindow(Gtk.Window):
                 self._blur.set_active(True)
         else:
             t = (now - self._fade_out_t0) * 1000.0 / FADE_OUT_MS
-            self.alpha = self._fade_out_from * (1.0 - _ease(t))
+            self.alpha = self._fade_out_from * (1.0 - _ease_in(t))
+            self.grow = self.alpha
             if t >= 1.0:
                 self._after_fade_out()
         # Processing is past the microphone, whatever it was waiting on.
@@ -2101,14 +2134,14 @@ class HudWindow(Gtk.Window):
 
         cr.set_antialias(cairo.ANTIALIAS_BEST)
 
-        # Scale with the fade, about the centre, driven off the same eased
-        # alpha so the two cannot drift apart. Exactly 1 at rest, so hit
+        # Scale with the fade, about the centre. Exactly 1 at rest, so hit
         # testing against unscaled widget coordinates stays correct. Applied
         # after the clear, which must cover the whole surface untransformed.
         # About the pill's centre, not the window's: with the stop tab
         # hanging below, the window's centre is lower and the pill would
         # drift upward as it grew.
-        scale = 1.0 - FADE_SCALE * (1.0 - a)
+        grow = a if a >= 0.999 else getattr(self, "grow", a)
+        scale = 1.0 - FADE_SCALE * (1.0 - grow)
         cr.save()
         cr.translate(w / 2.0, mid)
         cr.scale(scale, scale)

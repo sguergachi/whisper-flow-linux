@@ -56,7 +56,7 @@ class TestWhisperFlow:
             mock_transcription_class.return_value = mock_transcription
 
             # Create app and test
-            app = WhisperFlow(mode="command")
+            app = WhisperFlow(mode="auto_transcribe")
             stop_event = Mock()
 
             result = app.run_voice_flow_push_to_talk_daemon("ctrl+shift+t", stop_event)
@@ -193,7 +193,7 @@ class TestWhisperFlow:
             mock_transcription.transcribe_audio.return_value = "Test transcript"
             mock_transcription_class.return_value = mock_transcription
 
-            app = WhisperFlow(mode="command")
+            app = WhisperFlow(mode="auto_transcribe")
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_file:
                 tmp_file.write(b"fake audio data")
                 tmp_file.flush()

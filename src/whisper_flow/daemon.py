@@ -36,16 +36,13 @@ from .version import build_version
 
 
 def _keys(value: str) -> str:
-    """A shortcut as the keys say it on the keyboard: Ctrl+Alt+Space."""
+    """A shortcut as the keys say it on the keyboard: Ctrl+Super+Alt."""
     return "+".join(hotkey_caps(value, windows=sys.platform == "win32")) or "Not set"
 
 
 # Modes driven by holding a hotkey down; they cannot be deferred and replayed.
-# Only plain push-to-talk. Auto-transcribe and command are single-press:
-# speak until silence. Command used to be a held chord of pure modifiers
-# (super+shift+alt); releasing them ended the recording in the same gesture
-# that started it, so every tap produced a clip too short to keep - which
-# looked exactly like "command does nothing".
+# Only plain push-to-talk. Auto-transcribe is single-press: speak until
+# silence.
 PUSH_TO_TALK_MODES = ("transcribe",)
 
 # How long a Settings tray click suppresses the next one. Opening the tool
@@ -279,7 +276,6 @@ class WhisperFlowDaemon:
         log("[DAEMON] Creating WhisperFlow instances...")
         self.transcribe_app = WhisperFlow(config_dir, "transcribe")
         self.auto_transcribe_app = WhisperFlow(config_dir, "auto_transcribe")
-        self.command_app = WhisperFlow(config_dir, "command")
 
         log("[DAEMON] WhisperFlowDaemon initialization complete")
 
@@ -542,8 +538,6 @@ class WhisperFlowDaemon:
             pystray.MenuItem(f"Whisper Flow {build_version()}", None,
                              enabled=False),
             # Labels spell out how each key works: hold vs tap-then-silence.
-            # The spare auto key is not a third mode (command used to call a
-            # cloud model; now it is just a second hands-free binding).
             pystray.MenuItem(
                 f"Push to talk: {_keys(self.config.hotkey_transcribe)}",
                 None,
@@ -551,11 +545,6 @@ class WhisperFlowDaemon:
             ),
             pystray.MenuItem(
                 f"Auto-transcribe: {_keys(self.config.hotkey_auto_transcribe)}",
-                None,
-                enabled=False,
-            ),
-            pystray.MenuItem(
-                f"Auto-transcribe (2nd): {_keys(self.config.hotkey_command)}",
                 None,
                 enabled=False,
             ),
@@ -621,15 +610,6 @@ class WhisperFlowDaemon:
                 description="Auto-stop transcription",
             )
 
-            # Register command hotkey (single press, stop on silence)
-            _register(
-                "command",
-                self.config.hotkey_command,
-                HotkeyMode.SINGLE_PRESS,
-                lambda: self._handle_hotkey_press("command"),
-                priority=2,  # Higher than transcribe since it has more keys
-                description="Single-press command dictation (stop on silence)",
-            )
             if refused:
                 log(f"[DAEMON] Refused broken hotkeys: {refused}")
                 self.notify("A shortcut needs a key besides Ctrl, Alt, Shift "
@@ -653,8 +633,7 @@ class WhisperFlowDaemon:
             # Let the paste path ask whether the active backend's shortcuts
             # are consumed by the compositor. Portal-consumed chords never
             # reach applications, so no Alt-menu repair must follow a paste.
-            for app in (self.transcribe_app, self.auto_transcribe_app,
-                        self.command_app):
+            for app in (self.transcribe_app, self.auto_transcribe_app):
                 try:
                     app.system_manager.hotkey_consumer = (
                         self.hotkey_manager.hotkeys_consumed)
@@ -704,8 +683,7 @@ class WhisperFlowDaemon:
         audio system and remembers its own device choice.
         """
         def work():
-            for app in (self.transcribe_app, self.auto_transcribe_app,
-                        self.command_app):
+            for app in (self.transcribe_app, self.auto_transcribe_app):
                 try:
                     app.audio_recorder.prime()
                 except Exception as e:
@@ -749,8 +727,7 @@ class WhisperFlowDaemon:
             time.sleep(self.MEETING_POLL_S)
 
     def _each_recorder(self, method: str) -> None:
-        for app in (self.transcribe_app, self.auto_transcribe_app,
-                    self.command_app):
+        for app in (self.transcribe_app, self.auto_transcribe_app):
             try:
                 getattr(app.audio_recorder, method)()
             except Exception as e:
@@ -797,14 +774,10 @@ class WhisperFlowDaemon:
         self._ptl = PressToListen()
         log(f"[DAEMON] Hotkey press received for mode: {mode}")
 
-        # Second tap of the same auto-stop mode ends the recording. Queuing
+        # A second tap of the auto shortcut ends the recording. Queuing
         # another pass looked like "it does nothing" - the first clip kept
         # listening for silence while the second sat in the queue.
-        if (
-            self.is_recording
-            and mode == self.current_mode
-            and mode in ("auto_transcribe", "command")
-        ):
+        if self.is_recording and self.current_mode == "auto_transcribe":
             log(f"[DAEMON] Second {mode} press - stopping recording")
             self.notify("Stopping…")
             self._stop_recording_if_active(mode)
@@ -1053,8 +1026,8 @@ class WhisperFlowDaemon:
             # behind it was on the path to both the pill and the microphone.
             self._warm_backend_for_recording()
 
-            if mode in ("auto_transcribe", "command"):
-                # The HUD shows a stop button for these modes; pressing it
+            if mode == "auto_transcribe":
+                # The HUD shows a stop button for this mode; pressing it
                 # ends the recording from the other side of the process
                 # boundary. It asks through a marker file, and this thread -
                 # which lives only as long as the recording does - watches
@@ -1126,9 +1099,9 @@ class WhisperFlowDaemon:
 
     @staticmethod
     def _hud_offers_stop(mode: str | None) -> bool:
-        """Whether this mode's overlay carries a stop button: the modes that
-        end on silence, which have no held key to let go of."""
-        return mode in ("auto_transcribe", "command")
+        """Whether this mode's overlay carries a stop button: the mode that
+        ends on silence, which has no held key to let go of."""
+        return mode == "auto_transcribe"
 
     def _prepare_hud_now(self, mode: str) -> None:
         """Put the pill up as the recording begins, before the mic is open.
@@ -1168,10 +1141,10 @@ class WhisperFlowDaemon:
             if ptl is not None:
                 ptl.mark("overlay")
                 ptl.report()
-        # Auto-stop modes have no held key to remind you they are live. One
+        # Auto-transcribe has no held key to remind you it is live. One
         # toast at mic-open is the "it heard the hotkey" signal when the
         # overlay is slow or missing.
-        if self.current_mode in ("auto_transcribe", "command"):
+        if self.current_mode == "auto_transcribe":
             try:
                 self.notify("Listening. Pause or tap again to finish.")
             except Exception:
@@ -1385,7 +1358,7 @@ class WhisperFlowDaemon:
             orig_transcribe = app.transcription_service.transcribe_audio
             app.transcription_service.transcribe_audio = self._healing_transcribe(app)
 
-            if mode in ("auto_transcribe", "command"):
+            if mode == "auto_transcribe":
                 # Single-press: record until silence (or Escape / max duration).
                 # Must show the HUD via on_ready - without it the user has no
                 # "speak now" signal and the mode looks dead.
@@ -1472,7 +1445,7 @@ class WhisperFlowDaemon:
                 # or Escape cancelled it. A failure report copies diagnostics
                 # over whatever the user had on the clipboard and says the
                 # recording failed.
-                if mode not in ("auto_transcribe", "command") and not discarded:
+                if mode != "auto_transcribe" and not discarded:
                     transcript = getattr(app, "_undelivered_transcript", None)
                     if isinstance(transcript, str) and transcript:
                         self._report_failure("Dictation failed",
@@ -1516,8 +1489,6 @@ class WhisperFlowDaemon:
             return self.transcribe_app
         if mode == "auto_transcribe":
             return self.auto_transcribe_app
-        if mode == "command":
-            return self.command_app
         return self.transcribe_app
 
     def cancel_recording(self):
@@ -2494,7 +2465,6 @@ class WhisperFlowDaemon:
             "",
             "Configuration",
             f"  transcribe hotkey : {self.config.hotkey_transcribe}",
-            f"  command hotkey    : {self.config.hotkey_command}",
             f"  auto hotkey       : {self.config.hotkey_auto_transcribe}",
             f"  whisper url       : {self.config.local_whisper_url or '(none)'}",
             f"  model             : {self.config.model_name}",
@@ -2669,8 +2639,7 @@ class WhisperFlowDaemon:
     def _use_backend_url(self, url: str) -> None:
         """Point every mode's transcription service at the running server."""
         self.config.local_whisper_url = url
-        for app in (self.transcribe_app, self.auto_transcribe_app,
-                    self.command_app):
+        for app in (self.transcribe_app, self.auto_transcribe_app):
             app.config.local_whisper_url = url
             app.transcription_service.local_url = url.rstrip("/")
             app.transcription_service.resident_backend = (
@@ -2811,7 +2780,6 @@ class WhisperFlowDaemon:
 Hotkeys:
 • {self.config.hotkey_transcribe} - Push to talk (hold, release to paste)
 • {self.config.hotkey_auto_transcribe} - Auto-transcribe (tap, stop on silence)
-• {self.config.hotkey_command} - Auto-transcribe 2nd (same as auto)
 • Escape - Cancel recording
 
 Status: {"Recording" if self.is_recording else "Idle"}
@@ -3276,8 +3244,7 @@ Use 'whisper-flow stop' to exit daemon
         try:
             if self._capture_hardware_changed():
                 recorders = [app.audio_recorder for app in (
-                    self.transcribe_app, self.auto_transcribe_app,
-                    self.command_app)]
+                    self.transcribe_app, self.auto_transcribe_app)]
                 if audio_module.rescan_capture_hardware(recorders):
                     # Hot again, for the new enumeration.
                     self.prewarm_microphone()
@@ -3309,8 +3276,7 @@ Use 'whisper-flow stop' to exit daemon
         self._last_mic_signature = signature
         _, old_default, _ = last
         _, new_default, _ = signature
-        for app in (self.transcribe_app, self.auto_transcribe_app,
-                    self.command_app):
+        for app in (self.transcribe_app, self.auto_transcribe_app):
             try:
                 app.audio_recorder.drop_warm_stream()
             except Exception:

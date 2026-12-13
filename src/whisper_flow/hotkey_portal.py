@@ -589,7 +589,6 @@ class PortalHotkeyListener:
         return {
             "transcribe": "Push-to-talk transcription (hold to dictate)",
             "auto_transcribe": "Auto-stop transcription (speak, pause to finish)",
-            "command": "Command dictation (speak, pause to finish)",
         }.get(name, name)
 
     def _on_response(self, io, plan, state, path, response, results):

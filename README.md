@@ -168,13 +168,12 @@ cd whisper-flow-linux
 
 ### Global Hotkeys
 
-Two behaviours, three shortcuts (the third is a spare of the second):
+Two behaviours, two shortcuts:
 
 | Shortcut | Default | How it works |
 |---|---|---|
 | **Push to talk** | `Super+Alt` | Hold while speaking. Release to stop and paste. |
-| **Auto-transcribe** | `Ctrl+Alt+Space` | Tap once, then speak. Ends after silence and pastes. Tap again to stop early. |
-| **Auto-transcribe (2nd)** | `Ctrl+Super+Alt` | Same as Auto-transcribe — extra hands-free key. |
+| **Auto-transcribe** | `Ctrl+Super+Alt` | Tap once, then speak. Ends after silence and pastes. Tap again to stop early. |
 | **Cancel** | `Escape` | Abort the current recording. |
 
 Hold **all** keys of the auto chord together (not one after another). A

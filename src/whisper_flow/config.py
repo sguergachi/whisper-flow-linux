@@ -31,10 +31,10 @@ def default_hotkeys() -> dict[str, str]:
     """
     return {
         "transcribe": "super+alt",
-        # Single-press modes (speak until silence). Space / a third modifier
-        # keeps them from nesting inside push-to-talk super+alt.
-        "auto_transcribe": "ctrl+alt+space",
-        "command": "ctrl+super+alt",
+        # Single-press mode (speak until silence). A third modifier keeps it
+        # from nesting inside push-to-talk super+alt or firing on any chord
+        # that merely holds two of the three.
+        "auto_transcribe": "ctrl+super+alt",
     }
 
 
@@ -386,11 +386,6 @@ class Config(BaseSettings):
         default_factory=lambda: _HOTKEYS["auto_transcribe"],
         description="Hotkey for auto-stop transcription",
         env="WHISPER_FLOW_HOTKEY_AUTO_TRANSCRIBE",
-    )
-    hotkey_command: str = Field(
-        default_factory=lambda: _HOTKEYS["command"],
-        description="Hotkey for push-to-talk command mode",
-        env="WHISPER_FLOW_HOTKEY_COMMAND",
     )
 
     # Logging configuration

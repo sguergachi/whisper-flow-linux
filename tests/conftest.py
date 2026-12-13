@@ -67,7 +67,6 @@ def mock_config():
     config.daemon_enabled = True
     config.hotkey_transcribe = "ctrl+shift+t"
     config.hotkey_auto_transcribe = "ctrl+shift+a"
-    config.hotkey_command = "ctrl+shift+c"
     config.notification_timeout = 5000
     config.pystray_backend = "gtk"
     config.auto_stop_silence_duration = 2.0

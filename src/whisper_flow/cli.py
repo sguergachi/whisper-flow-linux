@@ -361,15 +361,12 @@ def status(config_dir: ConfigDirOption = None):
     typer.echo(f"  Auto-stop Silence: {flow_app.config.auto_stop_silence_duration}s")
     typer.echo()
 
-    # Hotkeys — hold vs tap; spare auto key is not a third mode
+    # Hotkeys — hold vs tap
     typer.echo("Hotkeys:")
     typer.echo(f"  🎤 Push to talk (hold): {flow_app.config.hotkey_transcribe}")
     typer.echo(
         f"  🔴 Auto-transcribe (tap, silence): "
         f"{flow_app.config.hotkey_auto_transcribe}",
-    )
-    typer.echo(
-        f"  🔴 Auto-transcribe 2nd (same): {flow_app.config.hotkey_command}",
     )
     typer.echo()
 
@@ -410,10 +407,6 @@ def status(config_dir: ConfigDirOption = None):
     typer.echo(
         f"     • {flow_app.config.hotkey_auto_transcribe}: "
         f"Tap once, speak; silence ends and pastes",
-    )
-    typer.echo(
-        f"     • {flow_app.config.hotkey_command}: "
-        f"Same as auto-transcribe (spare key)",
     )
     typer.echo("  3. Press Escape to cancel any recording")
     typer.echo(

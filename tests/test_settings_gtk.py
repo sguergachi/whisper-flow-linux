@@ -331,7 +331,7 @@ elif scenario == "capture_flow":
                     if isinstance(x, Gtk.Label) and x.has_css_class("hotkey-cap")]
     hints = lambda: [x.get_label() for x in _walk(row)
                      if isinstance(x, Gtk.Label) and x.has_css_class("hotkey-hint")]
-    assert caps() == ["Ctrl", "Alt", "Space"], caps()
+    assert caps() == ["Ctrl", "Super", "Alt"], caps()
 
     # Escape puts the old shortcut back.
     row.emit("activated")

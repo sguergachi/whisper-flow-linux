@@ -23,7 +23,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
 
             mock_app = Mock()
@@ -47,7 +46,7 @@ class TestWhisperFlowDaemon:
             mock_hotkey_manager_class.assert_called_once()
 
             # Check that WhisperFlow instances were created for different modes
-            assert mock_app_class.call_count == 3
+            assert mock_app_class.call_count == 2
 
     def test_setup_hotkeys(self, temp_config_dir):
         """Test hotkey setup with HotkeyManager."""
@@ -66,7 +65,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
 
             mock_app = Mock()
@@ -79,7 +77,7 @@ class TestWhisperFlowDaemon:
             daemon.setup_hotkeys()
 
             # Verify that hotkeys were registered
-            assert mock_hotkey_manager.register_hotkey.call_count == 3
+            assert mock_hotkey_manager.register_hotkey.call_count == 2
             mock_hotkey_manager.start.assert_called_once()
 
             # Check that the correct hotkeys were registered
@@ -100,13 +98,6 @@ class TestWhisperFlowDaemon:
             assert auto_transcribe_call[1]["keys"] == "ctrl+cmd+space"
             assert auto_transcribe_call[1]["mode"] == HotkeyMode.SINGLE_PRESS
 
-            # Verify command hotkey (single press, not a held pure-modifier chord)
-            command_call = register_calls[2]
-            assert command_call[1]["name"] == "command"
-            assert command_call[1]["keys"] == "ctrl+cmd+alt"
-            assert command_call[1]["mode"] == HotkeyMode.SINGLE_PRESS
-            assert command_call[1].get("callback_release") in (None,)
-
     def test_test_configuration_success(self, temp_config_dir):
         """Test configuration testing with successful validation."""
         with (
@@ -118,7 +109,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
 
             mock_app = Mock()
@@ -157,7 +147,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
 
             mock_app = Mock()
@@ -193,7 +182,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
 
             mock_app = Mock()
@@ -227,7 +215,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
 
             mock_app = Mock()
@@ -257,7 +244,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
 
             mock_app = Mock()
@@ -307,7 +293,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
 
             mock_app = Mock()
@@ -353,7 +338,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
 
             mock_app = Mock()
@@ -391,7 +375,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
 
             mock_app = Mock()
@@ -417,7 +400,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
 
             mock_app = Mock()
@@ -433,32 +415,6 @@ class TestWhisperFlowDaemon:
 
             assert result == mock_app
 
-    def test_get_app_for_mode_command(self, temp_config_dir):
-        """Test getting app instance for command mode."""
-        with (
-            patch("whisper_flow.daemon.Config") as mock_config_class,
-            patch("whisper_flow.daemon.WhisperFlow") as mock_app_class,
-            patch("whisper_flow.daemon.HotkeyManager") as mock_hotkey_manager_class,
-        ):
-            mock_config = Mock()
-            mock_config.hotkey_transcribe = "ctrl+cmd"
-            mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
-            mock_config_class.return_value = mock_config
-
-            mock_app = Mock()
-            mock_app_class.return_value = mock_app
-
-            mock_hotkey_manager = Mock()
-            mock_hotkey_manager_class.return_value = mock_hotkey_manager
-
-            daemon = WhisperFlowDaemon(temp_config_dir)
-            daemon.command_app = mock_app
-
-            result = daemon._get_app_for_mode("command")
-
-            assert result == mock_app
-
     def test_get_app_for_mode_unknown(self, temp_config_dir):
         """Test getting app instance for unknown mode."""
         with (
@@ -469,7 +425,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
 
             mock_app = Mock()
@@ -495,7 +450,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
             mock_app = Mock()
             mock_app_class.return_value = mock_app
@@ -519,7 +473,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
             mock_app = Mock()
             mock_app_class.return_value = mock_app
@@ -545,7 +498,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
             mock_app_class.return_value = Mock()
             mock_hotkey_manager_class.return_value = Mock()
@@ -575,7 +527,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
             mock_app = Mock()
             mock_app_class.return_value = mock_app
@@ -592,7 +543,7 @@ class TestWhisperFlowDaemon:
 
             # Test when recording but mode doesn't match
             daemon.is_recording = True
-            daemon.current_mode = "command"
+            daemon.current_mode = "auto_transcribe"
             daemon._stop_recording_if_active("transcribe")
             assert daemon.is_recording is True  # Should not stop
 
@@ -608,7 +559,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config.notification_timeout = 5000
             mock_config_class.return_value = mock_config
             mock_app = Mock()
@@ -635,7 +585,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
             mock_app = Mock()
             mock_system_manager = Mock()
@@ -659,7 +608,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
             mock_app = Mock()
             mock_app_class.return_value = mock_app
@@ -685,7 +633,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
 
             mock_app = Mock()
@@ -712,7 +659,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
 
             mock_app = Mock()
@@ -741,7 +687,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config.max_recording_duration = 5.0  # Short duration for testing
             mock_config.watchdog_interval = 0.1  # Fast interval for testing
             mock_config_class.return_value = mock_config
@@ -781,7 +726,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config.processing_lock_timeout = 0.1  # Short timeout for testing
             mock_config_class.return_value = mock_config
 
@@ -815,7 +759,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config.queue_request_timeout = 1.0  # Short timeout for testing
             mock_config_class.return_value = mock_config
 
@@ -847,7 +790,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config.audio_read_timeout = 0.1
             mock_config_class.return_value = mock_config
 
@@ -888,7 +830,6 @@ class TestWhisperFlowDaemon:
             mock_config = Mock()
             mock_config.hotkey_transcribe = "ctrl+cmd"
             mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-            mock_config.hotkey_command = "ctrl+cmd+alt"
             mock_config_class.return_value = mock_config
 
             mock_app = Mock()
@@ -919,7 +860,6 @@ def _stub_daemon(temp_config_dir):
     mock_config = Mock()
     mock_config.hotkey_transcribe = "ctrl+cmd"
     mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-    mock_config.hotkey_command = "ctrl+cmd+alt"
     mock_config.max_recording_duration = 300.0
     mock_config.watchdog_interval = 2.0
     mock_config.processing_lock_timeout = 5.0
@@ -968,7 +908,6 @@ class TestDaemonStability:
         """Only the modes that show the stop button need to hear it."""
         daemon = _stub_daemon(temp_config_dir)
         assert self._hud_stop_watcher_spawned(daemon, "auto_transcribe")
-        assert self._hud_stop_watcher_spawned(daemon, "command")
         assert not self._hud_stop_watcher_spawned(daemon, "transcribe")
 
     def test_start_recording_rolls_back_state_when_startup_fails(self, temp_config_dir):
@@ -1135,7 +1074,6 @@ def _idle_daemon(temp_config_dir):
         mock_config = Mock()
         mock_config.hotkey_transcribe = "ctrl+cmd"
         mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-        mock_config.hotkey_command = "ctrl+cmd+alt"
         mock_config.max_recording_duration = 300.0
         mock_config.watchdog_interval = 0.05
         mock_config.processing_lock_timeout = 300.0
@@ -1165,7 +1103,6 @@ def test_setup_hotkeys_wires_the_emergency_channel(temp_config_dir):
         mock_config = Mock()
         mock_config.hotkey_transcribe = "ctrl+cmd"
         mock_config.hotkey_auto_transcribe = "ctrl+cmd+space"
-        mock_config.hotkey_command = "ctrl+cmd+alt"
         mock_config_class.return_value = mock_config
         mock_app_class.return_value = Mock()
         mock_hotkey_manager = Mock()
@@ -1597,8 +1534,7 @@ def _mic_daemon(temp_config_dir, signature):
     """A daemon whose recorders all report the given input signature."""
     daemon, _ = _idle_daemon(temp_config_dir)
     daemon.hud = Mock()
-    for app in (daemon.transcribe_app, daemon.auto_transcribe_app,
-                daemon.command_app):
+    for app in (daemon.transcribe_app, daemon.auto_transcribe_app):
         app.audio_recorder.input_signature.return_value = signature
     return daemon
 
@@ -1616,8 +1552,8 @@ def test_new_default_mic_switches_and_toasts(temp_config_dir):
         None, "Headset", frozenset({"Mic A", "Headset"}))
     assert daemon._maybe_switch_microphone() is True
     # One drop per app (the fixture shares a single app Mock, so one
-    # recorder sees all three drops).
-    assert daemon.transcribe_app.audio_recorder.drop_warm_stream.call_count == 3
+    # recorder sees both drops).
+    assert daemon.transcribe_app.audio_recorder.drop_warm_stream.call_count == 2
     daemon.hud.toast.assert_called_once_with("Switched microphone to: Headset")
     # Settled: the next pass is quiet.
     assert daemon._maybe_switch_microphone() is False
@@ -1718,8 +1654,7 @@ def test_the_rescan_covers_every_recorder(temp_config_dir, monkeypatch):
     calls = _rescanning(daemon, monkeypatch)
     daemon._maybe_switch_microphone()
     assert calls == [[daemon.transcribe_app.audio_recorder,
-                      daemon.auto_transcribe_app.audio_recorder,
-                      daemon.command_app.audio_recorder]]
+                      daemon.auto_transcribe_app.audio_recorder]]
 
 
 def test_no_rescan_without_an_os_change(temp_config_dir, monkeypatch):

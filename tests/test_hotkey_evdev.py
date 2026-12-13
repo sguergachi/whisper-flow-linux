@@ -877,8 +877,8 @@ def test_no_refire_while_extra_key_held(listener):
     assert listener._muted == set()
 
 
-def test_binding_key_still_steps_up_to_nested_command(listener):
-    """Shift is part of command, so it is not an extra and must nest."""
+def test_binding_key_still_steps_up_to_a_longer_binding(listener):
+    """Shift is part of the longer chord, so it is not an extra and must nest."""
     fired = []
     listener.register_hotkey(
         "transcribe", "super+alt",
@@ -886,7 +886,7 @@ def test_binding_key_still_steps_up_to_nested_command(listener):
         release_modifiers=True,
     )
     listener.register_hotkey(
-        "command", "super+alt+shift",
+        "extra", "super+alt+shift",
         lambda: fired.append("cmd-press"), lambda: fired.append("cmd-release"),
         release_modifiers=True,
     )

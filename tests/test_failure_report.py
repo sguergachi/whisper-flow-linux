@@ -33,7 +33,6 @@ def daemon():
     ):
         config = Mock()
         config.hotkey_transcribe = "super+alt"
-        config.hotkey_command = "cmd+shift+alt"
         config.hotkey_auto_transcribe = "ctrl+alt+space"
         config.local_whisper_url = None
         config.model_name = "ggml-base.en"

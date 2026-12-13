@@ -392,9 +392,7 @@ def test_the_show_that_follows_the_microphone_is_still_sent(daemon):
 def test_every_recorder_is_primed_at_startup(daemon):
     instance, _ = daemon
     instance.auto_transcribe_app = Mock()
-    instance.command_app = Mock()
-    apps = (instance.transcribe_app, instance.auto_transcribe_app,
-            instance.command_app)
+    apps = (instance.transcribe_app, instance.auto_transcribe_app)
 
     import threading
     done = threading.Event()
@@ -408,12 +406,11 @@ def test_every_recorder_is_primed_at_startup(daemon):
 def test_one_recorder_failing_to_prime_does_not_skip_the_rest(daemon):
     instance, _ = daemon
     instance.auto_transcribe_app = Mock()
-    instance.command_app = Mock()
     instance.transcribe_app.audio_recorder.prime.side_effect = OSError("no")
 
     import threading
     done = threading.Event()
-    instance.command_app.audio_recorder.prime.side_effect = done.set
+    instance.auto_transcribe_app.audio_recorder.prime.side_effect = done.set
     instance.prewarm_microphone()
     assert done.wait(5)
     instance.auto_transcribe_app.audio_recorder.prime.assert_called_once()

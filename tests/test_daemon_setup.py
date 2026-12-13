@@ -28,7 +28,6 @@ def daemon(temp_config_dir):
         config = Mock()
         config.hotkey_transcribe = "ctrl+cmd"
         config.hotkey_auto_transcribe = "ctrl+cmd+space"
-        config.hotkey_command = "ctrl+cmd+alt"
         config.manage_local_server = True
         config.local_whisper_url = ""
         config_class.return_value = config

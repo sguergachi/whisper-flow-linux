@@ -127,16 +127,16 @@ def test_validate_rejects_a_two_modifier_single_press_hotkey():
     eating the Space out of Ctrl+Shift+Space during capture)."""
     problem = settings_def.validate({"hotkey_auto_transcribe": "ctrl+shift"})
     assert "beyond the modifiers" in problem
-    problem = settings_def.validate({"hotkey_command": "alt+shift"})
+    problem = settings_def.validate({"hotkey_auto_transcribe": "alt+shift"})
     assert "beyond the modifiers" in problem
-    problem = settings_def.validate({"hotkey_command": "ctrl"})
+    problem = settings_def.validate({"hotkey_auto_transcribe": "ctrl"})
     assert "beyond the modifiers" in problem
 
 
 def test_validate_allows_three_modifier_single_press_hotkeys():
-    """ctrl+super+alt is the shipped command hotkey: three modifiers are
-    distinctive enough to be a real shortcut, and it must stay saveable."""
-    assert settings_def.validate({"hotkey_command": "ctrl+super+alt"}) is None
+    """ctrl+super+alt is the shipped auto-transcribe hotkey: three modifiers
+    are distinctive enough to be a real shortcut, and it must stay saveable."""
+    assert settings_def.validate({"hotkey_auto_transcribe": "ctrl+super+alt"}) is None
 
 
 def test_validate_allows_the_modifiers_only_push_to_talk_default():
@@ -210,24 +210,20 @@ def test_group_help_refers_to_groups_that_exist():
 
 
 def test_hotkey_fields_explain_hold_vs_tap():
-    """Settings used to list Auto-transcribe and Command with the same blank help.
+    """Settings once listed two identical auto shortcuts with blank help.
 
-    The labels and help must say how each mode works: hold-to-speak vs
-    tap-then-silence, and that the second auto key is not a third behaviour.
+    One row each now, and the labels and help must still say how the two
+    modes differ: hold-to-speak vs tap-then-silence.
     """
     by_key = {f.key: f for f in settings_def.FIELDS}
     ptt = by_key["hotkey_transcribe"]
     auto = by_key["hotkey_auto_transcribe"]
-    spare = by_key["hotkey_command"]
 
     assert "hold" in ptt.help.lower()
     assert "release" in ptt.help.lower() or "paste" in ptt.help.lower()
 
     assert "tap" in auto.help.lower()
     assert "silence" in auto.help.lower()
-
-    assert "same" in spare.help.lower() or "spare" in spare.help.lower()
-    assert "2nd" in spare.label.lower() or "second" in spare.label.lower()
 
 
 

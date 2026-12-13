@@ -75,20 +75,17 @@ ADVANCED_SUBTITLES = {
 #                     are the measured best
 FIELDS = (
     # --------------------------------------------------------------- Hotkeys
-    # Three bindings, two behaviours. Push-to-talk is hold-to-speak.
-    # Auto-transcribe and the spare "command" binding are both single-press
-    # hands-free: tap -> speak -> silence ends -> paste. "Command" used to call
-    # a cloud model; that path is gone, so the second key is an extra auto
-    # shortcut - the label says so rather than inventing a third mode.
+    # Two bindings, two behaviours. Push-to-talk is hold-to-speak.
+    # Auto-transcribe is single-press hands-free: tap -> speak -> silence ends
+    # -> paste. There used to be a second hands-free chord (a leftover from
+    # the cloud "command" mode); one key is one thing to remember, so it is
+    # gone and the auto shortcut keeps the three-modifier chord.
     Field("hotkey_transcribe", "WHISPER_FLOW_HOTKEY_TRANSCRIBE",
           "Push to talk", "Hotkeys", group="Shortcuts",
           help="Hold to speak, release to paste"),
     Field("hotkey_auto_transcribe", "WHISPER_FLOW_HOTKEY_AUTO_TRANSCRIBE",
           "Auto-transcribe", "Hotkeys", group="Shortcuts",
           help="Tap, then speak. Stops on silence"),
-    Field("hotkey_command", "WHISPER_FLOW_HOTKEY_COMMAND",
-          "Auto-transcribe (2nd)", "Hotkeys", group="Shortcuts",
-          help="Spare key, same as above"),
 
     # ------------------------------------------------------------- Dictation
     Field("mic_device_index", "MIC_DEVICE_INDEX", "Microphone",
@@ -242,7 +239,7 @@ def validate_hotkey(value: str) -> str | None:
 # is held by dozens of shortcuts - so it can never be useful and feels like
 # the app is dictating on its own. Push-to-talk is exempt: holding a
 # modifier pair is its design (the default is super+alt). Three modifiers
-# are exempt too: ctrl+super+alt is the shipped command hotkey, and a
+# are exempt too: ctrl+super+alt is the shipped auto-transcribe hotkey, and a
 # three-modifier chord is distinctive enough to be a real shortcut.
 _MODIFIER_KEYS = frozenset({"ctrl", "super", "alt", "shift", "cmd", "win",
                             "meta", "control"})

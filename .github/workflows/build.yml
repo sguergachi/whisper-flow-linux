@@ -562,6 +562,11 @@ jobs:
             $drawMs = $press.ElapsedMilliseconds
             Write-Host ("run ${run}: process start -> ready {0} ms; press -> first frame {1} ms (drew: {2})" -f $readyMs, $drawMs, $drew)
             Start-Sleep -Milliseconds 300
+            # And the way out: the fade's frames are marked too, so the log
+            # shows whether Windows is shown each step of it or only the end.
+            $p.StandardInput.WriteLine("hide")
+            $p.StandardInput.Flush()
+            Start-Sleep -Milliseconds 500
             if ($run -eq 1) { Write-Host "--- overlay's own marks, run 1 ---"; Write-Host (Read-Shared $hudLog) }
             $p.StandardInput.Close()
             if (-not $p.WaitForExit(5000)) { $p.Kill() }

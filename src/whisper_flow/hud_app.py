@@ -2083,6 +2083,12 @@ class HudWindow(Gtk.Window):
             self._drew = True
             _mark("first draw")
         a = self.alpha
+        if _TIMING and (a < 0.999 or self._quitting):
+            # Every frame of a fade, with its opacity: whether a fade is
+            # really drawn step by step, or only its first and last frames,
+            # can only be read off a machine that runs it.
+            _mark(f"fade frame alpha={a:.3f}"
+                  f"{' out' if self._quitting else ''}")
         # The pill's own centre, not the window's: the stop button hangs
         # below the pill, so the window can be taller than it.
         mid = HEIGHT / 2

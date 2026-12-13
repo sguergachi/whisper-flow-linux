@@ -291,14 +291,38 @@ def test_models_are_listed_by_name_not_by_file():
     for name in MODELS:
         assert settings_def.model_title(name) != name.replace("ggml-", ""), name
     item = {"name": "ggml-small.en-q8_0", "size_mb": 264, "ram_mb": 545}
-    # The row says what to choose by; the figures are in its tooltip.
-    assert settings_def.model_details(item) == "English · 264 MB"
+    # The row's second line: what it understands and what it costs to
+    # fetch. Recommended is beside the name, not repeated here.
+    assert settings_def.model_facts(item) == "English · 264 MB"
     turbo = {"name": "ggml-large-v3-turbo", "size_mb": 1624,
              "recommended": True}
-    assert (settings_def.model_details(turbo)
-            == "Recommended · Multilingual · 1.6 GB")
-    # The one model off the GPU says so; the rest say nothing about it.
-    assert settings_def.model_details(item, on_cpu=True) == "English · 264 MB · CPU only"
+    assert settings_def.model_facts(turbo) == "Multilingual · 1.6 GB"
+    # The one model off the GPU says so, in plain words; the rest do not.
+    assert (settings_def.model_facts(item, on_cpu=True)
+            == "English · 264 MB · Runs on your processor")
+
+
+def test_every_catalogued_model_is_ranked_for_the_meters():
+    from whisper_flow.backend import MODELS
+
+    for name in MODELS:
+        on_gpu = settings_def.model_traits({"name": name, "accelerated": True})
+        on_cpu = settings_def.model_traits({"name": name, "accelerated": False})
+        assert on_gpu and on_cpu, f"{name} has no meters"
+        for level in (*on_gpu, *on_cpu):
+            assert 1 <= level <= 5, (name, level)
+        # Accuracy is the model's; only speed depends on what runs it.
+        assert on_gpu[1] == on_cpu[1], name
+        assert on_gpu[0] >= on_cpu[0], f"{name} is faster on the processor"
+    # A file nobody catalogued gets no meters rather than invented ones.
+    assert settings_def.model_traits({"name": "ggml-hand-made"}) is None
+    # The ranks say what the list is for: the small models trade accuracy
+    # for speed, and Turbo is only fast with a GPU behind it.
+    tiny = settings_def.model_traits({"name": "ggml-tiny.en-q8_0",
+                                      "accelerated": False})
+    turbo = settings_def.model_traits({"name": "ggml-large-v3-turbo",
+                                       "accelerated": False})
+    assert tiny[0] > turbo[0] and tiny[1] < turbo[1]
 
 
 def test_shortcuts_are_drawn_as_keycaps():

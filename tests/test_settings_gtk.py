@@ -719,10 +719,11 @@ elif scenario == "mic_selected":
     assert all(label.get_ellipsize() == Pango.EllipsizeMode.NONE
                for label, _ in rows())
 elif scenario == "model_rows":
-    # A model row is a name, one line to choose it by, and one slot at its
-    # right edge. The page this replaced said "recommended", "GPU" and "in
-    # use" as pills in three places along the row, beside a radio, and its
-    # Download button was a word that changed the row's width.
+    # A model row is a name, a line of facts to choose it by, a speed and
+    # an accuracy meter in aligned columns, and one slot at its right edge.
+    # The page before said "recommended", "GPU" and "in use" as pills in
+    # three places along the row, beside a radio, and its Download button
+    # was a word that changed the row's width.
     import pathlib
     models = pathlib.Path(config_dir) / "models"
     models.mkdir(parents=True, exist_ok=True)
@@ -756,12 +757,25 @@ elif scenario == "model_rows":
         assert not any(word in text for word in ("Vulkan", "threads", "CUDA",
                                                  "cuBLAS")), text
 
-    # Recommended is part of what to choose by: the row's own line. Which
-    # model that is depends on the machine (Turbo only with a GPU), so ask.
+    # Recommended is said beside the name, and only there. Which model that
+    # is depends on the machine (Turbo only with a GPU), so ask.
+    any_gpu = any(i["accelerated"] for i in w.backend.model_inventory())
     for item in w.backend.model_inventory():
-        line = w._model_rows[item["name"]].get_tooltip_text() or ""
-        assert line.startswith("Recommended") == bool(item["recommended"]), (
-            item["name"], line)
+        row = w._model_rows[item["name"]]
+        assert ("Recommended" in row.get_title()) == bool(item["recommended"]), (
+            item["name"], row.get_title())
+        # The facts are on the row itself again, not hidden under the
+        # pointer: what it understands and what it costs to fetch.
+        facts = settings_def.model_facts(
+            item, on_cpu=any_gpu and not item["accelerated"])
+        assert facts and facts in row.get_subtitle(), (
+            item["name"], row.get_subtitle())
+        assert "Recommended" not in row.get_subtitle()
+        # Both meters, at the ranks the catalogue gives.
+        meters = w._model_meters_by_name[item["name"]]
+        speed, accuracy = settings_def.model_traits(item)
+        assert meters["speed"].get_level() == speed
+        assert meters["accuracy"].get_level() == accuracy
 
     # The radios hold the choice but are not drawn.
     assert all(c.get_parent() is None for c in w._model_checks.values())
@@ -794,6 +808,17 @@ elif scenario == "model_rows":
 
     edges = {bounds(s)[0] + bounds(s)[2] for s in w._model_slots.values()}
     assert len(edges) == 1, f"the slots end at different places: {edges}"
+    # Each meter column is a column: every row's meter at one x, and its
+    # caption in the list's header centred over it.
+    captions = {x.get_label(): x for x in _walk(w._model_group)
+                if isinstance(x, Gtk.Label) and x.has_css_class("model-column")}
+    for kind, caption in (("speed", "Speed"), ("accuracy", "Accuracy")):
+        centres = {bounds(m[kind])[0] + bounds(m[kind])[2] // 2
+                   for m in w._model_meters_by_name.values()}
+        assert len(centres) == 1, f"the {kind} meters wander: {centres}"
+        head = bounds(captions[caption])
+        assert abs(head[0] + head[2] // 2 - centres.pop()) <= 1, (
+            f"{caption} is not over its column")
     small = w._model_rows["ggml-small.en-q8_0"]
     before = (bounds(small), bounds(w._model_slots["ggml-small.en-q8_0"]))
     w._working = True
@@ -802,8 +827,10 @@ elif scenario == "model_rows":
     w._show_download_progress(0.42)
     pump(lambda: False, seconds=0.4)
     assert page("ggml-small.en-q8_0") == "progress"
-    # The row stays one line; how far is in the ring and under the pointer.
-    assert not small.get_subtitle(), small.get_subtitle()
+    # How far, on the row's second line in place of its facts - in the
+    # same line, so the row keeps its height - and in the ring.
+    assert small.get_subtitle() == "Downloading · 110 MB of 264 MB", (
+        small.get_subtitle())
     stop = w._model_slots["ggml-small.en-q8_0"].get_child_by_name("progress")
     assert "42%" in (stop.get_tooltip_text() or ""), stop.get_tooltip_text()
     assert w._model_rings["ggml-small.en-q8_0"].get_fraction() == 0.42
@@ -856,9 +883,12 @@ elif scenario == "quiet_window":
         assert copied == [], "an error replaced what was on the clipboard"
         w._last_error_dialog.close()
 
-    # One line per row, everywhere: what a setting does is in its tooltip.
+    # One line per row, everywhere but the model list (DESIGN.md, rule 4):
+    # what a setting does is in its tooltip.
     for name in ("speech", "hotkeys", "dictation", "general"):
         for row in _walk(w._page_hosts[name]):
+            if row.has_css_class("model-row"):
+                continue
             if isinstance(row, Adw.PreferencesRow) and hasattr(row, "get_subtitle"):
                 assert not row.get_subtitle(), (name, row.get_title(),
                                                 row.get_subtitle())
@@ -1606,15 +1636,16 @@ def test_rebuild_keeps_section_tab_order(tmp_path):
     assert "OK" in result.stdout, result.stderr
 
 
-def test_a_model_row_is_a_name_a_line_and_one_slot(tmp_path):
-    """The Speech page, calmed down.
+def test_a_model_row_carries_what_to_choose_it_by(tmp_path):
+    """The Speech page: calm, and still a comparison.
 
-    It said "recommended", "GPU" and "in use" as pills in three places along
-    each row, beside a radio, under an Engine row that sat in the list of
-    choices without being one; Download was a word that set the row's width,
-    and the GPU pill beside it grew into a disc on exactly those rows. Now:
-    the name, one line to choose by, and one fixed slot - download, progress
-    or the check of the model in use - that nothing else moves around.
+    It once said "recommended", "GPU" and "in use" as pills in three places
+    along each row, beside a radio, under an Engine row that sat in the
+    list of choices without being one. Then it went to names alone, and
+    nothing on the page said which model to pick. Now: the name, a line of
+    facts, speed and accuracy meters in columns under their captions, and
+    one fixed slot - download, progress or the check of the model in use -
+    that nothing else moves around.
     """
     assert _run(tmp_path, "model_rows").returncode == 0
 

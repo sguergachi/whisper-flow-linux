@@ -24,6 +24,7 @@ and network downloads run only on worker threads. Results return via
 
 import contextlib
 import ctypes
+import math
 import os
 import subprocess
 import sys
@@ -121,6 +122,11 @@ PAGE_WIDTH = 580        # the column every page is set in
 # A model row's slot changing what it shows - download, progress, chosen.
 # Short: a crossfade in place is a confirmation, not an event to watch.
 SLOT_FADE_MS = 150
+# From the right edge of the meters to the right edge of the model list:
+# the 32px slot, the gap between a row's suffixes and the row's own end
+# padding. The column captions in the list's header stop this far short of
+# its edge, which puts each caption over its column of meters.
+MODEL_SLOT_TRAIL = 32 + 6 + 12 + 2   # and the list's 1px border, twice
 # The save bar comes up over 220ms and goes in 150: an exit is quicker than
 # an entrance. Gone at once when the keyboard put it away (Ctrl+S, Esc).
 SAVE_BAR_IN_MS = 220
@@ -258,6 +264,18 @@ button.model-action:hover, button.row-action:hover { color: #fafafa; }
 /* A download under way is the one live thing on the page: full white. */
 button.model-stop { color: #fafafa; }
 .model-chosen { color: #fafafa; }
+/* Two lines to a model: the name, and what to choose it by. Room for both
+   without crowding, and the second line quieter than the first. */
+row.model-row { min-height: 64px; }
+row.model-row .title { font-weight: 500; }
+row.model-row .subtitle { color: #a1a1aa; opacity: 1; font-size: 0.87em; }
+row.model-row.not-installed .title { color: alpha(#fafafa, 0.78); }
+.model-meters { color: #fafafa; }
+.model-column {
+    font-size: 0.8em;
+    font-weight: 500;
+    color: #71717a;
+}
 .model-warning { color: #fbbf24; font-size: 0.87em; font-weight: 500; }
 .engine-line { font-size: 0.87em; color: #a1a1aa; }
 /* A row's value, on its right: the version, whether the app is running. */
@@ -1359,6 +1377,57 @@ class _ProgressRing(Gtk.DrawingArea):
         cr.fill()
 
 
+class _Meter(Gtk.DrawingArea):
+    """A rank from 1 to 5, as five bars rising left to right.
+
+    The pill's own vocabulary - bars - at the size of a glyph, so a column
+    of them down the model list reads at a glance as "this one is faster,
+    that one is better", which a word on each row made you read six times.
+    Lit bars in the primary ink, unlit ones a faint trace of it, so the
+    scale is always there to measure against.
+    """
+
+    BARS = 5
+    BAR_W = 3.0
+    GAP = 2.0
+    HEIGHT = 12
+
+    def __init__(self, level: int):
+        super().__init__()
+        self._level = max(0, min(self.BARS, int(level)))
+        width = self.BARS * self.BAR_W + (self.BARS - 1) * self.GAP
+        self.set_content_width(int(math.ceil(width)))
+        self.set_content_height(self.HEIGHT)
+        self.set_halign(Gtk.Align.CENTER)
+        self.set_valign(Gtk.Align.CENTER)
+        self.set_draw_func(self._draw)
+
+    def get_level(self) -> int:
+        return self._level
+
+    @staticmethod
+    def _draw(area, cr, width: int, height: int) -> None:
+        try:
+            color = area.get_color()            # GTK 4.10 and later
+            r, g, b = color.red, color.green, color.blue
+        except Exception:
+            r = g = b = 0.98
+        bars = _Meter.BARS
+        for i in range(bars):
+            # Rising: the shortest bar is a third of the tallest.
+            h = height * (1.0 + 2.0 * i / (bars - 1)) / 3.0
+            x = i * (_Meter.BAR_W + _Meter.GAP)
+            y = height - h
+            radius = _Meter.BAR_W / 2
+            cr.new_sub_path()
+            cr.arc(x + radius, y + radius, radius, math.pi, 0)
+            cr.arc(x + radius, y + h - radius, radius, 0, math.pi)
+            cr.close_path()
+            lit = i < area._level
+            cr.set_source_rgba(r, g, b, 0.92 if lit else 0.16)
+            cr.fill()
+
+
 class _HotkeyRow(Adw.ActionRow):
     """A shortcut drawn as keycaps. Click it, then press the new keys.
 
@@ -2224,28 +2293,43 @@ class SettingsWindow(Adw.ApplicationWindow):
         # list, so it is said once, where the list is named - and the page
         # still answers which engine will run the model (an NVIDIA machine
         # on the CPU build looked exactly like one doing the right thing).
-        group = Adw.PreferencesGroup(title="Model")
-        group.set_header_suffix(self._engine_suffix())
+        # Its header is built here rather than given as a title: the
+        # heading, what the list runs on beside it, and the meters'
+        # captions at the far end, all on one baseline. As a title and a
+        # suffix they sat at two heights, and the engine line read as a
+        # third caption.
+        group = Adw.PreferencesGroup()
+        group.add_css_class("model-group")
+        group.set_header_suffix(self._model_header())
+        self._header_owns_its_line(group)
         page.add(group)
         self._model_group = group
         self._model_rows = {}
         self._model_slots = {}
         self._model_rings = {}
         self._model_items = {}
+        self._model_meters_by_name = {}
+        self._model_facts = {}
 
         items = self.backend.model_inventory()
         any_gpu = any(item["accelerated"] for item in items)
         leader = None
         for item in items:
             name = item["name"]
-            # A row is a model: its name, one line on what to choose it by,
-            # and one fixed slot at the right edge that holds the one thing
-            # the row can do - download, show progress, or say it is the
-            # chosen one. Badges for "recommended", "GPU" on every row and
-            # "in use" beside a checked radio said the same things twice, in
-            # four styles, at three different places along the row.
+            # A row is a model, and a model is chosen by comparing: so it
+            # carries what to compare it by. Its name, with "Recommended"
+            # beside it where that applies; a second line of facts (what it
+            # understands, what it costs to fetch, and any exception); two
+            # meters in aligned columns, speed and accuracy, which is the
+            # trade the whole list is about; and one fixed slot at the right
+            # edge for the one thing the row can do. Badges for
+            # "recommended", "GPU" on every row and "in use" beside a
+            # checked radio once said the same things twice, in four
+            # styles - this says each thing once, in its own place.
             row = Adw.ActionRow(title=settings_def.model_title(name))
             row.add_css_class("model-row")
+            row.set_title_lines(1)
+            row.set_subtitle_lines(1)
 
             # The choice is still a radio group - _selected_model, Save and
             # the daemon watcher all speak in it - but it is not drawn. The
@@ -2262,14 +2346,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             check.connect("toggled", self._on_model_toggled, name)
             self._model_checks[name] = check
 
-            if item["gpu_only"] and not item["accelerated"]:
-                # The one badge left: a warning, which is an exception, and
-                # the only thing on the page in colour.
-                warn = Gtk.Label(label="Needs GPU")
-                warn.add_css_class("model-warning")
-                warn.set_valign(Gtk.Align.CENTER)
-                warn.set_tooltip_text("Too slow to use until your GPU is set up")
-                row.add_suffix(warn)
+            row.add_suffix(self._model_meters(item))
             row.add_suffix(self._model_slot(name, item))
             row.connect("activated", self._on_model_row_activated, name)
 
@@ -2280,6 +2357,52 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._sync_model_slots()
         self._add_field_groups(page, section)
         return self._even(page)
+
+    # The meters' columns: one width, so the bars line up down the list and
+    # under their captions in its header.
+    METER_COLUMN = 68
+
+    def _model_meters(self, item: dict) -> Gtk.Box:
+        """Speed and accuracy, as two meters in fixed columns."""
+        box = Gtk.Box(spacing=0, valign=Gtk.Align.CENTER, hexpand=False)
+        box.add_css_class("model-meters")
+        traits = settings_def.model_traits(item)
+        for index, kind in enumerate(("speed", "accuracy")):
+            column = Gtk.CenterBox(valign=Gtk.Align.CENTER, hexpand=False)
+            column.set_size_request(self.METER_COLUMN, -1)
+            if traits is not None:
+                level = traits[index]
+                meter = _Meter(level)
+                words = (settings_def.SPEED_WORDS if kind == "speed"
+                         else settings_def.ACCURACY_WORDS)
+                where = ("on your GPU" if item.get("accelerated")
+                         else "on your processor")
+                tip = (f"{words[level - 1]} {where}" if kind == "speed"
+                       else f"Accuracy: {words[level - 1].lower()}")
+                meter.set_tooltip_text(tip)
+                meter.update_property([Gtk.AccessibleProperty.LABEL], [tip])
+                column.set_center_widget(meter)
+                self._model_meters_by_name.setdefault(
+                    item["name"], {})[kind] = meter
+            box.append(column)
+        return box
+
+    def _model_columns_header(self) -> Gtk.Box:
+        """'Speed' and 'Accuracy', over the meters' columns, and room for
+        the slot so the captions sit exactly over what they name."""
+        baseline = getattr(Gtk.Align, "BASELINE_FILL", Gtk.Align.END)
+        box = Gtk.Box(spacing=0, valign=baseline)
+        box.add_css_class("model-columns")
+        for caption in ("Speed", "Accuracy"):
+            label = Gtk.Label(label=caption, valign=baseline)
+            label.set_size_request(self.METER_COLUMN, -1)
+            label.add_css_class("model-column")
+            box.append(label)
+        # The slot's 32px, the row's suffix gap and its end padding.
+        spacer = Gtk.Box()
+        spacer.set_size_request(MODEL_SLOT_TRAIL, -1)
+        box.append(spacer)
+        return box
 
     def _model_slot(self, name: str, item: dict) -> Gtk.Stack:
         """The fixed place at a row's right edge: download, progress, chosen.
@@ -2344,11 +2467,17 @@ class SettingsWindow(Adw.ApplicationWindow):
         if row is None:
             return
         self._model_items[name] = item
-        # One line: the name. What to choose it by - recommended, languages,
-        # size - waits under the pointer.
-        row.set_tooltip_text(settings_def.model_details(
-            item, on_cpu=any_gpu and not item["accelerated"])
-            + "\n" + settings_def.model_sizes(item))
+        from html import escape
+        title = escape(settings_def.model_title(name))
+        if item.get("recommended"):
+            title += ('<span size="small" foreground="#a1a1aa">'
+                      '\u2002Recommended</span>')
+        row.set_title(title)
+        self._model_facts[name] = self._facts_markup(item, any_gpu)
+        if name not in (self._downloading_keys or ()):
+            row.set_subtitle(self._model_facts[name])
+        # The memory it takes, for whoever is weighing that too.
+        row.set_tooltip_text(settings_def.model_sizes(item))
         # On disk: the whole row chooses it. Not on disk: the download
         # button is the one thing to press, and a click anywhere else on
         # the row does not start a 1.6 GB download.
@@ -2357,6 +2486,20 @@ class SettingsWindow(Adw.ApplicationWindow):
             row.remove_css_class("not-installed")
         else:
             row.add_css_class("not-installed")
+
+    @staticmethod
+    def _facts_markup(item: dict, any_gpu: bool) -> str:
+        """The row's second line, with its one possible warning in colour.
+
+        A model that needs a GPU on a machine where it would not get one is
+        the only thing on the page in colour: an exception, said first."""
+        from html import escape
+        facts = escape(settings_def.model_facts(
+            item, on_cpu=any_gpu and not item["accelerated"]))
+        if item["gpu_only"] and not item["accelerated"]:
+            warn = '<span foreground="#fbbf24">Needs your GPU set up</span>'
+            return f"{warn} · {facts}" if facts else warn
+        return facts
 
     def _sync_model_slots(self) -> None:
         """Show in every slot what that row can do right now."""
@@ -2397,14 +2540,53 @@ class SettingsWindow(Adw.ApplicationWindow):
             # GPU engine.
             self._gpu_model_chosen(check, name)
 
+    @staticmethod
+    def _header_owns_its_line(group: Adw.PreferencesGroup) -> None:
+        """Give a title-less group's header suffix the whole header line.
+
+        libadwaita keeps an empty title box beside the suffix, and it
+        expands: the two split the spare width and the suffix started
+        halfway along. Hidden, the suffix starts at the list's left edge.
+        Found by shape, not by name, and left alone if the shape changes -
+        the header is then centred, which is untidy and nothing worse.
+        """
+        outer = group.get_first_child()
+        header = outer.get_first_child() if outer is not None else None
+        if header is None or not header.has_css_class("header"):
+            return
+        child = header.get_first_child()
+        while child is not None:
+            if child is not group.get_header_suffix():
+                child.set_visible(False)
+            child = child.get_next_sibling()
+
+    def _model_header(self) -> Gtk.Widget:
+        """'Model', what it runs on, and the meters' captions, in one line."""
+        baseline = getattr(Gtk.Align, "BASELINE_FILL", Gtk.Align.END)
+        box = Gtk.Box(spacing=10, hexpand=True, valign=baseline)
+        box.add_css_class("model-header")
+        heading = Gtk.Label(label="Model", xalign=0.0, valign=baseline)
+        heading.add_css_class("heading")
+        box.append(heading)
+        engine = self._engine_suffix()
+        engine.set_valign(baseline)
+        engine.set_hexpand(True)
+        engine.set_halign(Gtk.Align.START)
+        box.append(engine)
+        columns = self._model_columns_header()
+        columns.set_valign(baseline)
+        box.append(columns)
+        return box
+
     def _engine_suffix(self) -> Gtk.Widget:
         """What the models run on, and the one action that improves it.
 
         In the list's header rather than a row of its own: a fact about the
         whole list, said once, at the level of the list.
         """
+        baseline = getattr(Gtk.Align, "BASELINE_FILL", Gtk.Align.CENTER)
         box = Gtk.Box(spacing=12)
-        box.set_valign(Gtk.Align.CENTER)
+        box.set_valign(baseline)
         summary = self.backend.engine_summary()
         try:
             from .backend import shared_data_dir
@@ -2418,7 +2600,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         # in the tooltip.
         on_gpu = self.backend.engine_on_gpu()
         label = Gtk.Label(label=f"Runs on {self.backend.engine_plain()}",
-                          xalign=1.0)
+                          xalign=0.0, valign=baseline)
         label.add_css_class("engine-line")
         if on_gpu:
             tip = "Your graphics card does the speech to text, which makes it fast."
@@ -2458,11 +2640,12 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     def _show_download_progress(self, fraction: float,
                                 stage: str | None = None) -> None:
-        """The ring fills; how far, in numbers, is under the pointer.
+        """The ring fills, and the row's second line says how far.
 
-        Not a line on the row: the row stays one line, and the ring already
-        says how far along it is."""
-        percent = int(round(max(0.0, min(1.0, fraction)) * 100))
+        In the line's own place, so the row keeps its height: what it
+        understands and its size come back when the download is over."""
+        fraction = max(0.0, min(1.0, fraction))
+        percent = int(round(fraction * 100))
         if stage == "engine":
             text = f"Setting up your GPU · {percent}%"
         elif fraction <= 0:
@@ -2470,6 +2653,16 @@ class SettingsWindow(Adw.ApplicationWindow):
         else:
             text = f"Downloading · {percent}%"
         for key in self._downloading_keys or ():
+            row = self._model_rows.get(key)
+            item = self._model_items.get(key, {})
+            if row is not None:
+                line = text
+                size = item.get("size_mb")
+                if stage != "engine" and fraction > 0 and size:
+                    done = int(size * fraction)
+                    line = (f"Downloading · {settings_def._mb(done)} "
+                            f"of {settings_def._mb(size)}")
+                row.set_subtitle(line)
             ring = self._model_rings.get(key)
             if ring is not None:
                 ring.set_fraction(fraction)
@@ -3588,7 +3781,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         current = self._model_checks.get(self._current_model or "")
         if current is not None and not current.get_active():
             current.set_active(True)
-        self._model_group.set_header_suffix(self._engine_suffix())
+        self._model_group.set_header_suffix(self._model_header())
         for slot in self._model_slots.values():
             stop = slot.get_child_by_name("progress")
             if stop is not None:

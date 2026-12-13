@@ -328,7 +328,7 @@ def model_sizes(item: dict) -> str:
 
 # The names the model list shows. The file names say how each was built
 # (ggml, q8_0) and which languages it knows (.en) in a form nobody reads;
-# the list says which model it is, and the subtitle says the rest.
+# the list says which model it is, and the row's second line the rest.
 _MODEL_NAMES = {
     "ggml-large-v3-turbo": ("Large v3 Turbo", "Multilingual"),
     "ggml-parakeet-tdt-0.6b-v3-q8_0": ("Parakeet v3", "25 languages"),
@@ -345,24 +345,57 @@ def model_title(name: str) -> str:
     return known[0] if known else name.replace("ggml-", "")
 
 
-def model_details(item: dict, on_cpu: bool = False) -> str:
-    """The model row's subtitle: 'Recommended · Multilingual · 1.6 GB'.
+# How the models compare, for the Speed and Accuracy columns: a rank from
+# 1 to 5 against the others in this list, not a measurement. Accuracy
+# follows the published word error rates (the Open ASR leaderboard and
+# Whisper's own paper): Parakeet v3 and Large v3 Turbo lead, then Medium,
+# Small, Base and Tiny in that order. Speed depends on what runs the model,
+# so it has two ranks: on a GPU everything up to Medium keeps up with
+# speech and Large v3 Turbo is close; on a processor the big Whisper models
+# fall far behind, and Parakeet, built for it, does not.
+#                                   speed on GPU, on CPU, accuracy
+_MODEL_TRAITS = {
+    "ggml-large-v3-turbo":            (4, 1, 5),
+    "ggml-parakeet-tdt-0.6b-v3-q8_0": (5, 4, 5),
+    "ggml-medium.en-q8_0":            (3, 2, 4),
+    "ggml-small.en-q8_0":             (5, 3, 3),
+    "ggml-base.en-q8_0":              (5, 4, 2),
+    "ggml-tiny.en-q8_0":              (5, 5, 1),
+}
+SPEED_WORDS = ("Slowest", "Slow", "Steady", "Fast", "Fastest")
+ACCURACY_WORDS = ("Rough", "Fair", "Good", "Very good", "Best")
 
-    Short on purpose. Download size, VRAM and RAM on every row made five
-    lines of figures nobody compares; the row's tooltip keeps them
-    (model_sizes). `on_cpu` marks the one model that runs on the CPU while
-    the rest of the list runs on the GPU - the exception, said where it
-    applies, rather than a GPU badge repeated on every row that does not.
+
+def model_traits(item: dict) -> tuple[int, int] | None:
+    """(speed, accuracy), each 1-5, as the model would run here.
+
+    None for a model not in the catalogue: a hand-placed file could be
+    anything, and a meter that guessed would be a meter that lies.
+    """
+    traits = _MODEL_TRAITS.get(item["name"])
+    if traits is None:
+        return None
+    gpu, cpu, accuracy = traits
+    return (gpu if item.get("accelerated") else cpu), accuracy
+
+
+def model_facts(item: dict, on_cpu: bool = False) -> str:
+    """The model row's second line: 'Multilingual · 1.6 GB'.
+
+    What it understands and what it costs to fetch. Recommended is said
+    beside the name, and how fast and how accurate in the row's meters;
+    the memory figures wait in the tooltip (model_sizes). `on_cpu` marks
+    the one model that runs on the processor while the rest of the list
+    runs on the GPU - the exception, said where it applies.
     """
     parts = []
-    if item.get("recommended"):
-        parts.append("Recommended")
     known = _MODEL_NAMES.get(item["name"])
     if known:
         parts.append(known[1])
-    parts.append(_mb(item["size_mb"]))
+    if item.get("size_mb"):
+        parts.append(_mb(item["size_mb"]))
     if on_cpu:
-        parts.append("CPU only")
+        parts.append("Runs on your processor")
     return " · ".join(parts)
 
 

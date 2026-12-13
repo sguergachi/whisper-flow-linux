@@ -414,6 +414,76 @@ def test_audio_is_converted_to_the_rate_whisper_expects(recorder):
             f"{source}Hz conversion lost the signal (peak {loudest})")
 
 
+def _convert_stream(recorder, source, freq, seconds=1.0, amplitude=10000):
+    """A tone at ``source`` through _resample, chunk by chunk, as capture does."""
+    import numpy as np
+
+    chunk = int(recorder.config.sample_rate * recorder.config.frame_ms / 1000)
+    frames = recorder._capture_frames(chunk, source)
+    total = int(seconds * source) // frames * frames
+    moment = np.arange(total) / source
+    tone = (np.sin(2 * np.pi * freq * moment) * amplitude).astype(np.int16)
+    recorder._reset_resampler()
+    out = [np.frombuffer(recorder._resample(tone[i:i + frames].tobytes(),
+                                            source, chunk), dtype=np.int16)
+           for i in range(0, total, frames)]
+    # Past the filter's start-up, which begins from silence.
+    return np.concatenate(out).astype(np.float64)[chunk:]
+
+
+def test_sound_above_8khz_does_not_fold_into_speech(recorder):
+    """Issue #26: a sibilant at 12kHz used to come out at 4kHz, 10dB down.
+
+    16kHz audio cannot hold anything above 8kHz; whatever the conversion
+    lets through lands mirrored inside the speech band as a tone that was
+    never said. Averaging three samples let 10kHz through at -6dB.
+    """
+    import numpy as np
+
+    for source in (48000, 44100):
+        for freq in (10000, 12000, 14000):
+            out = _convert_stream(recorder, source, freq)
+            level = 20 * np.log10(max(np.sqrt((out ** 2).mean()), 1e-3)
+                                  / (10000 / np.sqrt(2)))
+            assert level < -60, (
+                f"{freq}Hz at {source}Hz came through at {level:.1f}dB")
+
+
+def test_the_speech_band_comes_through_whole(recorder):
+    """Flat where the model listens: the "s"/"f" cues live at 4-7kHz."""
+    import numpy as np
+
+    for source in (48000, 44100):
+        for freq in (300, 1000, 4000, 6000, 7000):
+            out = _convert_stream(recorder, source, freq)
+            level = 20 * np.log10(np.sqrt((out ** 2).mean())
+                                  / (10000 / np.sqrt(2)))
+            assert abs(level) < 0.5, (
+                f"{freq}Hz at {source}Hz came out {level:+.2f}dB")
+            # And clean: nothing but the tone itself, chunk seams included.
+            spectrum = np.abs(np.fft.rfft(out * np.hanning(out.size))) ** 2
+            peak = int(np.argmax(spectrum))
+            tone = spectrum[max(0, peak - 3):peak + 4].sum()
+            junk = 10 * np.log10((spectrum.sum() - tone) / spectrum.sum())
+            assert junk < -60, (
+                f"{freq}Hz at {source}Hz carried junk at {junk:.1f}dB")
+
+
+def test_a_new_recording_does_not_start_with_the_last_ones_tail(recorder):
+    """The filter's memory is the previous chunk; a new take has none."""
+    import numpy as np
+
+    chunk = int(recorder.config.sample_rate * recorder.config.frame_ms / 1000)
+    frames = recorder._capture_frames(chunk, 48000)
+    loud = (np.ones(frames) * 20000).astype(np.int16).tobytes()
+    quiet = np.zeros(frames, dtype=np.int16).tobytes()
+    recorder._resample(loud, 48000, chunk)
+    recorder._reset_resampler()
+    first = np.frombuffer(recorder._resample(quiet, 48000, chunk),
+                          dtype=np.int16)
+    assert int(np.abs(first).max()) == 0
+
+
 def test_a_wasapi_device_that_can_do_our_rate_is_used(recorder, monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     recorder.pa.get_host_api_count.return_value = 1

@@ -55,13 +55,14 @@ SNR_BAD_DB = 9.0
 VOICE_OVER_FLOOR = 2.5
 VOICE_MIN_RMS = 45.0
 VOICE_MIN_FRAMES = 5
-# How loud a voice arrives, in frame RMS. A microphone in front of the
-# speaker puts speech in the hundreds to low thousands; the one across the
-# room - the webcam picked instead of the headset - delivers it at a tenth
-# of that, over a quiet floor that keeps the SNR looking fine. Captures
-# whisper came back blank on peaked at 40-170; working ones at 250-1400.
-FAINT_GOOD_RMS = 250.0
-FAINT_BAD_RMS = 110.0
+# How loud a voice arrives, in frame RMS. A headset in front of the
+# speaker puts speech at about 150-350 on Windows (a USB headset over
+# WASAPI, measured in issue #26) and higher on most desk mics; the
+# microphone across the room - the webcam picked instead of the headset -
+# delivers a fraction of that, over a quiet floor that keeps the SNR
+# looking fine. Captures whisper came back blank on peaked at 40-170.
+FAINT_GOOD_RMS = 160.0
+FAINT_BAD_RMS = 70.0
 # Risk score 0..1: white → yellow → red.
 RISK_YELLOW_AT = 0.40
 RISK_RED_AT = 0.78

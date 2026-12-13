@@ -103,10 +103,14 @@ def test_a_voice_arriving_faint_is_red():
     A quiet room keeps the SNR looking fine, so only the voice's own level
     gives it away.
     """
-    far = [15.0] * 30 + [30.0, 70.0, 110.0, 60.0, 30.0] * 10
+    far = [12.0] * 30 + [25.0, 50.0, 70.0, 48.0, 25.0] * 10
     assert hud_anim.noise_risk(far) >= hud_anim.RISK_RED_AT
     near = [20.0] * 30 + [120.0, 300.0, 450.0, 250.0, 100.0] * 10
     assert hud_anim.noise_risk(near) < hud_anim.RISK_YELLOW_AT
+    # The USB headset in issue #26: speech at 150-330, and it is the
+    # right microphone.
+    headset = [10.0] * 30 + [60.0, 160.0, 330.0, 200.0, 90.0] * 10
+    assert hud_anim.noise_risk(headset) < hud_anim.RISK_YELLOW_AT
 
 
 def test_speaking_the_moment_the_pill_opens_is_not_a_loud_room():

@@ -437,6 +437,65 @@ def rescan_capture_hardware(recorders) -> bool:
         return False
 
 
+# The anti-aliasing filter in front of a rate change. Flat to 7kHz, where
+# whisper's and Parakeet's mel banks still look, then down by 80dB before
+# 9kHz: whatever lies between 8 and 9kHz folds to 7-8kHz, the band's top
+# edge, and nothing louder than that folds anywhere at all.
+ANTIALIAS_PASS_HZ = 7000.0
+ANTIALIAS_STOP_HZ = 9000.0
+ANTIALIAS_ATTENUATION_DB = 80.0
+_RESAMPLE_PLANS: dict = {}
+
+
+def _resample_plan(source_rate: int, target_rate: int, samples_in: int,
+                   samples_out: int):
+    """(indices, weights, history) for converting one chunk, cached.
+
+    A Kaiser-windowed sinc low-pass, evaluated at exactly the source
+    position each output sample falls on - a whole sample apart at
+    48kHz, a fraction off at 44.1kHz - so the filter that removes what
+    would alias is also the interpolator, and there is no straight-line
+    guess between samples to add its own distortion. Linear phase: every
+    frequency is delayed alike, by half the filter, under 2ms.
+
+    The positions repeat chunk after chunk (each chunk is the same
+    length), so the table is built once per device rate. ``history`` is
+    how many samples of the previous chunk it reaches back into.
+    """
+    key = (int(source_rate), int(target_rate), int(samples_in),
+           int(samples_out))
+    plan = _RESAMPLE_PLANS.get(key)
+    if plan is not None:
+        return plan
+    scale = target_rate / 16000.0
+    passband = ANTIALIAS_PASS_HZ * scale
+    stopband = min(ANTIALIAS_STOP_HZ * scale, source_rate / 2)
+    width = max(stopband - passband, 1.0) / source_rate   # cycles/sample
+    attenuation = ANTIALIAS_ATTENUATION_DB
+    # Kaiser's design formulas for the length and the window's shape.
+    half = int(np.ceil((attenuation - 7.95) / (14.36 * width) / 2))
+    beta = 0.1102 * (attenuation - 8.7)
+    cutoff = (passband + stopband) / 2 / source_rate
+    history = 2 * half + 1
+
+    step = samples_in / samples_out
+    centres = (history - half) + np.arange(samples_out) * step
+    base = np.floor(centres).astype(np.int64)
+    indices = base[:, None] + np.arange(-half, half + 2)[None, :]
+    offsets = centres[:, None] - indices
+    inside = np.abs(offsets) <= half
+    ratio = np.clip(offsets / half, -1.0, 1.0)
+    window = np.where(
+        inside, np.i0(beta * np.sqrt(1.0 - ratio ** 2)) / np.i0(beta), 0.0)
+    weights = np.sinc(2 * cutoff * offsets) * window
+    # Unity gain at every position, so silence stays silence and a held
+    # level is not modulated by where between samples it is read.
+    weights /= weights.sum(axis=1, keepdims=True)
+    plan = (indices, weights.astype(np.float32), history)
+    _RESAMPLE_PLANS[key] = plan
+    return plan
+
+
 class AudioRecorder:
     """Audio recording with Voice Activity Detection."""
 
@@ -771,14 +830,21 @@ class AudioRecorder:
     def _resample(self, data: bytes, source_rate: int, samples_out: int) -> bytes:
         """Convert captured audio to the rate whisper is given.
 
-        Averaging over the decimation window before interpolating is what
-        keeps this honest: dropping samples outright folds everything above
-        8kHz back into the speech as aliasing, and sibilance is exactly
-        where a microphone puts its energy.
+        A real low-pass first, then the rate change. What lies above half
+        the target rate (8kHz) cannot survive the change, and anything
+        left of it folds back into the speech band as a false tone: a
+        sibilant at 12kHz comes out at 4kHz. Averaging three samples, which
+        is what this used to do, passed 10kHz through at -6dB - straight
+        onto 6kHz - and already dulled 7.5kHz by 3dB, which is where the
+        model tells "s" from "f" from "th". Every Windows capture runs
+        through here: WASAPI hands over the device's own rate, 48kHz on
+        almost every microphone.
 
-        The output length is given rather than derived, because the frames
-        downstream have to line up: webrtcvad accepts only whole 10, 20 or
-        30ms frames and rejects anything a sample short.
+        Chunk to chunk the filter carries its history, so a 30ms boundary
+        is not a seam (see _resample_plan for the filter itself). The output length is given rather than derived,
+        because the frames downstream have to line up: webrtcvad accepts
+        only whole 10, 20 or 30ms frames and rejects anything a sample
+        short.
         """
         target = self.config.sample_rate
         if source_rate == target or not data:
@@ -786,22 +852,29 @@ class AudioRecorder:
         samples = np.frombuffer(data, dtype=np.int16)
         if samples.size == 0:
             return data
+        if source_rate < target:
+            # Nothing above the target's band to remove: interpolate only.
+            positions = np.linspace(0, samples.size - 1, samples_out)
+            converted = np.interp(positions, np.arange(samples.size),
+                                  samples.astype(np.float32))
+            return np.clip(converted, -32768, 32767).astype(
+                np.int16).tobytes()
 
-        window = max(1, int(round(source_rate / target)))
-        if window > 1:
-            padding = (-samples.size) % window
-            if padding:
-                samples = np.concatenate(
-                    [samples, np.zeros(padding, dtype=np.int16)])
-            smoothed = samples.reshape(-1, window).mean(axis=1)
+        indices, weights, reach = _resample_plan(
+            source_rate, target, samples.size, samples_out)
+        state = getattr(self, "_resample_state", None)
+        if state is None or state[0] != source_rate or state[1].size != reach:
+            history = np.zeros(reach, dtype=np.float32)
         else:
-            smoothed = samples.astype(np.float32)
-
-        if smoothed.size < 2:
-            return np.zeros(samples_out, dtype=np.int16).tobytes()
-        positions = np.linspace(0, smoothed.size - 1, samples_out)
-        converted = np.interp(positions, np.arange(smoothed.size), smoothed)
+            history = state[1]
+        joined = np.concatenate([history, samples.astype(np.float32)])
+        self._resample_state = (source_rate, joined[-reach:])
+        converted = (joined[indices] * weights).sum(axis=1)
         return np.clip(converted, -32768, 32767).astype(np.int16).tobytes()
+
+    def _reset_resampler(self) -> None:
+        """Forget the last recording's tail: a new one starts from quiet."""
+        self._resample_state = None
 
     def _note_capture_result(self, frames: list, duration_s: float) -> None:
         """Learn from a finished capture.
@@ -1305,6 +1378,7 @@ class AudioRecorder:
         rescan or a priming open cannot swap the audio system underneath.
         """
         self._capturing = True
+        self._reset_resampler()
         try:
             return self._record_push_to_talk(*args, **kwargs)
         finally:
@@ -1487,6 +1561,7 @@ class AudioRecorder:
     def record_until_silence(self, *args, **kwargs):
         """Record until silence; see _record_until_silence."""
         self._capturing = True
+        self._reset_resampler()
         try:
             return self._record_until_silence(*args, **kwargs)
         finally:

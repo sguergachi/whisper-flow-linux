@@ -476,6 +476,15 @@ class AudioRecorder:
                     log(f"[AUDIO] using WASAPI input device {replacement} "
                         f"instead")
                     device = replacement
+                # The avoidance binds every path to a device, not just
+                # the by-name pick above: handing the avoided device
+                # back here would undo it on the very next recording.
+                avoided = getattr(self, "_avoid_device", None)
+                if avoided is not None and device == avoided:
+                    other = self._first_input_on(index)
+                    if other is None or other == avoided:
+                        continue
+                    device = other
                 return self._use_device(device)
         except Exception as e:
             log(f"[AUDIO] could not pick a WASAPI device: {e}")
@@ -682,9 +691,10 @@ class AudioRecorder:
     def _note_capture_result(self, frames: list, duration_s: float) -> None:
         """Learn from a finished capture.
 
-        A device delivering bit-exact zeros for a whole utterance is
-        avoided for the rest of the session in favour of the platform
-        default. Gated on exact silence (peak == 0), never mere quiet: a
+        A pinned device delivering bit-exact zeros for a whole utterance
+        is avoided for the rest of the session in favour of the system
+        default; the system default itself is never avoided. Gated on
+        exact silence (peak == 0), never mere quiet: a
         live mic in a silent room still reads noise floor above zero,
         while a muted mic or a device node handing nothing back reads
         exactly 0. Short captures (<1s) never count - cold opens start
@@ -705,7 +715,13 @@ class AudioRecorder:
                 return
             device, name = getattr(
                 self, "_last_open_device", None) or (None, "default")
-            if device is None:
+            if device is None or getattr(
+                    self.config, "mic_device_index", None) is None:
+                # System default is never avoided. The same silence from
+                # a mic the user pinned means that device is dead; from
+                # the system default it means a muted mic, and quietly
+                # recording from a different one next time is a surprise,
+                # not a recovery. Say so and keep the promise.
                 log("[AUDIO] the default input delivered only digital "
                     "silence — check the OS default microphone and mute "
                     "switches")

@@ -63,8 +63,12 @@ def _devices():
 # scenario replaces it so that building the window cannot reach PortAudio,
 # and mic_host_api was reading its own stub back: it asserted on the names
 # the real function builds and got "Built-in mic".
-_real_list_input_devices = settings_gtk._list_input_devices
+_real_enumerate_mics = settings_gtk._enumerate_mics
+_real_list_input_devices = lambda: _real_enumerate_mics()[0]
 settings_gtk._list_input_devices = _devices
+# The window loads through _enumerate_mics; delegate it to the stubbed
+# list so no scenario reaches PortAudio through that name either.
+settings_gtk._enumerate_mics = lambda: (settings_gtk._list_input_devices(), "")
 # A saved unsupported index rematches on a worker. Tests that do not
 # stub this would open the real audio system.
 settings_gtk._remap_unsupported_mic = lambda index: None

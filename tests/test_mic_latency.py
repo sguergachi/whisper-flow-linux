@@ -269,6 +269,7 @@ def test_a_fresh_open_clears_the_failure_of_the_last_one(hot):
 def test_a_device_that_delivered_only_silence_is_not_held_ready(hot):
     """A warm stream is reused without choosing a device again, so the one
     that just proved dead would be handed to every later press."""
+    hot.config.mic_device_index = 7       # a pinned mic, not System default
     stream = Mock()
     hot._warm_stream = stream
     hot._warm_device = (7, "Dead Mic")
@@ -686,6 +687,33 @@ def test_system_default_means_the_microphone_the_os_was_told_to_use(
     _reported_machine(recorder, wasapi_default=17,
                       default_input_name="Microphone (Logi USB Headset)")
     assert recorder._input_device_index() == 18
+
+
+def test_a_silent_system_default_mic_is_never_avoided(recorder):
+    """The avoidance is for a mic the user pinned and proved dead.
+
+    On System default the same silence means a muted mic: the answer is
+    to say so, not to quietly record from a different microphone next
+    time. It only became avoidable when the default started opening by
+    its real index instead of as the platform default.
+    """
+    recorder.config.mic_device_index = None
+    recorder._last_open_device = (18, "Microphone (Logi USB Headset)")
+    recorder._avoid_device = None
+    recorder._loudness = lambda frames: (0, 0)
+    recorder._note_capture_result([b"\x00\x00" * 480], duration_s=3.0)
+    assert recorder._avoid_device is None
+
+
+def test_the_fallback_never_hands_back_the_avoided_device(
+        recorder, monkeypatch):
+    """The by-name pick checks the avoidance; the API fallback must too,
+    or avoiding a device only moves the choice to a path that re-picks it."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    recorder._avoid_device = 18
+    _reported_machine(recorder, wasapi_default=18,
+                      default_input_name="Microphone (Logi USB Headset)")
+    assert recorder._input_device_index() != 18
 
 
 def test_a_saved_mme_choice_records_through_wasapi_instead(

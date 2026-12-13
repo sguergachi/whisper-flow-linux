@@ -123,7 +123,8 @@ def list_devices(config_dir: ConfigDirOption = None):
         # One row per microphone, on the path recording uses. PortAudio
         # lists each device once per Windows audio API, and printing all
         # of them taught nobody which one to pick.
-        from .audio import default_capture_index, physical_capture_devices
+        from .audio import (default_capture_index, physical_capture_devices,
+                            rematch_capture_index)
 
         raw = []
         for i in range(pa.get_device_count()):
@@ -152,6 +153,15 @@ def list_devices(config_dir: ConfigDirOption = None):
         default_index = default_capture_index(
             [(i, name, api) for i, name, api, _ch, _rate in raw],
             default_name)
+        # 'Current' is the microphone recording will open: a saved MME
+        # index records through its WASAPI twin, so the mark belongs on
+        # the twin's row, not on an index the list no longer even shows.
+        configured = flow_app.config.mic_device_index
+        current_index = (
+            rematch_capture_index(
+                configured,
+                [(i, name, api) for i, name, api, _ch, _rate in raw])
+            if configured is not None else None)
         typer.echo("Available microphones:")
         typer.echo("─" * 50)
         for i, name, _api in devices:
@@ -159,7 +169,7 @@ def list_devices(config_dir: ConfigDirOption = None):
             marks = ""
             if i == default_index:
                 marks += "  ← system default"
-            if i == flow_app.config.mic_device_index:
+            if i == current_index:
                 marks += "  ← current"
             typer.echo(f"  [{i}] {name}{marks}")
             typer.echo(f"       Channels: {channels}, Sample Rate: {int(rate)} Hz")

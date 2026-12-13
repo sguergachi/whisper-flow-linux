@@ -108,6 +108,37 @@ def test_set_device_rejects_an_output_only_device(monkeypatch, tmp_path):
     assert not (tmp_path / ".env").exists()
 
 
+def test_list_devices_marks_the_microphone_recording_will_use(
+        monkeypatch, tmp_path):
+    """One row per mic, and 'current' lands on the WASAPI row recording
+    opens - not on the saved MME index nobody will actually record from."""
+    devices = {
+        1: {"name": "Microphone (Logi USB Headset)", "hostApi": 0,
+            "maxInputChannels": 1, "defaultSampleRate": 44100.0},
+        18: {"name": "Microphone (Logi USB Headset)", "hostApi": 1,
+             "maxInputChannels": 1, "defaultSampleRate": 48000.0},
+    }
+    apis = {0: {"name": "MME"}, 1: {"name": "Windows WASAPI"}}
+    pa = Mock()
+    pa.get_device_count.return_value = 19
+    pa.get_device_info_by_index.side_effect = lambda i: devices[i]
+    pa.get_host_api_info_by_index.side_effect = lambda i: apis[i]
+    pa.get_default_input_device_info.return_value = {
+        "name": "Microphone (Logi USB Headset)"}
+    monkeypatch.setitem(sys.modules, "pyaudio", Mock(PyAudio=lambda: pa))
+
+    flow = _flow(tmp_path)
+    flow.config.mic_device_index = 1          # the saved MME row
+    monkeypatch.setattr(cli, "WhisperFlow", lambda config_dir: flow)
+
+    result = CliRunner().invoke(cli.app, ["list-devices"])
+
+    assert result.exit_code == 0, result.output
+    assert "[18]" in result.output and "[1]" not in result.output
+    line = next(x for x in result.output.splitlines() if "[18]" in x)
+    assert "current" in line and "system default" in line
+
+
 def test_version_reports_the_build_rather_than_a_literal():
     """`--version` printed a hardcoded 0.1.0 that nothing ever updated, so
     the one command whose whole job is to say which version this is had been

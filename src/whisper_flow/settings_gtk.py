@@ -695,24 +695,14 @@ def _host_api_supported(api: str) -> bool:
     return host_api_supported(api)
 
 
-# The name the OS gave its default input on the last enumeration, so the
-# first row of the dropdown can say which microphone "System default"
-# actually is. Set by _list_input_devices; empty when it could not be read.
-_last_default_input_name = ""
+def _enumerate_mics() -> tuple[list[tuple[int, str]], str]:
+    """Physical microphones plus the name of the system default input.
 
-
-def _list_input_devices() -> list[tuple[int, str]]:
-    """(index, name) for every physical microphone, or nothing if down.
-
-    One row per microphone, on the capture path recording will use:
-    PortAudio enumerates each device once per Windows audio API - MME,
-    DirectSound, WASAPI, WDM-KS - so one headset used to be four rows
-    with the same name, differing only in a suffix nobody should have
-    to decode. `audio.physical_capture_devices` keeps the best row of
-    each (WASAPI on Windows) and drops the rest, so the name here is
-    just the microphone's name: no index, no API, nothing to learn.
+    The pair travels together: the default's name is only true of the
+    enumeration that read it, so it is returned with that list rather
+    than left in a module global for the next caller to pair with a
+    different one. The name is empty when it could not be read.
     """
-    global _last_default_input_name
     try:
         import pyaudio
         from .audio import physical_capture_devices
@@ -720,13 +710,13 @@ def _list_input_devices() -> list[tuple[int, str]]:
             pa = pyaudio.PyAudio()
         except Exception as e:
             log(f"[SETTINGS] could not open the audio system: {e}")
-            return []
+            return [], ""
         try:
             try:
-                _last_default_input_name = str(
+                default_name = str(
                     pa.get_default_input_device_info().get("name", "") or "")
             except Exception:
-                _last_default_input_name = ""
+                default_name = ""
             raw = []
             count = pa.get_device_count()
             for i in range(count):
@@ -741,13 +731,27 @@ def _list_input_devices() -> list[tuple[int, str]]:
                                 _host_api_name(pa, info)))
                 except Exception:
                     continue
-            return [(i, name) for i, name, _api in
-                    physical_capture_devices(raw)]
+            return ([(i, name) for i, name, _api in
+                     physical_capture_devices(raw)], default_name)
         finally:
             pa.terminate()
     except Exception as e:
         log(f"[SETTINGS] could not list microphones: {e}")
-        return []
+        return [], ""
+
+
+def _list_input_devices() -> list[tuple[int, str]]:
+    """(index, name) for every physical microphone, or nothing if down.
+
+    One row per microphone, on the capture path recording will use:
+    PortAudio enumerates each device once per Windows audio API - MME,
+    DirectSound, WASAPI, WDM-KS - so one headset used to be four rows
+    with the same name, differing only in a suffix nobody should have
+    to decode. `audio.physical_capture_devices` keeps the best row of
+    each (WASAPI on Windows) and drops the rest, so the name here is
+    just the microphone's name: no index, no API, nothing to learn.
+    """
+    return _enumerate_mics()[0]
 
 
 def _system_default_label(devices: list, default_name: str) -> str:
@@ -816,8 +820,7 @@ def _list_devices_and_remap(
     ``configured`` is rematched when it is missing from the list (a
     saved MME/DirectSound/WDM-KS row). None means System default.
     """
-    devices = _list_input_devices()
-    default_name = _last_default_input_name
+    devices, default_name = _enumerate_mics()
     if configured is None:
         return devices, None, default_name
     if any(i == configured for i, _ in devices):

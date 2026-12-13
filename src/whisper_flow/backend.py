@@ -46,6 +46,8 @@ SOURCE_URL = (
 )
 MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
 PARAKEET_MODEL = "ggml-parakeet-tdt-0.6b-v3-q8_0"
+COHERE_MODEL = "cohere-transcribe-2.0-Q4_K_M"
+COHERE_NANO_MODEL = "cohere-transcribe-2.0-nano-Q8_0"
 
 # The CPU tiers are 8-bit quantised. Measured on a six-core desktop, q8_0
 # transcribes 20-25% faster than the same model in f16 and downloads at less
@@ -68,9 +70,15 @@ PARAKEET_MODEL = "ggml-parakeet-tdt-0.6b-v3-q8_0"
 # weights plus the overhead small.en showed).
 MODELS = {
     "ggml-large-v3-turbo": (1624, 1950, (2060, 590)),
+    # Cohere Transcribe 2 and its Nano, in transcribe.cpp (see
+    # COHERE_MODELS). CPU: peak resident set of our Cohere worker on a
+    # six-core desktop, over 29s of speech. GPU: estimated, the weights plus
+    # Parakeet's overhead.
+    COHERE_MODEL: (1405, 1590, (1900, 560)),
     # Between large-v3-turbo and medium: more accurate than the English tiers
     # below it and far quicker than turbo on a CPU (see PARAKEET_MODELS).
     PARAKEET_MODEL: (669, 980, (1150, 560)),
+    COHERE_NANO_MODEL: (528, 750, (980, 560)),
     "ggml-medium.en-q8_0": (823, 1235, (1420, 565)),
     "ggml-small.en-q8_0": (264, 545, (745, 560)),
     "ggml-base.en-q8_0": (82, 270, (500, 565)),
@@ -81,6 +89,12 @@ MODELS = {
 MODEL_URLS = {
     PARAKEET_MODEL: ("https://huggingface.co/ggml-org/parakeet-GGUF/resolve/main/"
                      f"{PARAKEET_MODEL}.bin"),
+    # Saved as .bin like the rest; transcribe.cpp reads the GGUF header, not
+    # the file name.
+    COHERE_MODEL: ("https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/"
+                   f"resolve/main/{COHERE_MODEL}.gguf"),
+    COHERE_NANO_MODEL: ("https://huggingface.co/handy-computer/"
+                        f"cohere-transcribe-2.0-nano-gguf/resolve/main/{COHERE_NANO_MODEL}.gguf"),
 }
 
 # NVIDIA Parakeet TDT, not Whisper: 25 European languages, detected on its
@@ -91,14 +105,31 @@ MODEL_URLS = {
 # cannot load it.
 PARAKEET_MODELS = frozenset({PARAKEET_MODEL})
 
+# Cohere Transcribe 2 (Apache-2.0, December 2026): 14 languages, punctuated,
+# and the most accurate in this list - 1.37% word error on LibriSpeech
+# test-clean for the 2B, 1.59% for the Nano, against Parakeet's 1.93% and
+# Large v3 Turbo's 2.01% (transcribe.cpp's catalogue, all on its pipeline).
+# Neither whisper.cpp nor its servers can load it: it runs in a worker of its
+# own, built on transcribe.cpp. Measured in that worker on six cores, the 2B
+# (Q4_K_M, as accurate as Q8_0 and faster on a CPU) transcribes 29s of
+# German in 3.5s and the Nano in 1.3s.
+COHERE_MODELS = frozenset({COHERE_MODEL, COHERE_NANO_MODEL})
+
 
 def model_url(name: str) -> str:
     return MODEL_URLS.get(name, f"{MODEL_URL}/{name}.bin")
 
 
 def model_kind(name: str | None) -> str:
-    """Which engine loads this model: "parakeet" or "whisper"."""
-    return "parakeet" if name in PARAKEET_MODELS else "whisper"
+    """Which engine loads this model: "parakeet", "cohere" or "whisper".
+
+    Anything but "whisper" runs only in a resident worker.
+    """
+    if name in PARAKEET_MODELS:
+        return "parakeet"
+    if name in COHERE_MODELS:
+        return "cohere"
+    return "whisper"
 
 # Models that only make sense on the GPU engine. Not "runs faster on a GPU" -
 # every model does - but "unusable without one": large-v3-turbo on a CPU takes
@@ -1564,18 +1595,23 @@ class LocalBackend:
         self._resident = None
         self._resident_failed = False
 
-    def worker_exe(self) -> Path | None:
-        """Our resident worker binary, if this install has one.
+    def worker_exe(self, kind: str = "whisper") -> Path | None:
+        """Our resident worker binary for a model kind, if this install has one.
 
-        Bundled beside a frozen build (Windows: the Vulkan GPU build; Linux:
-        a CPU build). WHISPER_FLOW_WORKER names one built by hand, for running
-        from source: `cmake -S native -B build -DWHISPER_FLOW_VULKAN=OFF`.
-        Its reference.wav must sit beside it.
+        Whisper and Parakeet share one worker; Cohere has its own (see
+        COHERE_MODELS). Bundled beside a frozen build (Windows: the Vulkan
+        GPU build; Linux: a CPU build). WHISPER_FLOW_WORKER names one built by
+        hand, for running from source: `cmake -S native -B build
+        -DWHISPER_FLOW_VULKAN=OFF`, and WHISPER_FLOW_COHERE_WORKER the
+        Cohere one, from native/cohere. A reference.wav must sit beside each.
         """
-        name = ("whisper-flow-worker.exe" if sys.platform == "win32"
-                else "whisper-flow-worker")
+        cohere = kind == "cohere"
+        name = "whisper-flow-cohere-worker" if cohere else "whisper-flow-worker"
+        if sys.platform == "win32":
+            name += ".exe"
         candidates = []
-        override = os.environ.get("WHISPER_FLOW_WORKER", "").strip()
+        override = os.environ.get(
+            "WHISPER_FLOW_COHERE_WORKER" if cohere else "WHISPER_FLOW_WORKER", "").strip()
         if override:
             candidates.append(Path(override))
         bundle = bundled_dir()
@@ -1593,16 +1629,20 @@ class LocalBackend:
             return False
         if self.worker_exe() is None:
             return False
+        # The saved choice, not decode_model(): that one asks
+        # engine_is_gpu(), which asks this.
+        chosen = self.chosen_model() or getattr(self.config, "model_name", "")
+        kind = model_kind(chosen)
+        if kind == "cohere" and self.worker_exe(kind) is None:
+            return False
         if sys.platform == "win32":
             return True
         # Linux keeps the proven whisper-server for Whisper models; the worker
-        # is how a Parakeet model runs at all. The saved choice, not
-        # decode_model(): that one asks engine_is_gpu(), which asks this.
-        chosen = self.chosen_model() or getattr(self.config, "model_name", "")
-        return model_kind(chosen) == "parakeet"
+        # is how a Parakeet or Cohere model runs at all.
+        return kind != "whisper"
 
     def whisper_fallback_model(self) -> str:
-        """A Whisper model on disk, for the engines Parakeet cannot run in."""
+        """A Whisper model on disk, for the engines Parakeet and Cohere cannot run in."""
         on_gpu = self.engine_is_gpu()
         present = [name for name in MODELS
                    if model_kind(name) == "whisper"
@@ -1613,9 +1653,9 @@ class LocalBackend:
         return self.bundled_model() or "ggml-base.en-q8_0"
 
     def _for_whisper_engine(self, model: str | None) -> str | None:
-        """`model`, unless it is Parakeet, which whisper-server/cli cannot load."""
+        """`model`, unless it is one whisper-server/cli cannot load."""
         name = model or self.working_model()
-        if model_kind(name) != "parakeet":
+        if model_kind(name) == "whisper":
             return model
         fallback = self.whisper_fallback_model()
         log(f"[BACKEND] {name} runs only in the speech worker, which is not "
@@ -1639,7 +1679,9 @@ class LocalBackend:
                 log(f"[BACKEND] {model} needs a GPU; not loading it on the CPU worker")
                 return None
             try:
-                exe = self.worker_exe()
+                exe = self.worker_exe(model_kind(model))
+                if exe is None:
+                    raise RuntimeError(f"No speech worker for {model_kind(model)} models")
                 self._stderr_path = Path(self.config.config_dir) / "resident-worker.log"
                 reference = exe.parent / "reference.wav"
                 if not reference.is_file():
@@ -2030,16 +2072,16 @@ class LocalBackend:
     def model_on_gpu(self, name: str) -> bool:
         """Whether `name`, chosen here, would run on the GPU.
 
-        Per model, because the engine is: on Windows every model runs in the
-        Vulkan worker, Parakeet included, and that worker uses the GPU on an
-        NVIDIA machine. On Linux Parakeet runs only in the worker, a CPU
-        build, and the Whisper models in whisper-server, whose CUDA build is
-        the GPU one.
+        Per model, because the engine is: on Windows every model runs in a
+        Vulkan worker, Parakeet and Cohere included, and those use the GPU on
+        an NVIDIA machine. On Linux Parakeet and Cohere run only in the
+        workers, CPU builds, and the Whisper models in whisper-server, whose
+        CUDA build is the GPU one.
         """
         if sys.platform == "win32" and self.resident_available():
             return detect_accelerator().startswith("cuda")
-        if model_kind(name) == "parakeet":
-            return False        # the Linux worker is CPU; servers cannot load it
+        if model_kind(name) != "whisper":
+            return False        # the Linux workers are CPU; servers cannot load them
         return self._server_engine().startswith("cuda")
 
     def model_path(self, name: str | None = None) -> Path:
@@ -2105,9 +2147,9 @@ class LocalBackend:
                 "accelerated": on_gpu[name],
             }
             for name, (size_mb, *_) in MODELS.items()
-            # Parakeet needs our worker; offering it without one would be a
-            # download that can never be used.
-            if model_kind(name) == "whisper" or self.worker_exe() is not None
+            # Parakeet and Cohere need our workers; offering one without its
+            # worker would be a download that can never be used.
+            if model_kind(name) == "whisper" or self.worker_exe(model_kind(name)) is not None
         ]
 
         # The model in use need not be one of the five above: a bundled or

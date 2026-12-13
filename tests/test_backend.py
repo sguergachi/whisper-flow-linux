@@ -83,8 +83,10 @@ def test_a_busy_machine_steps_down_to_what_fits_in_free_memory(monkeypatch):
 
 
 def test_the_models_are_listed_in_tier_order():
-    assert list(MODELS)[:3] == ["ggml-large-v3-turbo",
+    assert list(MODELS)[:5] == ["ggml-large-v3-turbo",
+                                backend_module.COHERE_MODEL,
                                 backend_module.PARAKEET_MODEL,
+                                backend_module.COHERE_NANO_MODEL,
                                 "ggml-medium.en-q8_0"]
 
 

@@ -46,7 +46,8 @@ class ResidentWorker:
                  log_path: Path, creationflags: int = 0, adopt=None,
                  flash_attn: bool = True, env=None, kind: str = "whisper"):
         self.exe, self.model, self.gpu = Path(exe), Path(model), gpu
-        # "whisper" or "parakeet": which engine the worker loads the model with.
+        # "whisper", "parakeet" or "cohere": which engine the worker loads the
+        # model with. Cohere's is a worker of its own (native/cohere).
         self.kind = kind
         self._lock = threading.Lock()
         self._responses = queue.Queue()

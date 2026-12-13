@@ -293,6 +293,27 @@ jobs:
           .venv/bin/python native/smoke.py "$target/whisper-flow-worker" \
             /tmp/parakeet.bin "$target/reference.wav" --parakeet --unicode-path
 
+      - name: Build the Cohere speech worker (CPU)
+        # Cohere Transcribe 2 runs in transcribe.cpp, whose patched ggml cannot
+        # share a binary with whisper.cpp's: a worker of its own, beside the
+        # other, speaking the same pipe protocol. The Nano proves it here;
+        # the 2B is the same engine, four times the weights.
+        run: |
+          set -euo pipefail
+          cmake -S native/cohere -B cohere-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DWHISPER_FLOW_VULKAN=OFF
+          cmake --build cohere-build --target whisper-flow-cohere-worker -j 4
+          target=packaging/linux/dist/whisper-flow/worker
+          cp cohere-build/whisper-flow-cohere-worker "$target/"
+          cp cohere-build/_deps/transcribe-src/LICENSE "$target/transcribe.cpp-LICENSE.txt"
+          cp cohere-build/_deps/transcribe-src/THIRD-PARTY-LICENSES.md \
+            "$target/transcribe.cpp-THIRD-PARTY-LICENSES.md"
+          "$target/whisper-flow-cohere-worker" --help
+          curl -fsSL -o /tmp/cohere-nano.bin \
+            https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/main/cohere-transcribe-2.0-nano-Q8_0.gguf
+          .venv/bin/python native/smoke.py "$target/whisper-flow-cohere-worker" \
+            /tmp/cohere-nano.bin "$target/reference.wav" --cohere --unicode-path
+
       - name: Bundle the speech engine and a model
         # Same idea as Windows: offline dictation from the first launch.
         # base.en-q8_0 keeps up on any CPU and fits a release asset.
@@ -649,6 +670,28 @@ jobs:
           test -s "$target/libwinpthread-1.dll"
           "$target/whisper-flow-worker.exe" --help
 
+      - name: Build the Cohere Vulkan speech worker
+        # Cohere Transcribe 2 runs in transcribe.cpp, whose patched ggml cannot
+        # share a binary with whisper.cpp's: its own worker, same protocol,
+        # same app-local DLLs as the one above.
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cmake -S native/cohere -B cohere-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build cohere-build --target whisper-flow-cohere-worker -j 4
+          target=packaging/windows/dist/whisper-flow/worker
+          cp cohere-build/whisper-flow-cohere-worker.exe "$target/"
+          cp cohere-build/_deps/transcribe-src/LICENSE "$target/transcribe.cpp-LICENSE.txt"
+          cp cohere-build/_deps/transcribe-src/THIRD-PARTY-LICENSES.md \
+            "$target/transcribe.cpp-THIRD-PARTY-LICENSES.md"
+          objdump -p cohere-build/whisper-flow-cohere-worker.exe |
+            awk '/DLL Name:/ {print $3}' > cohere-build/dependencies.txt
+          cat cohere-build/dependencies.txt
+          while IFS= read -r dll; do
+            if [[ -f "/ucrt64/bin/$dll" ]]; then cp "/ucrt64/bin/$dll" "$target/"; fi
+          done < cohere-build/dependencies.txt
+          "$target/whisper-flow-cohere-worker.exe" --help
+
       - name: Bundle the app-local Visual C++ runtime
         shell: pwsh
         run: |
@@ -683,6 +726,14 @@ jobs:
             packaging/windows/dist/whisper-flow/worker/whisper-flow-worker.exe \
             parakeet.bin native-build/_deps/whisper-src/samples/jfk.wav \
             --parakeet --isolated-dlls
+          # Cohere runs in its own worker. Neither model is bundled; the Nano
+          # (528MB) proves the shipped binary loads and decodes the family.
+          curl -fsSL -o cohere-nano.bin \
+            https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/main/cohere-transcribe-2.0-nano-Q8_0.gguf
+          python native/smoke.py \
+            packaging/windows/dist/whisper-flow/worker/whisper-flow-cohere-worker.exe \
+            cohere-nano.bin native-build/_deps/whisper-src/samples/jfk.wav \
+            --cohere --unicode-path --isolated-dlls
 
       - name: Build the installer with Velopack
         # Velopack rather than Inno Setup, and rather than Squirrel.Windows,
@@ -741,7 +792,7 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zip = [System.IO.Compression.ZipFile]::OpenRead("$PWD/installer-out/WhisperFlow-win-Portable.zip")
           try {
-            foreach ($file in @('worker/whisper-flow-worker.exe', 'worker/reference.wav', 'worker/vulkan-1.dll', 'worker/libwinpthread-1.dll', 'native-runtime/vcruntime140_1.dll')) {
+            foreach ($file in @('worker/whisper-flow-worker.exe', 'worker/whisper-flow-cohere-worker.exe', 'worker/reference.wav', 'worker/vulkan-1.dll', 'worker/libwinpthread-1.dll', 'native-runtime/vcruntime140_1.dll')) {
               if (-not ($zip.Entries | Where-Object { $_.FullName.EndsWith("/$file") -and $_.Length -gt 0 })) {
                 throw "Published portable package is missing $file"
               }

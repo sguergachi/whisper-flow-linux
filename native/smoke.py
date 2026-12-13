@@ -1,6 +1,6 @@
 """Exercise the packaged worker twice: one process, one model load.
 
-smoke.py WORKER MODEL REFERENCE.wav [--gpu] [--parakeet] [--unicode-path]
+smoke.py WORKER MODEL REFERENCE.wav [--gpu] [--parakeet | --cohere] [--unicode-path]
 [--isolated-dlls] [--no-flash-attention]
 """
 import os
@@ -36,7 +36,8 @@ def main():
         worker = ResidentWorker(exe, model,
                                 4, "--gpu" in sys.argv[4:], Path(directory) / "worker.log",
                                 flash_attn="--no-flash-attention" not in sys.argv[4:],
-                                kind="parakeet" if "--parakeet" in sys.argv[4:] else "whisper")
+                                kind=("parakeet" if "--parakeet" in sys.argv[4:] else
+                                      "cohere" if "--cohere" in sys.argv[4:] else "whisper"))
         try:
             print("known-speech check:", worker.verify_reference(Path(sys.argv[3])))
             pid = worker.process.pid

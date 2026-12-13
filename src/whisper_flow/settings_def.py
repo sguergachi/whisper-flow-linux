@@ -331,6 +331,8 @@ def model_sizes(item: dict) -> str:
 # the list says which model it is, and the row's second line the rest.
 _MODEL_NAMES = {
     "ggml-large-v3-turbo": ("Large v3 Turbo", "Multilingual"),
+    "cohere-transcribe-2.0-Q4_K_M": ("Cohere Transcribe 2", "14 languages"),
+    "cohere-transcribe-2.0-nano-Q8_0": ("Cohere Transcribe 2 Nano", "14 languages"),
     "ggml-parakeet-tdt-0.6b-v3-q8_0": ("Parakeet v3", "25 languages"),
     "ggml-medium.en-q8_0": ("Medium", "English"),
     "ggml-small.en-q8_0": ("Small", "English"),
@@ -347,14 +349,18 @@ def model_title(name: str) -> str:
 
 # How the models compare, for the Speed and Accuracy columns: a rank from
 # 1 to 5 against the others in this list, not a measurement. Accuracy
-# follows the published word error rates (the Open ASR leaderboard and
-# Whisper's own paper): Parakeet v3 and Large v3 Turbo lead, then Medium,
-# Small, Base and Tiny in that order. Speed depends on what runs the model,
-# so it has two ranks: on a GPU everything up to Medium keeps up with
-# speech and Large v3 Turbo is close; on a processor the big Whisper models
-# fall far behind, and Parakeet, built for it, does not.
+# follows the published word error rates (the Open ASR leaderboard,
+# Whisper's own paper and transcribe.cpp's catalogue): the two Cohere
+# models, Parakeet v3 and Large v3 Turbo lead, then Medium, Small, Base and
+# Tiny in that order. Speed depends on what runs the model, so it has two
+# ranks: on a GPU everything up to Medium keeps up with speech and Large v3
+# Turbo is close; on a processor the big Whisper models fall far behind,
+# Cohere Transcribe 2 keeps up at about eight times speech on six cores, and
+# Parakeet and the Cohere Nano, built for it, are faster still.
 #                                   speed on GPU, on CPU, accuracy
 _MODEL_TRAITS = {
+    "cohere-transcribe-2.0-Q4_K_M":    (4, 3, 5),
+    "cohere-transcribe-2.0-nano-Q8_0": (5, 5, 5),
     "ggml-large-v3-turbo":            (4, 1, 5),
     "ggml-parakeet-tdt-0.6b-v3-q8_0": (5, 4, 5),
     "ggml-medium.en-q8_0":            (3, 2, 4),

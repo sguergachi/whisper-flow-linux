@@ -134,32 +134,37 @@ WIDTH = round(BASE_WIDTH * SIZE_SCALE)
 RADIUS = HEIGHT / 2
 BOTTOM_MARGIN = int(os.environ.get("WHISPER_FLOW_HUD_BOTTOM_MARGIN", "28"))
 
+# Three slots across the pill, and nothing crosses from one to the next:
+# the dot on the left, the waveform in the middle, and on the right the close
+# X, which is mirrored from the dot and only drawn on hover. The X used to sit
+# on top of the last bars; an action gets a slot of its own (DESIGN.md, rule
+# 2), so the waveform ends where the right slot starts and the two margins
+# match.
 DOT_X = 27 * SIZE_SCALE
 DOT_R = 4.5 * SIZE_SCALE
 WAVE_L = 48 * SIZE_SCALE
-WAVE_R = WIDTH - 24 * SIZE_SCALE
-BARS = 30                       # a count, not a measurement
+WAVE_R = WIDTH - WAVE_L
+CLOSE_X = WIDTH - DOT_X
+CLOSE_R = 4.0 * SIZE_SCALE      # half the X's arm, corner to centre
+BARS = 26                       # a count, not a measurement
 BAR_W = 2.6 * SIZE_SCALE
 BAR_MAX = 15.0 * SIZE_SCALE
-BAR_OUTLINE = 0.9 * SIZE_SCALE   # dark ring hugging each bar
-BAR_SHADOW_DX = 0.9 * SIZE_SCALE  # cast shadow offset, down and to the right
-BAR_SHADOW_DY = 1.4 * SIZE_SCALE
 
 # The processing state: after the key is let go and while the transcript is
 # still being worked out. The pill stays up rather than vanishing into a gap
 # where nothing says whether anything is happening.
 #
-# Blue, not the recording red, because the two states must not be mistaken
-# for each other at a glance - the point of keeping the pill on screen is
-# lost if it still looks like it is listening.
-#
 # The marker the daemon drops beside the level file. It is how an overlay
 # with no command pipe - every non-Windows one, which is spawned per
 # recording - learns the recording has ended and the waiting has begun.
 PROCESSING_SUFFIX = ".processing"
-PROCESS_RGB = (0.45, 0.72, 1.0)
 PROCESS_RING_R = 1.55       # spinner radius, in dot radii
-PROCESS_TINT = 0.75         # how far the bars move towards PROCESS_RGB
+# Processing is the normal second half of every dictation, not an exception,
+# so it is not given a colour of its own (DESIGN.md, rule 1). What tells it
+# apart from listening is that the dot has become a spinner and the bars
+# have stopped following the voice: they sweep, and in the secondary ink.
+PROCESS_RGB = (0.631, 0.631, 0.667)   # #a1a1aa, the settings' secondary text
+INK_RGB = (0.980, 0.980, 0.980)       # #fafafa, the settings' primary text
 # The timings live in hud_anim, which is where they can be tested.
 
 # The stop control. The single-press modes (auto-transcribe) end on silence,
@@ -180,7 +185,10 @@ STOP_BTN_X = int((WIDTH - STOP_BTN_W) / 2)
 STOP_GLYPH = 7
 
 STROKE_W = 1.0              # outline width in surface-local units
-STROKE_RGB = (0.42, 0.43, 0.47)
+# The hairline every floating surface wears: white at 12% over #18181b,
+# flattened to the solid colour it makes. Solid, because a translucent
+# stroke picks up whatever is behind the glass and reads as a ragged edge.
+STROKE_RGB = (0.203, 0.203, 0.214)
 # The blur region is built from rectangles and cannot be antialiased, so its
 # rounded ends are a staircase. Keeping it inside the outline hides that edge
 # under the stroke instead of leaving a ragged rim of blur outside the pill.
@@ -197,8 +205,12 @@ SQUIRCLE_STEPS = 96
 CAP_EXT = 1.12   # cap reaches this many half-heights along the edge
 # Tint laid over the compositor's blur. Higher alpha reads darker but hides
 # more of the frost, so this is the one knob that trades the two off.
-MATERIAL_RGB = (0.03, 0.03, 0.04)
-MATERIAL_ALPHA = 0.80
+# #18181b, the one colour everything that floats is drawn in - toasts,
+# dialogs, the save bar and this.
+# Nearly opaque: the frost is a hint under it, not the surface itself, and
+# it keeps the pill one colour from one wallpaper to the next.
+MATERIAL_RGB = (0.094, 0.094, 0.106)
+MATERIAL_ALPHA = 0.93
 if IS_WINDOWS:
     # Opaque when there is nothing behind the pill to show. Translucency
     # over a raw desktop is not glass, it just looks like a bug. This is
@@ -215,20 +227,20 @@ DWM_CORNER_RADIUS = 8
 # Rim masking the blur region's edge. Only just wider than the inset: it is
 # darker than the glass, so every extra pixel reads as a heavy border.
 EDGE_COVER = BLUR_INSET + 0.5
-EDGE_COVER_ALPHA = 0.90
-# Inner shadow, in the CSS sense: it holds full strength for SPREAD, then
-# fades out over BLUR. Concentric strokes clipped to the pill stand in for a
-# gradient - each covers half its line width inward, so keeping every radius
-# at or beyond SPREAD leaves that band evenly covered and only the outer ones
-# thin out, which is the falloff.
-INNER_SHADOW_ALPHA = 0.20
-INNER_SHADOW_SPREAD = 1
-INNER_SHADOW_BLUR = 1
-INNER_SHADOW_STEPS = 6   # a 2px band needs few bands to look smooth
-INNER_SHADOW_RGB = (0.13, 0.13, 0.15)
+# Within a hair of the fill: any darker and the rim reads as a dark border
+# inside the hairline wherever the wallpaper behind is light.
+EDGE_COVER_ALPHA = 0.96
+# No sheen, no inner shadow, no glow: the pill is one flat material and a
+# hairline, like every other surface that floats. They were a gloss on top
+# of the glass that made it read as a button.
 
-FADE_MS = 200.0      # fade in and out duration
-FADE_SCALE = 0.1     # shrink by this much at zero opacity, growing to full
+# In fast and out faster. The pill answers a key press, so it eases *out* -
+# all of its movement up front, where the press is - rather than creeping
+# off the line the way an ease-in-out does. Leaving is quicker than
+# arriving: nobody waits to watch it go.
+FADE_IN_MS = 180.0
+FADE_OUT_MS = 130.0
+FADE_SCALE = 0.04    # grows from 96%: enough to feel it arrive, not to see it zoom
 LEVEL_EASE = 0.30    # how fast a bar chases its target height
 RISK_EASE = 0.12     # how fast the wave colour chases noise risk (slower = less flicker)
 # While the daemon is still opening the microphone the pill is already up, but
@@ -340,9 +352,9 @@ def _unix_signal_add(sig, callback):
 
 
 def _ease(t: float) -> float:
-    """Smoothstep: eases out of rest and into rest, unlike a linear ramp."""
+    """Ease-out (quartic): fast off the mark, settling into rest."""
     t = max(0.0, min(1.0, t))
-    return t * t * (3.0 - 2.0 * t)
+    return 1.0 - (1.0 - t) ** 4
 
 
 def _squircle_points(x, y, w, h, n=SQUIRCLE_N, cap=CAP_EXT, steps=SQUIRCLE_STEPS):
@@ -1200,7 +1212,7 @@ class HudWindow(Gtk.Window):
         # hide a moment before the next press took the new pill down with it
         # - hidden for the whole recording, with nothing left to show it.
         self._quit_gen += 1
-        GLib.timeout_add(int(FADE_MS) + 150, self._after_fade_out,
+        GLib.timeout_add(int(FADE_OUT_MS) + 150, self._after_fade_out,
                          self._quit_gen)
 
     def _after_fade_out(self, gen=None):
@@ -1831,14 +1843,14 @@ class HudWindow(Gtk.Window):
             return True         # mapped, but not yet moved where it belongs
         now = time.monotonic()
         if self._fade_out_t0 is None:
-            self.alpha = _ease((now - self._fade_in_t0) * 1000.0 / FADE_MS)
+            self.alpha = _ease((now - self._fade_in_t0) * 1000.0 / FADE_IN_MS)
             # Only once the glass is opaque: the compositor blur cannot be
             # faded, so switching it while the pill is still translucent shows
             # a bare blurred patch with hard edges instead of a fade.
             if self.alpha >= 0.999 and self._blur is not None:
                 self._blur.set_active(True)
         else:
-            t = (now - self._fade_out_t0) * 1000.0 / FADE_MS
+            t = (now - self._fade_out_t0) * 1000.0 / FADE_OUT_MS
             self.alpha = self._fade_out_from * (1.0 - _ease(t))
             if t >= 1.0:
                 self._after_fade_out()
@@ -1985,8 +1997,8 @@ class HudWindow(Gtk.Window):
         """Everything about the pill that is not the dot or the waveform.
 
         Depends only on the alpha, which is why it can be cached: the fill,
-        the sheen, the rim, the inner shadow and the outline are the same
-        picture on every frame once the fade is over.
+        the rim and the outline are the same picture on every frame once the
+        fade is over.
 
         The outline used to be drawn after the bars, to be certain nothing
         painted over it. It is safe here - the waveform stops well inside
@@ -2006,13 +2018,6 @@ class HudWindow(Gtk.Window):
                     else MATERIAL_ALPHA)
         self._outline(cr, inner, inner, w - 2 * inner, pill_h - 2 * inner)
         cr.set_source_rgba(*MATERIAL_RGB, material * a)
-        cr.fill_preserve()
-
-        sheen = cairo.LinearGradient(0, 0, 0, pill_h)
-        sheen.add_color_stop_rgba(0.0, 1, 1, 1, 0.10 * a)
-        sheen.add_color_stop_rgba(0.45, 1, 1, 1, 0.015 * a)
-        sheen.add_color_stop_rgba(1.0, 0, 0, 0, 0.14 * a)
-        cr.set_source(sheen)
         cr.fill()
 
         # Everything to the border is clipped to the pill, so strokes centred
@@ -2028,17 +2033,6 @@ class HudWindow(Gtk.Window):
         cr.set_line_width(2 * EDGE_COVER)
         cr.set_source_rgba(*MATERIAL_RGB, EDGE_COVER_ALPHA * a)
         cr.stroke()
-
-        # Inner shadow. Layers composite as 1-(1-x)^n rather than adding, so
-        # solve for the per-band alpha that lands on the target.
-        band = 1.0 - (1.0 - INNER_SHADOW_ALPHA) ** (1.0 / INNER_SHADOW_STEPS)
-        for i in range(INNER_SHADOW_STEPS):
-            frac = i / max(1, INNER_SHADOW_STEPS - 1)
-            reach = INNER_SHADOW_SPREAD + INNER_SHADOW_BLUR * frac
-            self._outline(cr, 0, 0, w, pill_h)
-            cr.set_line_width(2 * reach)
-            cr.set_source_rgba(*INNER_SHADOW_RGB, band * a)
-            cr.stroke()
         cr.restore()
 
         # Solid and fully opaque: a translucent hairline picks up whatever is
@@ -2074,13 +2068,13 @@ class HudWindow(Gtk.Window):
         cr.set_line_width(1.8 * SIZE_SCALE)
 
         cr.new_path()
-        cr.set_source_rgba(*PROCESS_RGB, 0.22 * a)
+        cr.set_source_rgba(*INK_RGB, 0.14 * a)
         cr.arc(DOT_X, mid, radius, 0, 2 * math.pi)
         cr.stroke()
 
         head = _anim.spinner_angle(t)
         cr.new_path()
-        cr.set_source_rgba(*PROCESS_RGB, 0.95 * a)
+        cr.set_source_rgba(*INK_RGB, a)
         cr.arc(DOT_X, mid, radius, head, head + _anim.ARC)
         cr.stroke()
 
@@ -2106,11 +2100,14 @@ class HudWindow(Gtk.Window):
         # alpha so the two cannot drift apart. Exactly 1 at rest, so hit
         # testing against unscaled widget coordinates stays correct. Applied
         # after the clear, which must cover the whole surface untransformed.
+        # About the pill's centre, not the window's: with the stop tab
+        # hanging below, the window's centre is lower and the pill would
+        # drift upward as it grew.
         scale = 1.0 - FADE_SCALE * (1.0 - a)
         cr.save()
-        cr.translate(w / 2.0, h / 2.0)
+        cr.translate(w / 2.0, mid)
         cr.scale(scale, scale)
-        cr.translate(-w / 2.0, -h / 2.0)
+        cr.translate(-w / 2.0, -mid)
 
         # The stop tab is drawn first so the pill's complete capsule sits
         # on top of it. The tab tucks a few pixels under the pill and the
@@ -2123,7 +2120,7 @@ class HudWindow(Gtk.Window):
         # acrylic arrives already blurred and tinted, so the full material
         # over the top would flatten it back into the slab it replaced.
         # The chrome, from a cached image whenever it can be. None of it -
-        # fill, sheen, rim, inner shadow, outline - depends on anything but
+        # fill, rim, outline - depends on anything but
         # the alpha, and the alpha is 1 for all but the 200ms of a fade. It
         # was being rebuilt sixty times a second regardless: ten outline
         # paths and a gradient per frame, for a picture identical to the
@@ -2144,11 +2141,9 @@ class HudWindow(Gtk.Window):
         # How lit the dot and bars are: dim until the microphone is live.
         lit = self.ready_mix
         # Live recording: wave + dot tint by noise / transcription risk
-        # (white → yellow → red). Processing keeps the blue spinner path.
+        # (white → amber → red). Processing sweeps in the secondary ink.
         if self.processing:
-            wave_rgb = (
-                1.0 + (channel - 1.0) * PROCESS_TINT for channel in PROCESS_RGB)
-            wave_rgb = tuple(wave_rgb)
+            wave_rgb = PROCESS_RGB
         else:
             wave_rgb = _anim.risk_rgb(self.shown_risk)
 
@@ -2158,12 +2153,9 @@ class HudWindow(Gtk.Window):
             elapsed = time.monotonic() - self.start
             breathe = 0.62 + 0.38 * (0.5 + 0.5 * math.sin(elapsed * 3.0))
             # Dot follows the same risk colour so the whole pill reads one
-            # status, not white bars next to a forever-red mic.
-            dr, dg, db = wave_rgb
-            cr.set_source_rgba(dr, dg, db, 0.18 * breathe * a * lit)
-            cr.arc(DOT_X, mid, DOT_R * 2.4, 0, 2 * math.pi)
-            cr.fill()
-            cr.set_source_rgba(dr, dg, db, breathe * a * lit)
+            # status, not white bars next to a forever-red mic. No halo
+            # round it: a glow is a soft shadow by another name.
+            cr.set_source_rgba(*wave_rgb, breathe * a * lit)
             cr.arc(DOT_X, mid, DOT_R, 0, 2 * math.pi)
             cr.fill()
 
@@ -2172,7 +2164,9 @@ class HudWindow(Gtk.Window):
         # caps, drawn between the centres of its end caps - the same shape
         # from one path operation instead of four arcs. Ninety filled paths
         # a frame was the single largest cost in here.
-        step = (WAVE_R - WAVE_L) / float(BARS)
+        # First and last bar sit exactly on the slot's edges, so the
+        # waveform is centred in the pill and the two margins match.
+        step = (WAVE_R - WAVE_L - BAR_W) / float(max(1, BARS - 1))
         dim = (1.0 - 0.55 * self.hover) * lit
         half_cap = BAR_W / 2
         ends = []
@@ -2182,23 +2176,9 @@ class HudWindow(Gtk.Window):
 
         cr.set_line_cap(cairo.LINE_CAP_ROUND)
 
-        # Shadow and outline are one colour across every bar, so each is a
-        # single path of thirty subpaths and one stroke, not thirty of each.
-        cr.set_line_width(BAR_W)
-        cr.set_source_rgba(0, 0, 0, 0.34 * dim * a)
-        for x, reach, _ in ends:
-            cr.move_to(x + BAR_SHADOW_DX, mid - reach + BAR_SHADOW_DY)
-            cr.line_to(x + BAR_SHADOW_DX, mid + reach + BAR_SHADOW_DY)
-        cr.stroke()
-
-        cr.set_line_width(BAR_W + 2 * BAR_OUTLINE)
-        cr.set_source_rgba(0, 0, 0, 0.46 * dim * a)
-        for x, reach, _ in ends:
-            cr.move_to(x, mid - reach)
-            cr.line_to(x, mid + reach)
-        cr.stroke()
-
-        # Per-bar alpha; colour is risk (or processing blue) for the whole row.
+        # Flat bars on the flat material: no cast shadow, no dark ring. Both
+        # were there to lift the bars off a glossier pill than this one.
+        # Per-bar alpha; colour is risk (or processing grey) for the whole row.
         red, green, blue = wave_rgb
         cr.set_line_width(BAR_W)
         for x, reach, level in ends:
@@ -2209,42 +2189,61 @@ class HudWindow(Gtk.Window):
             cr.stroke()
 
         if self.hover > 0.01:
-            cx, r = w - 21 * SIZE_SCALE, 4.0 * SIZE_SCALE
-            cr.set_source_rgba(1, 1, 1, 0.75 * self.hover * a)
-            cr.set_line_width(1.4)
-            cr.move_to(cx - r, mid - r)
-            cr.line_to(cx + r, mid + r)
-            cr.move_to(cx + r, mid - r)
-            cr.line_to(cx - r, mid + r)
+            r = CLOSE_R
+            cr.set_source_rgba(*INK_RGB, 0.85 * self.hover * a)
+            cr.set_line_width(1.5)
+            cr.move_to(CLOSE_X - r, mid - r)
+            cr.line_to(CLOSE_X + r, mid + r)
+            cr.move_to(CLOSE_X + r, mid - r)
+            cr.line_to(CLOSE_X - r, mid + r)
             cr.stroke()
 
         cr.restore()
 
     def _draw_toast_text(self, cr, w, mid, a):
-        """One centred label in the capsule: words instead of the waveform."""
-        text = self._fit_toast_text(cr, self.toast_text or "", w)
-        if not text:
-            return
-        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL,
-                            cairo.FONT_WEIGHT_NORMAL)
-        cr.set_font_size(13.0)
-        _, _, text_w, text_h, _, _ = cr.text_extents(text)
-        cr.set_source_rgba(1, 1, 1, 0.92 * a)
-        cr.move_to((w - text_w) / 2, mid + text_h / 2)
-        cr.show_text(text)
+        """One centred label in the capsule: words instead of the waveform.
 
-    @staticmethod
-    def _fit_toast_text(cr, text: str, w: float) -> str:
-        """Trim a label with an ellipsis until it fits the capsule."""
-        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL,
-                            cairo.FONT_WEIGHT_NORMAL)
-        cr.set_font_size(13.0)
-        room = w - 2 * RADIUS
-        if cr.text_extents(text)[2] <= room:
-            return text
-        while len(text) > 1 and cr.text_extents(text + "…")[2] > room:
-            text = text[:-1]
-        return (text + "…").strip()
+        Set with Pango, in the desktop's own UI font, so it is the same type
+        as the settings window rather than cairo's toy "Sans". Centred on the
+        font's line box, not on the ink of this one string: measured from
+        the ink, a label with a descender sat higher than one without.
+        """
+        layout = self._toast_layout(cr, w)
+        text = self.toast_text or ""
+        layout.set_markup(_toast_markup(text), -1)
+        if layout.is_ellipsized():
+            # The label is what is already known; the value is the news.
+            # When both cannot fit, the value has the line to itself.
+            layout.set_markup(_toast_markup(text, label=False), -1)
+        width, height = layout.get_pixel_size()
+        cr.set_source_rgba(*INK_RGB, a)
+        cr.move_to((w - width) / 2, mid - height / 2)
+        _PangoCairo.show_layout(cr, layout)
+
+    def _toast_layout(self, cr, w):
+        """A one-line layout that ellipsizes in the middle to fit the capsule.
+
+        In the middle, because a device name carries its meaning at both
+        ends: Windows calls a microphone "Microphone Array (Realtek(R)
+        Audio)", and cut at the end that is "Microphone Array (Re…".
+        """
+        global _Pango, _PangoCairo
+        if _PangoCairo is None:
+            # Only a toast needs it, and the pill is on the hot path of every
+            # key press: loaded the first time a label is drawn, not at start.
+            gi.require_version("Pango", "1.0")
+            gi.require_version("PangoCairo", "1.0")
+            from gi.repository import Pango as _Pango  # noqa: N814
+            from gi.repository import PangoCairo as _PangoCairo  # noqa: N814
+        layout = _PangoCairo.create_layout(cr)
+        font = _Pango.FontDescription.from_string(_ui_font_family())
+        font.set_weight(_Pango.Weight.MEDIUM)
+        font.set_absolute_size(TOAST_PX * _Pango.SCALE)
+        layout.set_font_description(font)
+        layout.set_width(int((w - 2 * RADIUS) * _Pango.SCALE))
+        layout.set_ellipsize(_Pango.EllipsizeMode.MIDDLE)
+        layout.set_single_paragraph_mode(True)
+        return layout
 
     def _draw_stop_button(self, cr, a):
         """The round-rect tab tucked under the pill's bottom centre.
@@ -2261,14 +2260,10 @@ class HudWindow(Gtk.Window):
         material = (ACRYLIC_TINT_ALPHA if self._style == "accent-acrylic"
                     else MATERIAL_ALPHA)
         cr.set_source_rgba(*MATERIAL_RGB, material * a)
-        cr.fill_preserve()
         if hov > 0.01:
-            cr.set_source_rgba(1, 1, 1, 0.12 * hov * a)
             cr.fill_preserve()
-        sheen = cairo.LinearGradient(0, y0, 0, y1)
-        sheen.add_color_stop_rgba(0.0, 1, 1, 1, 0.10 * a)
-        sheen.add_color_stop_rgba(1.0, 0, 0, 0, 0.14 * a)
-        cr.set_source(sheen)
+            # The settings window's hover: white at 6%, nothing more.
+            cr.set_source_rgba(1, 1, 1, 0.06 * hov * a)
         cr.fill()
 
         # Stroke only the hanging lip. The flat top lives under the pill
@@ -2289,9 +2284,43 @@ class HudWindow(Gtk.Window):
         hang_h = y1 - hang_top
         gx = x0 + (bw - STOP_GLYPH) / 2
         gy = hang_top + max(0.0, (hang_h - STOP_GLYPH) / 2)
-        cr.set_source_rgba(1, 1, 1, (0.82 + 0.18 * hov) * a)
+        ink = tuple(s + (i - s) * hov for s, i in zip(PROCESS_RGB, INK_RGB))
+        cr.set_source_rgba(*ink, a)
         _round_rect(cr, gx, gy, STOP_GLYPH, STOP_GLYPH, 1.6)
         cr.fill()
+
+
+# Loaded on first use; see HudWindow._toast_layout.
+_Pango = None
+_PangoCairo = None
+TOAST_PX = 12.0
+
+
+def _ui_font_family() -> str:
+    """The desktop's UI font, the one the settings window is set in."""
+    try:
+        name = Gtk.Settings.get_default().props.gtk_font_name or ""
+    except Exception:
+        name = ""
+    family = name.rsplit(" ", 1)[0] if name[-1:].isdigit() else name
+    return family or "Sans"
+
+
+def _toast_markup(text: str, label: bool = True) -> str:
+    """"Microphone: AirPods Pro" as a label and its value.
+
+    The label is in the secondary ink and the value in the primary one, so
+    the eye lands on what changed. Text with no label is all primary; with
+    `label` False only the value is set.
+    """
+    from html import escape
+    name, sep, value = text.partition(": ")
+    if not sep or not value.strip():
+        return escape(text)
+    if not label:
+        return escape(value.strip())
+    return (f'<span foreground="#a1a1aa">{escape(name)}</span>'
+            f"  {escape(value.strip())}")
 
 
 def _post(callback, *args):

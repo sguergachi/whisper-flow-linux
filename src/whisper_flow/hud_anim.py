@@ -47,9 +47,11 @@ SNR_BAD_DB = 9.0
 # Risk score 0..1: white → yellow → red.
 RISK_YELLOW_AT = 0.40
 RISK_RED_AT = 0.78
-GOOD_RGB = (0.95, 0.97, 1.0)      # cool white (recording, clean)
-WARN_RGB = (1.0, 0.82, 0.18)      # yellow — elevated noise / soft voice
-BAD_RGB = (1.0, 0.30, 0.26)       # red — poor transcription likely
+# The settings window's own inks, so a warning on the pill is the same
+# warning colour as one in the window.
+GOOD_RGB = (0.980, 0.980, 0.980)  # #fafafa, primary text (recording, clean)
+WARN_RGB = (0.984, 0.749, 0.141)  # #fbbf24 — elevated noise / soft voice
+BAD_RGB = (0.973, 0.443, 0.443)   # #f87171 — poor transcription likely
 
 
 def _percentile(values: list[float], pct: float) -> float:

@@ -200,13 +200,29 @@ def _pa_with(inputs, default):
     return pa
 
 
-def test_input_signature_names_choice_default_and_offered():
+def test_input_signature_names_choice_default_and_offered(monkeypatch):
+    """Off Windows no device chosen is the platform default: None."""
+    monkeypatch.setattr(sys, "platform", "linux")
     recorder = _recorder()
     recorder.pa = _pa_with([("Speakers", False), ("Mic A", True),
                             ("Mic B", True)], "Mic A")
     recorder.config.mic_device_index = None
     assert recorder.input_signature() == (
         None, "Mic A", frozenset({"Mic A", "Mic B"}))
+
+
+def test_input_signature_on_windows_names_the_default_it_resolved(
+        monkeypatch):
+    """On Windows "System default" is resolved to a device, by the OS
+    default's name, so the choice in the signature is that device's index
+    and not None - which is what tells the daemon the default moved."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    recorder = _recorder()
+    recorder.pa = _pa_with([("Speakers", False), ("Mic A", True),
+                            ("Mic B", True)], "Mic A")
+    recorder.config.mic_device_index = None
+    assert recorder.input_signature() == (
+        1, "Mic A", frozenset({"Mic A", "Mic B"}))
 
 
 def test_input_signature_none_without_audio():

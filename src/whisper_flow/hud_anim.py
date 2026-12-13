@@ -8,7 +8,7 @@ reading its source rather than by running it.
 
 Numbers need none of that. What the bars do while a transcript is being worked
 out is arithmetic over elapsed time, so it lives here, where a test can call it.
-The live noise-risk score that tints the waveform is the same kind of pure
+The live hearing score that tints the waveform is the same kind of pure
 number work: the HUD only has RMS levels, not the full audio pipeline.
 
 Loaded by hud_app through _load_sibling, for the same reason blur_win and
@@ -32,18 +32,36 @@ FLOOR = 0.14
 SPIN_HZ = 0.9
 ARC = 1.9
 
-# --- Live noise / transcription-risk tint ---------------------------------
-# Built from the same RMS stream that drives the bars. Aligns with denoise's
+# --- Live hearing tint ------------------------------------------------------
+# Built from the same RMS stream that drives the bars: how well the
+# microphone is hearing the speaker, as a colour. Aligns with denoise's
 # LOW_SNR_DB (~11) so yellow/red on the HUD matches when the café rescue path
 # is likely to engage.
-RMS_HISTORY = 80          # ~1.6s at 50 samples/s (level file cadence varies)
-FLOOR_PERCENTILE = 20
+RMS_HISTORY = 80          # 2.4s at one level per 30ms frame
+# The room's floor: the quiet end of the window. Low enough that the gaps
+# between words reach it even when the window is mostly speech.
+FLOOR_PERCENTILE = 10
 # Absolute room floors (int16 RMS). Above these the room itself is hostile.
 NOISY_ROOM_RMS = 450.0
 LOUD_ROOM_RMS = 1200.0
-# Estimated SNR bands (dB) from peak-ish frame vs quiet floor.
+# SNR bands (dB): the voiced frames over the quiet floor.
 SNR_GOOD_DB = 16.0
 SNR_BAD_DB = 9.0
+# What counts as someone speaking: frames this far over the room's floor,
+# for about a syllable's worth of them. A breath or one key click is a frame
+# or two; a word is several. Without this, two seconds of not talking in a
+# quiet room scored as the worst SNR there is, and the pill went red for
+# the speaker's silence.
+VOICE_OVER_FLOOR = 2.5
+VOICE_MIN_RMS = 45.0
+VOICE_MIN_FRAMES = 5
+# How loud a voice arrives, in frame RMS. A microphone in front of the
+# speaker puts speech in the hundreds to low thousands; the one across the
+# room - the webcam picked instead of the headset - delivers it at a tenth
+# of that, over a quiet floor that keeps the SNR looking fine. Captures
+# whisper came back blank on peaked at 40-170; working ones at 250-1400.
+FAINT_GOOD_RMS = 250.0
+FAINT_BAD_RMS = 110.0
 # Risk score 0..1: white → yellow → red.
 RISK_YELLOW_AT = 0.40
 RISK_RED_AT = 0.78
@@ -67,12 +85,30 @@ def _percentile(values: list[float], pct: float) -> float:
     return float(ordered[lo] * (1.0 - frac) + ordered[hi] * frac)
 
 
-def noise_risk(rms_history: list[float] | tuple[float, ...]) -> float:
-    """0..1 risk of poor transcription from a ring of recent RMS levels.
+def _band(value: float, good: float, bad: float) -> float:
+    """0 at ``good`` or better, 1 at ``bad`` or worse, linear between."""
+    if good == bad:
+        return 0.0 if value >= good else 1.0
+    t = (good - value) / (good - bad)
+    return float(min(1.0, max(0.0, t)))
 
-    Uses quiet-percentile floor vs recent peak (SNR) and absolute room level.
-    Needs a few samples before it leaves 0; short histories stay calm so the
-    pill does not flash red on open.
+
+def noise_risk(rms_history: list[float] | tuple[float, ...]) -> float | None:
+    """0..1 risk that the microphone is not hearing the speaker well.
+
+    None means "nothing to judge": the speaker is quiet and the room is
+    calm, so the pill keeps whatever colour the last words earned rather
+    than reading a pause as a problem. Four things raise it:
+
+    * a voice that arrives faint - the wrong or a distant microphone;
+    * a voice barely over the room (low SNR);
+    * a loud room, or a flat bed of noise such as music;
+    * a microphone handing back exact digital silence for the whole
+      window - muted, or a dead device - which no speaker can fix by
+      talking louder.
+
+    Needs a few samples before it says anything, so the pill does not
+    flash on open.
     """
     if len(rms_history) < 4:
         return 0.0
@@ -80,34 +116,17 @@ def noise_risk(rms_history: list[float] | tuple[float, ...]) -> float:
     if len(values) < 4:
         return 0.0
 
+    # A full window of exact zeros is no microphone at all. A cold WASAPI
+    # open hands back ~0.5s of zeros, so only the whole window counts.
+    if len(values) >= RMS_HISTORY and max(values) <= 0.0:
+        return 1.0
+
     floor = _percentile(values, FLOOR_PERCENTILE)
-    # Recent peak: last quarter of the window, or whole if short.
-    tail_n = max(4, len(values) // 4)
-    recent = values[-tail_n:]
-    peak = max(recent) if recent else max(values)
     # p90 of all samples: continuous café bed raises floor and peak together.
     p90 = _percentile(values, 90)
 
-    if floor <= 1e-3:
-        snr_db = 40.0 if peak > 1 else 0.0
-    else:
-        snr_db = 20.0 * math.log10(max(peak, 1e-3) / floor)
-
-    # Map SNR: good → 0, bad → 1.
-    if snr_db >= SNR_GOOD_DB:
-        snr_risk = 0.0
-    elif snr_db <= SNR_BAD_DB:
-        snr_risk = 1.0
-    else:
-        snr_risk = (SNR_GOOD_DB - snr_db) / (SNR_GOOD_DB - SNR_BAD_DB)
-
     # Absolute room energy: high floor even with "ok" ratio is still hard.
-    if floor <= NOISY_ROOM_RMS:
-        room_risk = 0.0
-    elif floor >= LOUD_ROOM_RMS:
-        room_risk = 1.0
-    else:
-        room_risk = (floor - NOISY_ROOM_RMS) / (LOUD_ROOM_RMS - NOISY_ROOM_RMS)
+    room_risk = _band(-floor, -NOISY_ROOM_RMS, -LOUD_ROOM_RMS)
 
     # Flat loud signal (music bed) — peak barely above floor.
     flatness = 0.0
@@ -116,7 +135,40 @@ def noise_risk(rms_history: list[float] | tuple[float, ...]) -> float:
         if ratio < 1.8:
             flatness = min(1.0, (1.8 - ratio) / 0.8)
 
-    risk = max(snr_risk, room_risk * 0.85, flatness * 0.9)
+    # The room is judged by its quiet moments, and in the first second there
+    # may not have been one: someone who starts talking as the pill opens
+    # fills the window with voice, and that is not a loud room.
+    settled = len(values) >= RMS_HISTORY // 2
+    room = max(room_risk * 0.85, flatness * 0.9) if settled else 0.0
+
+    gate = max(floor * VOICE_OVER_FLOOR, VOICE_MIN_RMS)
+    voiced = [v for v in values if v > gate]
+    if len(voiced) < VOICE_MIN_FRAMES:
+        return room if room > 0.0 else None
+
+    # How loud the words themselves are: the upper quartile of the voiced
+    # frames - a syllable's body, not one click's spike.
+    voice = _percentile(voiced, 75)
+
+    # SNR of those words over the room. Not of the last half-second: just
+    # after a sentence that is silence, and silence over silence is 0 dB.
+    # And not before there is a pause to measure the room by: speaking the
+    # moment the pill opens fills the window with voice, the "floor" is a
+    # vowel, and clean speech used to score as drowned.
+    snr_risk = 0.0
+    if settled:
+        if floor <= 1e-3:
+            snr_db = 40.0
+        else:
+            snr_db = 20.0 * math.log10(max(voice, 1e-3) / floor)
+        snr_risk = _band(snr_db, SNR_GOOD_DB, SNR_BAD_DB)
+
+    # In dB, so the band is even to the ear.
+    faint_risk = _band(20.0 * math.log10(max(voice, 1.0)),
+                       20.0 * math.log10(FAINT_GOOD_RMS),
+                       20.0 * math.log10(FAINT_BAD_RMS))
+
+    risk = max(snr_risk, faint_risk, room)
     return float(min(1.0, max(0.0, risk)))
 
 

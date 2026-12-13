@@ -85,6 +85,56 @@ def test_short_history_does_not_flash_red():
     assert hud_anim.noise_risk([100.0, 200.0]) == 0.0
 
 
+def test_a_pause_in_a_quiet_room_is_not_judged():
+    """Not talking is not a problem: the pill keeps the last colour.
+
+    Two seconds of silence used to score as the worst SNR there is, and
+    the pill went red for the speaker's pause. A wobbling hiss and one key
+    click are not a voice either.
+    """
+    assert hud_anim.noise_risk([20.0] * 80) is None
+    assert hud_anim.noise_risk([15.0 + (i % 7) * 3 for i in range(80)]) is None
+    assert hud_anim.noise_risk([18.0] * 78 + [400.0, 90.0]) is None
+
+
+def test_a_voice_arriving_faint_is_red():
+    """The wrong microphone: the webcam across the room, not the headset.
+
+    A quiet room keeps the SNR looking fine, so only the voice's own level
+    gives it away.
+    """
+    far = [15.0] * 30 + [30.0, 70.0, 110.0, 60.0, 30.0] * 10
+    assert hud_anim.noise_risk(far) >= hud_anim.RISK_RED_AT
+    near = [20.0] * 30 + [120.0, 300.0, 450.0, 250.0, 100.0] * 10
+    assert hud_anim.noise_risk(near) < hud_anim.RISK_YELLOW_AT
+
+
+def test_speaking_the_moment_the_pill_opens_is_not_a_loud_room():
+    """A window full of voice has no floor yet; that is not noise."""
+    at_once = [300.0, 800.0, 1400.0, 600.0, 250.0] * 4
+    assert hud_anim.noise_risk(at_once) < hud_anim.RISK_YELLOW_AT
+
+
+def test_the_pause_after_a_sentence_does_not_turn_it_red():
+    """SNR is the words over the room, not the last half-second over it."""
+    history = [25.0] * 10 + [300.0, 800.0, 1400.0, 600.0, 250.0] * 6 + [25.0] * 40
+    risk = hud_anim.noise_risk(history)
+    assert risk is not None and risk < hud_anim.RISK_YELLOW_AT
+
+
+def test_a_microphone_handing_back_exact_silence_is_red():
+    """Muted or dead: a whole window of zeros, which talking cannot fix."""
+    assert hud_anim.noise_risk([0.0] * hud_anim.RMS_HISTORY) == 1.0
+    # A cold open's half-second of zeros is not that.
+    cold = [0.0] * 15 + [25.0] * 15 + [300.0, 800.0, 1400.0, 600.0, 250.0] * 10
+    assert hud_anim.noise_risk(cold) < hud_anim.RISK_YELLOW_AT
+
+
+def test_speech_drowned_by_the_room_is_red():
+    history = [300.0] * 30 + [500.0, 700.0, 900.0, 600.0, 400.0] * 10
+    assert hud_anim.noise_risk(history) >= hud_anim.RISK_RED_AT
+
+
 def test_the_sweep_comes_round_again():
     """It runs for as long as the transcription does, so it has to loop.
 

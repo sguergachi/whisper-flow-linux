@@ -2042,7 +2042,11 @@ class HudWindow(Gtk.Window):
                         min(1.0, (value / self.peak) ** LEVEL_GAMMA))
                     self._rms_history.append(float(value))
                 if self._rms_history:
-                    self.noise_risk = _anim.noise_risk(self._rms_history)
+                    # None is a pause: keep the colour the last words
+                    # earned instead of judging the silence.
+                    risk = _anim.noise_risk(self._rms_history)
+                    if risk is not None:
+                        self.noise_risk = risk
 
     def _watchdog(self):
         """The lifetime cap, which no longer has a level timer to live on."""

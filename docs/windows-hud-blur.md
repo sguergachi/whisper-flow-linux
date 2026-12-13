@@ -8,10 +8,13 @@ What ships today, both through `SetWindowCompositionAttribute`:
 
   * **The settings window** has real acrylic. It is a rectangle, which is the
     shape Windows will put a material behind, so it gets the full effect.
-  * **The pill** has acrylic in a rounded rectangle rather than a capsule,
-    and is smaller on Windows than on Wayland to make that fixed radius read
-    as round. A window region does not clip a material - that is the whole
-    constraint, and everything below follows from it.
+  * **The pill** has no material at all: GTK draws every pixel of it, an
+    opaque #18181b capsule, the same as on Wayland. It used to have acrylic
+    in a rounded rectangle, and DWM paints that at full strength for as long
+    as the window is up, so the pill's fade and scale played out inside a
+    slab that was already there - two capsules, one over the other. A window
+    region does not clip a material either. `WHISPER_FLOW_HUD_ACRYLIC=1`
+    still turns it back on.
 
 A true capsule with blur needs WinUI 3, which is the rest of this document:
 proven in a throwaway spike, not built.

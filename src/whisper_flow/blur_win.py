@@ -58,11 +58,9 @@ ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
 # lays this over it, so this single number is the whole tint and nothing
 # else needs to add one.
 ACCENT_TINT_DARK = 0x99181614
-# The pill's own: #18181b, the colour every floating surface is drawn in,
-# at 88%. With the overlay's light tint on top that lands where the Linux
-# pill does - the same grey on both, with only a hint of frost through it.
-# The settings window keeps the lighter tint above; it is a window, not
-# something floating over the user's work.
+# The pill's own, for when acrylic is asked for (WHISPER_FLOW_HUD_ACRYLIC):
+# #18181b, the colour every floating surface is drawn in, at 88%. The
+# settings window keeps the lighter tint above.
 HUD_ACCENT_TINT = 0xE01B1818
 
 
@@ -213,7 +211,8 @@ def apply_window_style(hwnd: int) -> str | None:
     same way; it changed the slab's colour and nothing else. A compositor
     blur here is a rectangle or it is not there at all.
 
-    So the backdrop goes and the alpha channel does the work. The corners
+    So by default the backdrop goes and the alpha channel does the work: GTK
+    draws every pixel of the pill, and the corners
     outside the pill are transparent because nothing is drawn there, with
     cairo's antialiasing intact rather than a region's hard cut. What the
     pill loses is the frost behind it; what it gains is being a pill. Its
@@ -244,17 +243,25 @@ def apply_window_style(hwnd: int) -> str | None:
     # rounded rectangle behind it is the exact thing being removed.
     _set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND)
 
-    # Acrylic, at the price of the capsule.
+    # Acrylic only when asked for: it costs more than the capsule.
     #
     # A window region does not clip a material - SetWindowRgn succeeded,
     # GetWindowRgnBox confirmed the capsule, and the acrylic still filled
     # the rectangle. So the shape has to be one DWM will round by itself,
-    # which is a rounded rectangle at the system radius, not a pill. That is
-    # the trade: real blur in a slightly squarer silhouette, against a true
-    # capsule with no material behind it.
+    # a rounded rectangle at the system radius, not a pill.
     #
-    # WHISPER_FLOW_HUD_OPAQUE=1 takes the capsule back.
-    if not os.environ.get("WHISPER_FLOW_HUD_OPAQUE"):
+    # And DWM paints that material itself, at full strength, from the moment
+    # the window is shown to the moment it is hidden. The overlay's fade
+    # and scale cannot reach it. So the pill faded and grew inside a slab
+    # that was already there at full size - two capsules, one on top of the
+    # other - and the slab filled the rectangle beside the stop tab too.
+    # Opaque, every pixel is the overlay's own: a true capsule that fades
+    # and grows as one, exactly as it does on Linux, where the frost under
+    # a 93% fill was a hint at most.
+    #
+    # WHISPER_FLOW_HUD_ACRYLIC=1 brings the acrylic back, slab and all.
+    if (os.environ.get("WHISPER_FLOW_HUD_ACRYLIC")
+            and not os.environ.get("WHISPER_FLOW_HUD_OPAQUE")):
         try:
             dwm = ctypes.WinDLL("dwmapi")
             dwm.DwmExtendFrameIntoClientArea.argtypes = [
@@ -274,12 +281,10 @@ def apply_window_style(hwnd: int) -> str | None:
     if _enable_per_pixel_alpha(hwnd):
         return "per-pixel-alpha"
 
-    # Nothing honours the alpha channel here. A frosted rectangle beats a
-    # black one, and the caller cuts the window down to the pill instead.
-    if not _set_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW):
-        return None
-    _set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND)
-    return "dwm-acrylic"
+    # Nothing honours the alpha channel here, so the caller cuts the window
+    # down to the pill with a region. No DWM material under it either: the
+    # pill is GTK's drawing and nothing else, on this path as on every other.
+    return "region"
 
 
 def _apply_accent_acrylic(hwnd: int, tint: int = ACCENT_TINT_DARK) -> bool:

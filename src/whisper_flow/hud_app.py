@@ -203,22 +203,18 @@ BLUR_INSET = 2
 SQUIRCLE_N = 2.3
 SQUIRCLE_STEPS = 96
 CAP_EXT = 1.12   # cap reaches this many half-heights along the edge
-# Tint laid over the compositor's blur. Higher alpha reads darker but hides
-# more of the frost, so this is the one knob that trades the two off.
 # #18181b, the one colour everything that floats is drawn in - toasts,
-# dialogs, the save bar and this.
-# Nearly opaque: the frost is a hint under it, not the surface itself, and
-# it keeps the pill one colour from one wallpaper to the next.
+# dialogs, the save bar and this. Laid over the compositor's blur on
+# Wayland, nearly opaque: the frost is a hint under it, not the surface
+# itself, and it keeps the pill one colour from one wallpaper to the next.
 MATERIAL_RGB = (0.094, 0.094, 0.106)
 MATERIAL_ALPHA = 0.93
 if IS_WINDOWS:
-    # Opaque when there is nothing behind the pill to show. Translucency
-    # over a raw desktop is not glass, it just looks like a bug. This is
-    # the fallback for when acrylic could not be applied - with it, the
-    # tint below is used instead.
+    # Opaque: Windows has no blur under a GTK surface, and translucency over
+    # a raw desktop is not glass, it just looks like a bug.
     MATERIAL_ALPHA = 1.0
-# Over acrylic instead. Barely a tint: the material is already blurred and
-# tinted, and anything heavier turns it back into the flat slab it replaced.
+# Over acrylic instead, which only WHISPER_FLOW_HUD_ACRYLIC asks for. Barely
+# a tint: the material is already blurred and tinted.
 ACRYLIC_TINT_ALPHA = 0.12
 # What DWM rounds a window to, in logical pixels. With acrylic behind the
 # pill this is its silhouette - a region cannot clip a material, so DWM's

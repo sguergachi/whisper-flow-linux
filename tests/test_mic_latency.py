@@ -856,9 +856,11 @@ def test_the_microphone_is_only_held_hot_where_that_is_safe(primable, monkeypatc
 def test_a_rescan_leaves_the_audio_system_alone_during_a_recording(primable):
     """Swapping it terminates every stream the old instance opened, a press
     that landed after the caller's idle check included."""
+    import whisper_flow.audio as audio_module
+
     primable._capturing = True
     original = primable.pa
-    assert primable.refresh_devices(force=True) is False
+    assert audio_module.rescan_capture_hardware([primable]) is False
     assert primable.pa is original
 
 

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from . import audio as audio_module
 from . import backend as backend_module
 from . import icon, settings_single
 from . import updater
@@ -3258,31 +3259,22 @@ Use 'whisper-flow stop' to exit daemon
             recorder = self.transcribe_app.audio_recorder
         except Exception:
             return False
-        # New hardware is invisible until PortAudio re-enumerates: the
-        # count and names above come from a scan at init. Re-scan while
-        # idle, throttled (a scan costs a throwaway audio init), and at
-        # once when the kernel's sound-device set changes under us.
+        # New hardware is invisible until PortAudio re-enumerates, and it
+        # only does that from a clean start of the whole process's audio
+        # (audio.rescan_capture_hardware). That costs the held warm streams,
+        # so it waits for the OS to say something changed: a sound card
+        # coming or going on Linux, an endpoint's state or default role on
+        # Windows.
         try:
-            now = time.time()
-            if self._snd_controls_changed():
-                self._last_mic_rescan = 0.0
-            if now - getattr(self, "_last_mic_rescan", 0.0) >= 10.0:
-                self._last_mic_rescan = now
-                try:
-                    if recorder.refresh_devices():
-                        for app in (self.auto_transcribe_app,
-                                    self.command_app):
-                            try:
-                                app.audio_recorder.refresh_devices(force=True)
-                            except Exception:
-                                pass
-                        # The held stream went with the old enumeration; a
-                        # hot microphone is hot again for the new one.
-                        self.prewarm_microphone()
-                except Exception:
-                    pass
-        except Exception:
-            pass
+            if self._capture_hardware_changed():
+                recorders = [app.audio_recorder for app in (
+                    self.transcribe_app, self.auto_transcribe_app,
+                    self.command_app)]
+                if audio_module.rescan_capture_hardware(recorders):
+                    # Hot again, for the new enumeration.
+                    self.prewarm_microphone()
+        except Exception as e:
+            log(f"[DAEMON] microphone rescan failed: {e}")
         try:
             signature = recorder.input_signature()
         except Exception:
@@ -3324,6 +3316,25 @@ Use 'whisper-flow stop' to exit daemon
         except Exception as e:
             log(f"[DAEMON] mic toast failed: {e}")
         return True
+
+    def _capture_hardware_changed(self) -> bool:
+        """Whether the OS's set of microphones, or its default, moved.
+
+        The cheap question asked on every idle watchdog pass; the expensive
+        rescan only follows a yes. The first look records, never fires.
+        Never raises.
+        """
+        if sys.platform != "win32":
+            return self._snd_controls_changed()
+        try:
+            current = audio_module.capture_endpoints_fingerprint()
+        except Exception:
+            return False
+        if current is None:
+            return False
+        last = getattr(self, "_last_capture_endpoints", None)
+        self._last_capture_endpoints = current
+        return last is not None and current != last
 
     def _snd_controls_changed(self) -> bool:
         """Whether the kernel's sound-device set changed since last look.

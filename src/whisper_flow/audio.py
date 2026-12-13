@@ -322,6 +322,121 @@ def trim_silence(frames: list, vad, sample_rate: int, frame_ms: int,
     return frames[max(0, first - pad):last + pad + 1]
 
 
+# Where Windows keeps one key per capture endpoint - every microphone it has
+# ever seen, plugged in or not.
+CAPTURE_ENDPOINTS_KEY = (
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture")
+
+
+def capture_endpoints_fingerprint(winreg=None):
+    """What Windows says about its microphones right now, or None.
+
+    PortAudio cannot answer this: it looks at the hardware once, when it is
+    initialised, and never again (see ``rescan_capture_hardware``). The
+    registry can, for the cost of reading a handful of keys. Each endpoint
+    carries ``DeviceState`` - active, disabled, unplugged - and ``Role:*``
+    values that move when it becomes a default. Neither is interpreted
+    here: this is a tripwire, and any change in them means "look again
+    properly". A false alarm costs one rescan that finds nothing new.
+
+    None off Windows, or when the key cannot be read. Never raises.
+    """
+    if winreg is None:
+        if sys.platform != "win32":
+            return None
+        try:
+            import winreg  # noqa: PLC0415 - Windows only
+        except ImportError:
+            return None
+    endpoints = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            CAPTURE_ENDPOINTS_KEY) as root:
+            index = 0
+            while True:
+                try:
+                    name = winreg.EnumKey(root, index)
+                except OSError:
+                    break
+                index += 1
+                values = []
+                try:
+                    with winreg.OpenKey(root, name) as key:
+                        position = 0
+                        while True:
+                            try:
+                                value, data, _kind = winreg.EnumValue(
+                                    key, position)
+                            except OSError:
+                                break
+                            position += 1
+                            if value == "DeviceState" or value.startswith(
+                                    "Role:"):
+                                values.append((value, repr(data)))
+                except OSError:
+                    continue
+                endpoints.append((name, tuple(sorted(values))))
+    except Exception:
+        return None
+    return tuple(sorted(endpoints))
+
+
+def rescan_capture_hardware(recorders) -> bool:
+    """Make PortAudio look at the microphones again, for the whole process.
+
+    PortAudio scans the hardware in Pa_Initialize, and that initialisation
+    is one per process and reference-counted: a second ``PyAudio()`` made
+    while any other is alive does not scan anything, it bumps a counter
+    and hands back the same frozen device list. A rescan that built a fresh
+    instance beside the recorder's own therefore always found the world
+    unchanged, which is why unplugging a microphone never moved recording
+    (or the pill) to the new default until the app was restarted.
+
+    So every instance goes first, and only then are new ones made, which is
+    the one way to get a real scan. Warm streams belong to the old instances
+    and are dropped with them. Idle only: if any recorder is capturing,
+    nothing is touched and False comes back, to be tried on a later pass.
+    True when the audio system was rebuilt. Never raises.
+    """
+    if pyaudio is None:
+        return False
+    unique = []
+    for recorder in recorders:
+        if recorder is not None and all(recorder is not r for r in unique):
+            unique.append(recorder)
+    if not unique:
+        return False
+    if any(getattr(r, "_capturing", False) is True for r in unique):
+        return False
+    try:
+        for recorder in unique:
+            recorder.drop_warm_stream()
+        for recorder in unique:
+            old, recorder.pa = recorder.pa, None
+            if old is not None:
+                try:
+                    old.terminate()
+                except Exception:
+                    pass
+        rebuilt = True
+        for recorder in unique:
+            # Logged again on the next open: the list it printed is stale.
+            recorder._devices_logged = False
+            try:
+                with suppress_alsa_warnings():
+                    recorder.pa = pyaudio.PyAudio()
+            except Exception as e:
+                # Left None: _check_pyaudio retries on the next recording,
+                # and says so if it still cannot.
+                log(f"[AUDIO] audio rescan could not restart audio: {e}")
+                rebuilt = False
+        log("[AUDIO] rescanned the capture hardware")
+        return rebuilt
+    except Exception as e:
+        log(f"[AUDIO] audio rescan failed: {e}")
+        return False
+
+
 class AudioRecorder:
     """Audio recording with Voice Activity Detection."""
 
@@ -775,64 +890,6 @@ class AudioRecorder:
             return (chosen, default_name, offered)
         except Exception:
             return None
-
-    def refresh_devices(self, force: bool = False) -> bool:
-        """Re-enumerate capture hardware. True when the world changed.
-
-        PortAudio scans devices once, at init: a plugged-in microphone
-        does not exist for get_device_count until a fresh instance looks
-        again, which is why plug/unplug went unnoticed. The replacement
-        is built and compared first, so a failed scan never costs the
-        working instance, and an unchanged world keeps it (plus the warm
-        stream bound to it). Swapping terminates the old instance, so
-        idle-only - never mid-recording. Never raises.
-        """
-        try:
-            if pyaudio is None:
-                return False
-            if getattr(self, "_capturing", False):
-                # Swapping self.pa terminates the old instance, and every
-                # stream it opened with it: a press that landed after the
-                # caller's idle check would have its recording cut out from
-                # under it.
-                return False
-            if self.pa is None:
-                try:
-                    with suppress_alsa_warnings():
-                        self.pa = pyaudio.PyAudio()
-                except Exception as e:
-                    log(f"[AUDIO] audio rescan failed: {e}")
-                    return False
-                log("[AUDIO] audio system appeared after all")
-                return True
-            try:
-                with suppress_alsa_warnings():
-                    probe = pyaudio.PyAudio()
-            except Exception as e:
-                log(f"[AUDIO] audio rescan failed: {e}")
-                return False
-            try:
-                before = self._hardware_snapshot(self.pa)
-                after = self._hardware_snapshot(probe)
-            except Exception:
-                before, after = None, None
-            if not force and before is not None and after == before:
-                try:
-                    probe.terminate()
-                except Exception:
-                    pass
-                return False
-            self.drop_warm_stream()
-            old, self.pa = self.pa, probe
-            try:
-                old.terminate()
-            except Exception:
-                pass
-            log("[AUDIO] capture hardware changed; re-enumerated")
-            return True
-        except Exception as e:
-            log(f"[AUDIO] audio rescan failed: {e}")
-            return False
 
     def drop_warm_stream(self) -> None:
         """Forget a kept-warm capture stream, releasing the microphone.

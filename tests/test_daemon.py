@@ -1670,69 +1670,99 @@ def test_toast_spawns_a_self_quitting_overlay_where_uncommandable(
 
 
 # ------------------------------------------------- live hardware detection
-def test_plug_in_rescans_and_toasts_the_new_default(temp_config_dir):
+def _rescanning(daemon, monkeypatch, changed=True):
+    """Have the OS report a hardware change; record the rescans it causes."""
+    import whisper_flow.daemon as daemon_module
+
+    calls = []
+    monkeypatch.setattr(daemon, "_capture_hardware_changed", lambda: changed)
+    monkeypatch.setattr(daemon_module.audio_module, "rescan_capture_hardware",
+                        lambda recorders: calls.append(recorders) or True)
+    return calls
+
+
+def test_plug_in_rescans_and_toasts_the_new_default(temp_config_dir,
+                                                    monkeypatch):
     """A headset plugged in mid-session must appear without a restart."""
     daemon = _mic_daemon(temp_config_dir, (None, "Mic A", frozenset({"Mic A"})))
     rec = daemon.transcribe_app.audio_recorder
-    rec.refresh_devices.return_value = False
+    _rescanning(daemon, monkeypatch, changed=False)
     assert daemon._maybe_switch_microphone() is False  # baseline
     daemon.hud.toast.reset_mock()
-    # Hardware arrives: rescan finds it, fingerprint moves to it.
-    rec.refresh_devices.return_value = True
+    # Hardware arrives: the OS says so, the rescan finds it.
+    calls = _rescanning(daemon, monkeypatch)
     rec.input_signature.return_value = (
         None, "Headset", frozenset({"Mic A", "Headset"}))
-    daemon._last_mic_rescan = 0.0
     assert daemon._maybe_switch_microphone() is True
+    assert len(calls) == 1
     daemon.hud.toast.assert_called_once_with("Microphone: Headset")
 
 
-def test_unplug_falls_back_to_what_remains(temp_config_dir):
+def test_unplug_falls_back_to_what_remains(temp_config_dir, monkeypatch):
     daemon = _mic_daemon(temp_config_dir, (None, "Headset",
                                            frozenset({"Mic A", "Headset"})))
     rec = daemon.transcribe_app.audio_recorder
-    rec.refresh_devices.return_value = False
+    _rescanning(daemon, monkeypatch, changed=False)
     assert daemon._maybe_switch_microphone() is False  # baseline
     daemon.hud.toast.reset_mock()
-    rec.refresh_devices.return_value = True
+    _rescanning(daemon, monkeypatch)
     rec.input_signature.return_value = (None, "Mic A", frozenset({"Mic A"}))
-    daemon._last_mic_rescan = 0.0
     assert daemon._maybe_switch_microphone() is True
     daemon.hud.toast.assert_called_once_with("Microphone: Mic A")
 
 
-def test_rescan_is_throttled_between_passes(temp_config_dir):
-    import time
-
+def test_the_rescan_covers_every_recorder(temp_config_dir, monkeypatch):
+    """PortAudio scans only from a clean start of the whole process, so a
+    rescan that leaves any recorder's instance alive sees nothing."""
     daemon = _mic_daemon(temp_config_dir, (None, "Mic A", frozenset({"Mic A"})))
-    rec = daemon.transcribe_app.audio_recorder
-    rec.refresh_devices.return_value = False
-    rec.refresh_devices.reset_mock()
-    daemon._last_mic_rescan = time.time()
-    daemon._last_snd_controls = frozenset({"/dev/snd/controlC0"})
-    with __import__("unittest.mock", fromlist=["patch"]).patch(
-            "glob.glob", return_value=["/dev/snd/controlC0"]):
-        daemon._maybe_switch_microphone()
-    rec.refresh_devices.assert_not_called()
+    calls = _rescanning(daemon, monkeypatch)
+    daemon._maybe_switch_microphone()
+    assert calls == [[daemon.transcribe_app.audio_recorder,
+                      daemon.auto_transcribe_app.audio_recorder,
+                      daemon.command_app.audio_recorder]]
 
 
-def test_snd_tripwire_forces_an_immediate_rescan(temp_config_dir, monkeypatch):
-    import sys
-    import time
+def test_no_rescan_without_an_os_change(temp_config_dir, monkeypatch):
+    """A rescan drops the held warm streams; it waits for a reason."""
+    daemon = _mic_daemon(temp_config_dir, (None, "Mic A", frozenset({"Mic A"})))
+    calls = _rescanning(daemon, monkeypatch, changed=False)
+    daemon._maybe_switch_microphone()
+    daemon._maybe_switch_microphone()
+    assert calls == []
 
+
+def test_snd_tripwire_drives_the_rescan_on_linux(temp_config_dir,
+                                                 monkeypatch):
     # The tripwire reads /dev/snd: a Linux-only path, so say so even on
     # the Windows runner (where the method is a deliberate no-op).
     monkeypatch.setattr(sys, "platform", "linux")
     daemon = _mic_daemon(temp_config_dir, (None, "Mic A", frozenset({"Mic A"})))
-    rec = daemon.transcribe_app.audio_recorder
-    rec.refresh_devices.return_value = False
-    rec.refresh_devices.reset_mock()
-    daemon._last_mic_rescan = time.time()
     daemon._last_snd_controls = frozenset({"/dev/snd/controlC0"})
+    with __import__("unittest.mock", fromlist=["patch"]).patch(
+            "glob.glob", return_value=["/dev/snd/controlC0"]):
+        assert daemon._capture_hardware_changed() is False
     with __import__("unittest.mock", fromlist=["patch"]).patch(
             "glob.glob",
             return_value=["/dev/snd/controlC0", "/dev/snd/controlC1"]):
-        daemon._maybe_switch_microphone()
-    rec.refresh_devices.assert_called_once()
+        assert daemon._capture_hardware_changed() is True
+
+
+def test_endpoint_tripwire_drives_the_rescan_on_windows(temp_config_dir,
+                                                        monkeypatch):
+    import whisper_flow.daemon as daemon_module
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    daemon, _ = _idle_daemon(temp_config_dir)
+    states = iter([(("{a}", (("DeviceState", "1"),)),),
+                   (("{a}", (("DeviceState", "1"),)),),
+                   (("{a}", (("DeviceState", "8"),)),),
+                   None])
+    monkeypatch.setattr(daemon_module.audio_module,
+                        "capture_endpoints_fingerprint", lambda: next(states))
+    assert daemon._capture_hardware_changed() is False   # first look
+    assert daemon._capture_hardware_changed() is False   # unchanged
+    assert daemon._capture_hardware_changed() is True    # unplugged
+    assert daemon._capture_hardware_changed() is False   # unreadable
 
 
 def test_snd_tripwire_never_raises(temp_config_dir, monkeypatch):

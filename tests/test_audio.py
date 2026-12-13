@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -385,88 +386,241 @@ def test_opens_name_the_device_and_rate():
 
 
 # ------------------------------------------------- hardware rescans
-def _fake_pa(names, default):
-    """A PortAudio snapshot: names is [str], default one of them."""
-    from unittest.mock import Mock
+class _Machine:
+    """The microphones actually plugged in, whatever PortAudio last saw."""
 
-    pa = Mock()
-    infos = {i: {"index": i, "name": n, "maxInputChannels": 1,
-                 "defaultSampleRate": 44100.0, "hostApi": 0}
-             for i, n in enumerate(names)}
-    pa.get_device_count.return_value = len(infos)
-    pa.get_device_info_by_index.side_effect = lambda i: infos[i]
-    pa.get_default_input_device_info.return_value = {
-        "index": names.index(default), "name": default,
-        "defaultSampleRate": 44100.0}
-    return pa
+    def __init__(self, names, default):
+        self.names, self.default = list(names), default
 
 
-def _rescan_recorder(pa, probes):
-    """A recorder on pa; patch pyaudio so PyAudio() yields probes in turn."""
-    from unittest.mock import Mock, patch
+def _portaudio(machine):
+    """A PyAudio class that behaves like the real one about scanning.
 
+    Pa_Initialize is one per process and reference-counted: only the first
+    instance scans the hardware, every later one shares that scan, and a new
+    scan happens only after every instance has been terminated. A plain Mock
+    per instance cannot show that, and is why a rescan that never saw
+    anything passed its tests.
+    """
+    shared = {"count": 0, "scan": None}
+
+    class PyAudio:
+        def __init__(self):
+            if shared["count"] == 0:
+                shared["scan"] = (list(machine.names), machine.default)
+            shared["count"] += 1
+            self.alive = True
+
+        def terminate(self):
+            if self.alive:
+                self.alive = False
+                shared["count"] -= 1
+
+        def _scan(self):
+            assert self.alive, "used after terminate()"
+            return shared["scan"]
+
+        def get_device_count(self):
+            return len(self._scan()[0])
+
+        def get_device_info_by_index(self, i):
+            return {"index": i, "name": self._scan()[0][i],
+                    "maxInputChannels": 1, "defaultSampleRate": 44100.0,
+                    "hostApi": 0}
+
+        def get_default_input_device_info(self):
+            names, default = self._scan()
+            return {"index": names.index(default), "name": default,
+                    "defaultSampleRate": 44100.0}
+
+    module = Mock(paInt16=8)
+    module.PyAudio = PyAudio
+    return module, shared
+
+
+def _recorders_on(fake, count=3):
+    """`count` recorders sharing one process's PortAudio, as the daemon's do."""
+    recorders = []
+    for _ in range(count):
+        recorder = _recorder()
+        recorder.pa = fake.PyAudio()
+        recorders.append(recorder)
+    return recorders
+
+
+def test_a_rescan_sees_a_microphone_unplugged_since_startup(monkeypatch):
     import whisper_flow.audio as audio_module
 
-    recorder = _recorder()
-    recorder.pa = pa
-    fake_pyaudio = Mock()
-    fake_pyaudio.PyAudio.side_effect = list(probes)
-    return recorder, patch.object(audio_module, "pyaudio", fake_pyaudio)
+    monkeypatch.setattr(sys, "platform", "linux")
+    machine = _Machine(["Headset", "Laptop mic"], "Headset")
+    fake, _ = _portaudio(machine)
+    monkeypatch.setattr(audio_module, "pyaudio", fake)
+    recorders = _recorders_on(fake)
+    assert recorders[0].input_signature()[1] == "Headset"
+
+    machine.names, machine.default = ["Laptop mic"], "Laptop mic"
+    # What the old per-recorder rescan did: a fresh instance beside the
+    # live ones. It shares their scan, so the headset is still "there".
+    probe = fake.PyAudio()
+    assert probe.get_default_input_device_info()["name"] == "Headset"
+    probe.terminate()
+
+    assert audio_module.rescan_capture_hardware(recorders) is True
+    for recorder in recorders:
+        signature = recorder.input_signature()
+        assert signature[1] == "Laptop mic", signature
+        assert signature[2] == frozenset({"Laptop mic"})
 
 
-def test_refresh_keeps_instance_when_unchanged():
-    recorder, ctx = _rescan_recorder(
-        _fake_pa(["Mic A"], "Mic A"), [_fake_pa(["Mic A"], "Mic A")])
-    with ctx:
-        assert recorder.refresh_devices() is False
-    # Same world: old instance kept, probe discarded.
-    assert recorder.pa.get_default_input_device_info()["name"] == "Mic A"
+def test_a_rescan_drops_warm_streams_bound_to_the_old_scan(monkeypatch):
+    import whisper_flow.audio as audio_module
 
-
-def test_refresh_swaps_instance_on_new_hardware():
-    from unittest.mock import Mock
-
-    recorder, ctx = _rescan_recorder(
-        _fake_pa(["Mic A"], "Mic A"), [_fake_pa(["Mic A", "Headset"], "Headset")])
-    old = recorder.pa
+    fake, shared = _portaudio(_Machine(["Mic A"], "Mic A"))
+    monkeypatch.setattr(audio_module, "pyaudio", fake)
+    recorders = _recorders_on(fake, 2)
+    old = [r.pa for r in recorders]
     stream = Mock()
-    recorder._warm_stream = stream
-    with ctx:
-        assert recorder.refresh_devices() is True
-    assert recorder._warm_stream is None
+    recorders[0]._warm_stream = stream
+    assert audio_module.rescan_capture_hardware(recorders) is True
+    assert recorders[0]._warm_stream is None
     stream.close.assert_called_once()
-    old.terminate.assert_called_once()
-    assert recorder.input_signature()[1] == "Headset"
+    assert not any(pa.alive for pa in old)
+    assert shared["count"] == 2
+    assert all(r._devices_logged is False for r in recorders)
 
 
-def test_refresh_survives_failed_probe():
-    from unittest.mock import Mock, patch
-
+def test_a_rescan_counts_a_shared_recorder_once(monkeypatch):
     import whisper_flow.audio as audio_module
 
-    recorder = _recorder()
-    pa = _fake_pa(["Mic A"], "Mic A")
-    recorder.pa = pa
-    fake_pyaudio = Mock()
-    fake_pyaudio.PyAudio.side_effect = OSError("no audio")
-    with patch.object(audio_module, "pyaudio", fake_pyaudio):
-        assert recorder.refresh_devices() is False
-    assert recorder.pa is pa
+    fake, shared = _portaudio(_Machine(["Mic A"], "Mic A"))
+    monkeypatch.setattr(audio_module, "pyaudio", fake)
+    recorder = _recorders_on(fake, 1)[0]
+    assert audio_module.rescan_capture_hardware(
+        [recorder, recorder, None]) is True
+    assert shared["count"] == 1
 
 
-def test_refresh_recovers_when_audio_was_down():
-    from unittest.mock import Mock, patch
-
+def test_a_rescan_waits_while_any_recorder_is_capturing(monkeypatch):
     import whisper_flow.audio as audio_module
 
-    recorder = _recorder()
+    fake, _ = _portaudio(_Machine(["Mic A"], "Mic A"))
+    monkeypatch.setattr(audio_module, "pyaudio", fake)
+    recorders = _recorders_on(fake, 2)
+    before = [r.pa for r in recorders]
+    recorders[1]._capturing = True
+    assert audio_module.rescan_capture_hardware(recorders) is False
+    assert [r.pa for r in recorders] == before
+    assert all(pa.alive for pa in before)
+
+
+def test_a_rescan_that_cannot_restart_audio_leaves_it_for_the_next_press(
+        monkeypatch):
+    import whisper_flow.audio as audio_module
+
+    fake, _ = _portaudio(_Machine(["Mic A"], "Mic A"))
+    monkeypatch.setattr(audio_module, "pyaudio", fake)
+    recorder = _recorders_on(fake, 1)[0]
+    broken = Mock(paInt16=8)
+    broken.PyAudio.side_effect = OSError("no audio")
+    monkeypatch.setattr(audio_module, "pyaudio", broken)
+    assert audio_module.rescan_capture_hardware([recorder]) is False
+    # None, which _check_pyaudio retries (and reports) on the next press.
     assert recorder.pa is None
-    probe = _fake_pa(["Mic A"], "Mic A")
-    fake_pyaudio = Mock()
-    fake_pyaudio.PyAudio.return_value = probe
-    with patch.object(audio_module, "pyaudio", fake_pyaudio):
-        assert recorder.refresh_devices() is True
-    assert recorder.pa is probe
+
+
+class _Key:
+    def __init__(self, values=(), children=None):
+        self.values = list(values)
+        self.children = dict(children or {})
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+def _registry(endpoints):
+    """A winreg stand-in holding MMDevices\\Audio\\Capture."""
+    import whisper_flow.audio as audio_module
+
+    root = _Key(children={
+        guid: _Key(values=values) for guid, values in endpoints.items()})
+    reg = Mock()
+    reg.HKEY_LOCAL_MACHINE = "HKLM"
+
+    def open_key(parent, path):
+        if parent == "HKLM":
+            if path != audio_module.CAPTURE_ENDPOINTS_KEY:
+                raise OSError("no such key")
+            return root
+        return parent.children[path]
+
+    def enum_key(key, index):
+        names = sorted(key.children)
+        if index >= len(names):
+            raise OSError("no more")
+        return names[index]
+
+    def enum_value(key, index):
+        if index >= len(key.values):
+            raise OSError("no more")
+        name, data = key.values[index]
+        return name, data, 3
+
+    reg.OpenKey.side_effect = open_key
+    reg.EnumKey.side_effect = enum_key
+    reg.EnumValue.side_effect = enum_value
+    return reg
+
+
+def test_the_endpoint_fingerprint_moves_when_a_microphone_is_unplugged():
+    from whisper_flow.audio import capture_endpoints_fingerprint
+
+    plugged = {"{a}": [("DeviceState", 1), ("Role:0", b"\x01"),
+                       ("Level:0", 5)],
+               "{b}": [("DeviceState", 1), ("Role:0", b"\x00")]}
+    before = capture_endpoints_fingerprint(_registry(plugged))
+    assert before is not None
+    plugged["{a}"][0] = ("DeviceState", 8)          # unplugged
+    assert capture_endpoints_fingerprint(_registry(plugged)) != before
+
+
+def test_the_endpoint_fingerprint_moves_when_the_default_changes():
+    from whisper_flow.audio import capture_endpoints_fingerprint
+
+    endpoints = {"{a}": [("DeviceState", 1), ("Role:0", b"\x01")],
+                 "{b}": [("DeviceState", 1), ("Role:0", b"\x00")]}
+    before = capture_endpoints_fingerprint(_registry(endpoints))
+    endpoints["{b}"][1] = ("Role:0", b"\x02")
+    assert capture_endpoints_fingerprint(_registry(endpoints)) != before
+
+
+def test_the_endpoint_fingerprint_ignores_volume():
+    """A level change is not new hardware; it must not cost a rescan."""
+    from whisper_flow.audio import capture_endpoints_fingerprint
+
+    endpoints = {"{a}": [("DeviceState", 1), ("Level:0", 5)]}
+    before = capture_endpoints_fingerprint(_registry(endpoints))
+    endpoints["{a}"][1] = ("Level:0", 9)
+    assert capture_endpoints_fingerprint(_registry(endpoints)) == before
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows registry")
+def test_the_endpoint_fingerprint_reads_this_machine():
+    from whisper_flow.audio import capture_endpoints_fingerprint
+
+    first = capture_endpoints_fingerprint()
+    assert first is None or isinstance(first, tuple)
+    assert capture_endpoints_fingerprint() == first
+
+
+def test_the_endpoint_fingerprint_is_none_when_unreadable():
+    from whisper_flow.audio import capture_endpoints_fingerprint
+
+    reg = Mock()
+    reg.OpenKey.side_effect = OSError("denied")
+    assert capture_endpoints_fingerprint(reg) is None
 
 
 # ------------------------------------------------------------- long-form

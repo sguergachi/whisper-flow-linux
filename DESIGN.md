@@ -33,3 +33,15 @@ rule was written against.
 5. **Nothing changes the window's size or moves a row's contents.** A state
    change swaps what is in a slot of fixed size. *"Lengthen the window size
    randomly."*
+
+6. **Three sizes, three weights, three inks - and nothing between them.**
+   One family, the desktop's UI font. Title 1.43em at 600 for a page's name;
+   body 1em at 400 for whatever is read - row names, values, the sidebar's
+   pages; small 0.857em for the line under a row, a list's header line,
+   buttons and keycaps (12px on the pill). 600 marks a heading, 500 a thing
+   you press, 400 everything else. #fafafa for what is read first, #a1a1aa
+   for what explains it; #71717a is too faint for text. A size a shade off
+   one of these (0.8, 0.85, 0.87, 0.9em, Pango's "small") is not a new step,
+   it is a mistake. On Windows the body is Windows 11's 14px, not the 12px
+   GTK takes from the system dialog font. *"A cleaner look ... following
+   clean type principles."*

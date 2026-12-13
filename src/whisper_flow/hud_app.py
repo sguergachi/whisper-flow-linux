@@ -2495,7 +2495,9 @@ def _toast_markup(text: str, label: bool = True) -> str:
         return escape(text)
     if not label:
         return escape(value.strip())
-    return (f'<span foreground="#a1a1aa">{escape(name)}</span>'
+    # The label in the reading weight, the value in the medium the pill is
+    # set in: the eye goes to what changed, by ink and by weight.
+    return (f'<span foreground="#a1a1aa" weight="normal">{escape(name)}</span>'
             f"  {escape(value.strip())}")
 
 

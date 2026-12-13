@@ -840,6 +840,13 @@ jobs:
        startsWith(github.ref, 'refs/tags/v'))
     needs: [linux, windows]
     runs-on: ubuntu-latest
+    # One publish at a time. Two pushes landing minutes apart ran their
+    # release jobs together: one deleted the rolling release while the other
+    # was uploading into it, and the upload died on a 404. Queued, never
+    # cancelled mid-upload.
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -897,6 +904,19 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ steps.plan.outputs.tag }}"
+
+          # Queued behind another publish, this build may no longer be the
+          # newest: builds finish in whatever order they finish. Publishing
+          # it would put older code over newer as "latest", and the newer
+          # commit's own run publishes anyway.
+          if [[ "${{ steps.plan.outputs.rolling }}" == "true" ]]; then
+            git fetch --quiet --depth=1 origin "$GITHUB_REF"
+            TIP=$(git rev-parse FETCH_HEAD)
+            if [[ "$TIP" != "$GITHUB_SHA" ]]; then
+              echo "::notice::${GITHUB_SHA::7} is behind ${TIP::7}; its run publishes instead"
+              exit 0
+            fi
+          fi
 
           # The rolling release has to be removed first, tag included, or the
           # tag keeps pointing at whichever commit created it.

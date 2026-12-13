@@ -140,7 +140,7 @@ CORNER_RADIUS = 12      # Adwaita's window corner radius
 # the view switcher showed for three of its four tabs while the fourth, which
 # happens to be in the set GTK compiles into libgtk, looked perfectly fine.
 SECTION_ICONS = {
-    "Speech": "audio-speakers-symbolic",
+    "Model": "audio-speakers-symbolic",
     "Hotkeys": "input-keyboard-symbolic",
     "Dictation": "audio-input-microphone-symbolic",
     "General": "emblem-system-symbolic",
@@ -2023,7 +2023,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             app.set_accels_for_action("win.cancel", ["Escape"])
 
         builders = {
-            "Speech": self._build_speech_page,
+            "Model": self._build_speech_page,
             "Hotkeys": self._build_plain_page,
             "Dictation": self._build_plain_page,
             "General": self._build_general_page,
@@ -2564,22 +2564,35 @@ class SettingsWindow(Adw.ApplicationWindow):
     METER_COLUMN = 68
 
     def _model_meters(self, item: dict) -> Gtk.Box:
-        """Speed and accuracy, as two meters in fixed columns."""
+        """Speed, accuracy and load, as three meters in fixed columns.
+
+        Load is the one where more bars is more cost: how much of the
+        machine the model holds while it works, so a fast, accurate model
+        that would take a laptop's every core says so beside the others.
+        """
         box = Gtk.Box(spacing=0, valign=Gtk.Align.CENTER, hexpand=False)
         box.add_css_class("model-meters")
         traits = settings_def.model_traits(item)
-        for index, kind in enumerate(("speed", "accuracy")):
+        load = settings_def.model_load(item)
+        levels = {"speed": traits[0] if traits else None,
+                  "accuracy": traits[1] if traits else None,
+                  "load": load}
+        where = ("on your GPU" if item.get("accelerated")
+                 else "on your processor")
+        for kind in ("speed", "accuracy", "load"):
             column = Gtk.CenterBox(valign=Gtk.Align.CENTER, hexpand=False)
             column.set_size_request(self.METER_COLUMN, -1)
-            if traits is not None:
-                level = traits[index]
+            level = levels[kind]
+            if level is not None:
                 meter = _Meter(level)
-                words = (settings_def.SPEED_WORDS if kind == "speed"
-                         else settings_def.ACCURACY_WORDS)
-                where = ("on your GPU" if item.get("accelerated")
-                         else "on your processor")
-                tip = (f"{words[level - 1]} {where}" if kind == "speed"
-                       else f"Accuracy: {words[level - 1].lower()}")
+                if kind == "speed":
+                    tip = f"{settings_def.SPEED_WORDS[level - 1]} {where}"
+                elif kind == "accuracy":
+                    word = settings_def.ACCURACY_WORDS[level - 1]
+                    tip = f"Accuracy: {word.lower()}"
+                else:
+                    word = settings_def.LOAD_WORDS[level - 1]
+                    tip = f"{word} load {where}"
                 meter.set_tooltip_text(tip)
                 meter.update_property([Gtk.AccessibleProperty.LABEL], [tip])
                 column.set_center_widget(meter)
@@ -2589,12 +2602,12 @@ class SettingsWindow(Adw.ApplicationWindow):
         return box
 
     def _model_columns_header(self) -> Gtk.Box:
-        """'Speed' and 'Accuracy', over the meters' columns, and room for
-        the slot so the captions sit exactly over what they name."""
+        """'Speed', 'Accuracy' and 'Load', over the meters' columns, and room
+        for the slot so the captions sit exactly over what they name."""
         baseline = getattr(Gtk.Align, "BASELINE_FILL", Gtk.Align.END)
         box = Gtk.Box(spacing=0, valign=baseline)
         box.add_css_class("model-columns")
-        for caption in ("Speed", "Accuracy"):
+        for caption in ("Speed", "Accuracy", "Load"):
             label = Gtk.Label(label=caption, valign=baseline)
             label.set_size_request(self.METER_COLUMN, -1)
             label.add_css_class("model-column")
@@ -2764,13 +2777,14 @@ class SettingsWindow(Adw.ApplicationWindow):
             child = child.get_next_sibling()
 
     def _model_header(self) -> Gtk.Widget:
-        """'Model', what it runs on, and the meters' captions, in one line."""
+        """What the models run on, and the meters' captions, in one line.
+
+        No heading of its own: the page is called Model, and a list headed
+        "Model" straight under it said the same word twice.
+        """
         baseline = getattr(Gtk.Align, "BASELINE_FILL", Gtk.Align.END)
         box = Gtk.Box(spacing=10, hexpand=True, valign=baseline)
         box.add_css_class("model-header")
-        heading = Gtk.Label(label="Model", xalign=0.0, valign=baseline)
-        heading.add_css_class("heading")
-        box.append(heading)
         engine = self._engine_suffix()
         engine.set_valign(baseline)
         engine.set_hexpand(True)
@@ -4027,16 +4041,16 @@ class SettingsWindow(Adw.ApplicationWindow):
         # can see.
         self._model_checks = {}
 
-        host = self._page_hosts.get("speech")
+        host = self._page_hosts.get("model")
         if host is None:
             return
         old = host.get_first_child()
         if old is not None:
             host.remove(old)
-        host.append(self._build_speech_page("Speech"))
+        host.append(self._build_speech_page("Model"))
 
         if focus:
-            self._stack.set_visible_child_name("speech")
+            self._stack.set_visible_child_name("model")
         self._apply_values(keep)
 
     def _on_progress(self, stage: str, fraction: float):

@@ -23,9 +23,9 @@ rule was written against.
    tooltip. A model is chosen by comparing, so a model row carries what to
    compare it by, and no more: the name, with "Recommended" beside it in the
    quiet ink; one line of facts under it (what it understands, its size,
-   and any exception, the warning first and in colour); and speed and
-   accuracy as two meters in columns that line up down the list under
-   their captions. A download's progress replaces the facts line in place.
+   and any exception, the warning first and in colour); and speed,
+   accuracy and load - how heavy it is on the machine - as three meters
+   in columns that line up down the list under their captions. A download's progress replaces the facts line in place.
    Memory figures stay in the tooltip. Never a third line. *"Noisy, busy."
    "Remove the sub titles." "Simpler please." - and then: "I don't
    understand why we removed good information from the model list."*

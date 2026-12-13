@@ -745,7 +745,7 @@ elif scenario == "model_rows":
     labels = [x for x in _walk(w) if isinstance(x, Gtk.Label)]
     assert not [x for x in _walk(w) if x.has_css_class("model-pill")], (
         "a badge is back on the model list")
-    speech = [x for x in _walk(w._page_hosts["speech"])
+    speech = [x for x in _walk(w._page_hosts["model"])
               if isinstance(x, Gtk.Label)]
     assert not any(x.get_label() == "Engine" for x in speech), (
         "the engine is a row in the list of models again")
@@ -773,11 +773,12 @@ elif scenario == "model_rows":
         assert facts and facts in row.get_subtitle(), (
             item["name"], row.get_subtitle())
         assert "Recommended" not in row.get_subtitle()
-        # Both meters, at the ranks the catalogue gives.
+        # All three meters, at the ranks the catalogue gives.
         meters = w._model_meters_by_name[item["name"]]
         speed, accuracy = settings_def.model_traits(item)
         assert meters["speed"].get_level() == speed
         assert meters["accuracy"].get_level() == accuracy
+        assert meters["load"].get_level() == settings_def.model_load(item)
 
     # The radios hold the choice but are not drawn.
     assert all(c.get_parent() is None for c in w._model_checks.values())
@@ -814,7 +815,8 @@ elif scenario == "model_rows":
     # caption in the list's header centred over it.
     captions = {x.get_label(): x for x in _walk(w._model_group)
                 if isinstance(x, Gtk.Label) and x.has_css_class("model-column")}
-    for kind, caption in (("speed", "Speed"), ("accuracy", "Accuracy")):
+    for kind, caption in (("speed", "Speed"), ("accuracy", "Accuracy"),
+                          ("load", "Load")):
         centres = {bounds(m[kind])[0] + bounds(m[kind])[2] // 2
                    for m in w._model_meters_by_name.values()}
         assert len(centres) == 1, f"the {kind} meters wander: {centres}"
@@ -887,7 +889,7 @@ elif scenario == "quiet_window":
 
     # One line per row, everywhere but the model list (DESIGN.md, rule 4):
     # what a setting does is in its tooltip.
-    for name in ("speech", "hotkeys", "dictation", "general"):
+    for name in ("model", "hotkeys", "dictation", "general"):
         for row in _walk(w._page_hosts[name]):
             if row.has_css_class("model-row"):
                 continue

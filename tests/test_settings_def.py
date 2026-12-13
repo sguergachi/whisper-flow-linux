@@ -199,8 +199,8 @@ def test_an_all_advanced_group_is_one_collapsed_row():
     assert set(settings_def.ADVANCED_SUBTITLES) <= {g for _, g in hidden}
 
 
-def test_the_engine_settings_are_out_of_the_speech_page():
-    assert not [f.key for f in settings_def.FIELDS if f.section == "Speech"]
+def test_the_engine_settings_are_out_of_the_model_page():
+    assert not [f.key for f in settings_def.FIELDS if f.section == "Model"]
 
 
 def test_group_help_refers_to_groups_that_exist():
@@ -319,6 +319,23 @@ def test_every_catalogued_model_is_ranked_for_the_meters():
     turbo = settings_def.model_traits({"name": "ggml-large-v3-turbo",
                                        "accelerated": False})
     assert tiny[0] > turbo[0] and tiny[1] < turbo[1]
+
+
+def test_every_catalogued_model_says_how_heavy_it_is():
+    from whisper_flow.backend import MODELS
+
+    for name in MODELS:
+        on_gpu = settings_def.model_load({"name": name, "accelerated": True})
+        on_cpu = settings_def.model_load({"name": name, "accelerated": False})
+        assert on_gpu and on_cpu, f"{name} has no load meter"
+        assert 1 <= on_gpu <= on_cpu <= 5, (
+            f"{name} is lighter on the processor than on the GPU")
+    assert settings_def.model_load({"name": "ggml-hand-made"}) is None
+    # The big models are the heavy ones, and Tiny is the lightest there is.
+    tiny = settings_def.model_load({"name": "ggml-tiny.en-q8_0"})
+    turbo = settings_def.model_load({"name": "ggml-large-v3-turbo"})
+    assert tiny == 1 and turbo == 5
+    assert len(settings_def.LOAD_WORDS) == 5
 
 
 def test_shortcuts_are_drawn_as_keycaps():

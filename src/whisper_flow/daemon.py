@@ -2234,7 +2234,7 @@ class WhisperFlowDaemon:
                         self._shared_tip_shown = True
                         if not self.backend.shared_store_seeded():
                             self.notify("Running in slow safe mode. In Settings, "
-                                        "Speech, Install for all users may "
+                                        "Model, Install for all users may "
                                         "fix it.")
                 except Exception:
                     pass
@@ -2270,7 +2270,7 @@ class WhisperFlowDaemon:
             # the big model" downloads it, gets no engine to go with it, and
             # ends up far slower than before they were told anything.
             self.notify("Your GPU can make speech to text much faster. Open "
-                        "Settings, Speech, and click Use my GPU.")
+                        "Settings, Model, and click Use my GPU.")
             # Silent background install: if the user hasn't explicitly dismissed
             # the GPU offer, try to fetch the GPU engine quietly. Switched from
             # notify-only to auto-install per user request "handle this

@@ -51,7 +51,7 @@ added in that release.
 ## Which model runs, and on what
 
 Two separate things decide how fast dictation is: the **model**, and the
-**engine** that runs it. **Settings → Speech** shows both, the engine first,
+**engine** that runs it. **Settings → Model** shows both, the engine first,
 because a model is only as fast as what it runs on.
 
 The installer ships the CPU engine and `base.en`, which keeps up with speech

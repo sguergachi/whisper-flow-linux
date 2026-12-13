@@ -39,7 +39,7 @@ class Field:
     advanced: bool = False
 
 
-SECTIONS = ("Speech", "Hotkeys", "Dictation", "General")
+SECTIONS = ("Model", "Hotkeys", "Dictation", "General")
 
 # One line per group, only where its rows do not already say it. A
 # description that repeats the rows below it is noise, and said each thing
@@ -368,6 +368,24 @@ _MODEL_TRAITS = {
 SPEED_WORDS = ("Slowest", "Slow", "Steady", "Fast", "Fastest")
 ACCURACY_WORDS = ("Rough", "Fair", "Good", "Very good", "Best")
 
+# How heavy each model sits on the machine while it works: the memory it
+# holds and the compute a recording costs, 1 light to 5 heavy. On the GPU
+# most of that is video memory, and the processor stays free for whatever
+# else is running; on the processor a large model takes every core it is
+# given for as long as it transcribes, and its weights in RAM besides.
+#                                   on GPU, on CPU
+_MODEL_LOAD = {
+    "cohere-transcribe-2.0-Q4_K_M":    (4, 5),
+    "cohere-transcribe-2.0-nano-Q8_0": (2, 2),
+    "ggml-large-v3-turbo":            (4, 5),
+    "ggml-parakeet-tdt-0.6b-v3-q8_0": (3, 3),
+    "ggml-medium.en-q8_0":            (3, 4),
+    "ggml-small.en-q8_0":             (2, 3),
+    "ggml-base.en-q8_0":              (1, 2),
+    "ggml-tiny.en-q8_0":              (1, 1),
+}
+LOAD_WORDS = ("Very light", "Light", "Moderate", "Heavy", "Very heavy")
+
 
 def model_traits(item: dict) -> tuple[int, int] | None:
     """(speed, accuracy), each 1-5, as the model would run here.
@@ -380,6 +398,18 @@ def model_traits(item: dict) -> tuple[int, int] | None:
         return None
     gpu, cpu, accuracy = traits
     return (gpu if item.get("accelerated") else cpu), accuracy
+
+
+def model_load(item: dict) -> int | None:
+    """How heavy the model is on this machine, 1 light to 5 heavy.
+
+    None for a model not in the catalogue, as for its other meters.
+    """
+    load = _MODEL_LOAD.get(item["name"])
+    if load is None:
+        return None
+    gpu, cpu = load
+    return gpu if item.get("accelerated") else cpu
 
 
 def model_facts(item: dict, on_cpu: bool = False) -> str:

@@ -156,8 +156,13 @@ def test_cohere_rows_say_what_they_are():
         assert settings_def.model_title(name) == title
         row = {"name": name, "size_mb": bm.MODELS[name][0], "accelerated": False}
         assert settings_def.model_facts(row).startswith("14 languages · ")
-        speed, accuracy = settings_def.model_traits(row)
-        assert accuracy == 5
+    # The 2B alone is the most accurate in the list; the Nano trails it on
+    # every set Cohere publishes, and is ranked a step under.
+    accuracy = {name: settings_def.model_traits({"name": name})[1]
+                for name in bm.MODELS if settings_def.model_traits({"name": name})}
+    assert accuracy[COHERE_MODEL] == 5
+    assert [n for n, a in accuracy.items() if a == 5] == [COHERE_MODEL]
+    assert accuracy[COHERE_NANO_MODEL] == 4
     # The 2B is the slower of the two on a processor; the Nano keeps pace
     # with the fastest in the list.
     assert (settings_def.model_traits({"name": COHERE_MODEL})[0]

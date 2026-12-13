@@ -347,9 +347,14 @@ def model_title(name: str) -> str:
 # How the models compare, for the Speed and Accuracy columns: a rank from
 # 1 to 5 against the others in this list, not a measurement. Accuracy
 # follows the published word error rates (the Open ASR leaderboard,
-# Whisper's own paper and transcribe.cpp's catalogue): the two Cohere
-# models, Parakeet v3 and Large v3 Turbo lead, then Medium, Small, Base and
-# Tiny in that order. Speed depends on what runs the model, so it has two
+# Cohere's Transcribe 2 report, Whisper's own paper): Cohere Transcribe 2
+# alone at the top - 4.39% English WER, and ahead on every noisy,
+# accented, long-form and multilingual set. The Nano (5.22%), Parakeet v3
+# (6.38%) and Large v3 Turbo (Large v3: 7.84%) a step under it: the Nano
+# makes a fifth more errors than the 2B in English, half again as many in
+# other languages and twice as many when a speaker switches language. Then
+# Medium, Small, Base and Tiny in that order. A short clean clip all of
+# them get right says nothing here; that is how the Nano got a 5 at first. Speed depends on what runs the model, so it has two
 # ranks: on a GPU everything up to Medium keeps up with speech and Large v3
 # Turbo is close; on a processor the big Whisper models fall far behind,
 # Cohere Transcribe 2 keeps up at about eight times speech on six cores, and
@@ -357,9 +362,9 @@ def model_title(name: str) -> str:
 #                                   speed on GPU, on CPU, accuracy
 _MODEL_TRAITS = {
     "cohere-transcribe-2.0-Q4_K_M":    (4, 3, 5),
-    "cohere-transcribe-2.0-nano-Q8_0": (5, 5, 5),
-    "ggml-large-v3-turbo":            (4, 1, 5),
-    "ggml-parakeet-tdt-0.6b-v3-q8_0": (5, 4, 5),
+    "cohere-transcribe-2.0-nano-Q8_0": (5, 5, 4),
+    "ggml-large-v3-turbo":            (4, 1, 4),
+    "ggml-parakeet-tdt-0.6b-v3-q8_0": (5, 4, 4),
     "ggml-medium.en-q8_0":            (3, 2, 4),
     "ggml-small.en-q8_0":             (5, 3, 3),
     "ggml-base.en-q8_0":              (5, 4, 2),

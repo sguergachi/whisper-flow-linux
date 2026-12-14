@@ -620,20 +620,51 @@ def _spoil_events() -> list:
     ]
 
 
+class Target(tuple):
+    """Where a dictation started: (window, control), and the field itself.
+
+    A tuple of the two HWNDs, as it always was, so it compares and unpacks
+    as before. `field` is the UI Automation element that had the keyboard
+    focus, read in the background (uia_win.FieldCapture): the only handle on
+    a text box inside a browser or an Electron app, where window and control
+    are one HWND for every tab and every box.
+    """
+
+    def __new__(cls, window: int, control: int, field=None):
+        self = super().__new__(cls, (window, control))
+        self.field = field
+        return self
+
+
 def capture_target() -> tuple[int, int] | None:
     """The window and the field a dictation starts in: (window, control).
 
     The control is what has the keyboard focus inside the window, which for a
     native edit box is its own HWND and is what a message can be sent to
     without bringing anything to the front. For a browser or Electron page it
-    is the page's single HWND, and the field inside it is whatever the page
-    keeps focused when its window is raised again - which is why the window is
-    what is restored for those.
+    is the page's single HWND, and the field inside it is the UI Automation
+    element read alongside (Target.field).
     """
     window = foreground_window()
     if not window:
         return None
-    return window, focused_control() or window
+    field = None
+    try:
+        from . import uia_win
+        field = uia_win.FieldCapture()
+    except Exception as e:
+        log(f"[WIN] could not start reading the focused field: {e}")
+    return Target(window, focused_control() or window, field)
+
+
+def release_target(target) -> None:
+    """Let go of the field a finished dictation held on to."""
+    capture = getattr(target, "field", None)
+    if capture is not None:
+        try:
+            capture.release()
+        except Exception:
+            pass
 
 
 def target_alive(target) -> bool:
@@ -643,27 +674,122 @@ def target_alive(target) -> bool:
         return False
 
 
+def window_title(hwnd: int) -> str:
+    if not hwnd:
+        return ""
+    try:
+        title = ctypes.create_unicode_buffer(256)
+        _user32.GetWindowTextW(wintypes.HWND(hwnd), title, 256)
+        return title.value or ""
+    except Exception:
+        return ""
+
+
+def _passing_foreground(hwnd: int) -> bool:
+    """Whether what is in front is not somewhere the user went.
+
+    The Start menu (a Windows-key release opened it, and with the chord
+    on Ctrl+Win+Alt that happens) and our own recording pill both take the
+    foreground without the user choosing another place to type. Read as the
+    user having moved, a locked dictation held every live word and then
+    left the closing transcript on the clipboard - the lock "not working"
+    in exactly the case it was turned on for, while the same dictation
+    unlocked closed the menu and typed.
+    """
+    if not hwnd:
+        return False
+    if window_process_name(hwnd) in START_MENU_PROCESSES:
+        return True
+    return window_title(hwnd) == "whisper-flow-hud"
+
+
+def _field_of(target):
+    """The UIA element of the starting field, or None when it is not known."""
+    capture = getattr(target, "field", None)
+    if capture is None:
+        return None
+    try:
+        return capture.field()
+    except Exception:
+        return None
+
+
+def _field_check(field):
+    """True/False: the starting field has the focus; None: cannot tell."""
+    if field is None:
+        return None
+    from . import uia_win
+    return uia_win.is_focused(field)
+
+
+def _focus_field(field) -> bool:
+    from . import uia_win
+    return uia_win.focus(field)
+
+
+def _type_in_field_and_return(text: str, field) -> bool | None:
+    """Same window, another field in it: put the focus on the starting field,
+    type, and give the focus back to the field the user moved to.
+
+    None when the field would not take the focus - typing anyway would put
+    the words in the field the user moved to, which is the failure.
+    """
+    from . import uia_win
+    theirs = uia_win.focused_field()
+    try:
+        if not _focus_field(field):
+            log("[WIN] the locked field would not take the focus back")
+            return None
+        try:
+            return type_text(text)
+        finally:
+            time.sleep(0.06)
+            if theirs is not None:
+                uia_win.focus(theirs)
+    finally:
+        uia_win.release(theirs)
+
+
 def deliver_to_target(text: str, target, *, hop: bool = True) -> bool:
     """Put text into the field a dictation started in, wherever focus is now.
 
     In order of how little they disturb the user:
 
-    - The window is still in front: type as normal, unless focus has moved to
-      another native field inside it, in which case the message goes to the
-      field that was chosen.
+    - The window is still in front and its field still has the focus: type
+      as normal.
+    - Focus moved to another field of the same window: a native field gets
+      its text as a message; any other (a browser tab, another box of an
+      Electron app) is given the focus back for the moment the paste takes,
+      when `hop` allows it, and held otherwise.
     - The field is a native edit control: send it the text directly. It does
       not need the foreground, so nothing moves.
     - Anything else needs its window raised for a moment. Only when `hop`
       allows it (the end of a dictation, one paste), and the window the user
       was in is put straight back afterwards.
 
-    False when there was nowhere to deliver it - the window is gone, or a hop
-    was needed and not allowed - so the caller can hold the words and try again.
+    The Start menu and our own pill in front do not count as the user having
+    gone elsewhere: the menu is closed and the window taken back, as an
+    unlocked dictation does.
+
+    Before anything is typed after a hop, the starting field must be the one
+    with the focus (UI Automation, compared by runtime id). When it cannot be
+    given the focus the words are not typed at all.
+
+    False when there was nowhere to deliver it - the window is gone, a hop
+    was needed and not allowed, or the field could not be reached - so the
+    caller can hold the words, or keep them on the clipboard.
     """
     if not target_alive(target):
         return False
-    window, control = target
+    window, control = target[0], target[1]
+    field = _field_of(target)
     current = foreground_window()
+    if current != window and _passing_foreground(current):
+        if start_menu_in_front():
+            dismiss_start_menu()
+        if focus_window(window):
+            _note("took the locked window back from the Start menu or the pill")
+        current = foreground_window()
     native = bool(
         control and control != window
         and _user32.IsWindow(wintypes.HWND(control))
@@ -673,6 +799,11 @@ def deliver_to_target(text: str, target, *, hop: bool = True) -> bool:
             if _insert_via_replace_sel(control, text):
                 _note(f"inserted {len(text)} character(s) into the locked field")
                 return True
+        if _field_check(field) is False:
+            if not hop:
+                return False
+            typed = _type_in_field_and_return(text, field)
+            return bool(typed)
         return type_text(text)
     if native and _insert_via_replace_sel(control, text):
         _note(f"inserted {len(text)} character(s) into the locked field "
@@ -684,10 +815,14 @@ def deliver_to_target(text: str, target, *, hop: bool = True) -> bool:
         log("[WIN] the locked window would not come to the front; holding "
             "the text")
         return False
-    if not focus_control(window, control):
-        log("[WIN] the locked field would not take the focus back; typing "
-            "where its window put it")
     try:
+        if not focus_control(window, control):
+            log("[WIN] the locked field would not take the focus back; typing "
+                "where its window put it")
+        if _field_check(field) is False and not _focus_field(field):
+            log("[WIN] the locked field would not take the focus back; "
+                "holding the text rather than typing it into another field")
+            return False
         return type_text(text)
     finally:
         # Let the paste be taken before the foreground changes again, then hand

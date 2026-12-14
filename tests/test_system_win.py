@@ -1177,6 +1177,7 @@ def locked(system_win, monkeypatch):
         return state["focus_ok"]
 
     monkeypatch.setattr(system_win, "focus_window", focus)
+    monkeypatch.setattr(system_win, "_passing_foreground", lambda hwnd: False)
     monkeypatch.setattr(system_win.time, "sleep", lambda s: None)
     return state
 
@@ -1419,3 +1420,162 @@ def test_an_owned_hold_lets_go_of_a_stray_modifier_and_keeps_it_up(
     assert not any(vk == system_win.VK_SHIFT and not f & up
                    for vk, f in vks)
     assert system_win._injected_down == set()
+
+
+# ------------------------------------------- the field inside a browser window
+class _Capture:
+    """What uia_win.FieldCapture hands back: the element, once read."""
+
+    def __init__(self, field):
+        self._field = field
+        self.released = False
+
+    def field(self, timeout=1.0):
+        return self._field
+
+    def release(self):
+        self.released = True
+
+
+@pytest.fixture
+def fields(system_win, locked, monkeypatch):
+    """UI Automation stubbed: which field has the focus, and SetFocus."""
+    state = {"focused_field": "box-a", "focus_ok": True, "set": [],
+             "returned": []}
+    monkeypatch.setattr(system_win, "_field_check",
+                        lambda field: None if field is None
+                        else state["focused_field"] == field)
+
+    def focus_field(field):
+        state["set"].append(field)
+        if state["focus_ok"]:
+            state["focused_field"] = field
+        return state["focus_ok"]
+
+    monkeypatch.setattr(system_win, "_focus_field", focus_field)
+
+    from whisper_flow import uia_win
+    monkeypatch.setattr(uia_win, "focused_field",
+                        lambda timeout=1.5: state["focused_field"])
+    monkeypatch.setattr(uia_win, "focus",
+                        lambda field, timeout=1.5: state["returned"].append(field) or True)
+    monkeypatch.setattr(uia_win, "release", lambda field: None)
+
+    def typed_where(text):
+        locked["typed"].append((text, locked["foreground"], state["focused_field"]))
+        return True
+
+    monkeypatch.setattr(system_win, "type_text", typed_where)
+    return state
+
+
+def test_a_target_is_still_the_window_and_control_pair(system_win):
+    target = system_win.Target(100, 200, field="anything")
+    assert target == (100, 200)
+    window, control = target
+    assert (window, control, target.field) == (100, 200, "anything")
+
+
+def test_another_box_in_the_same_browser_window_does_not_get_the_words(
+        system_win, locked, fields):
+    """The bug: one HWND for every tab and box, so the lock saw nothing move
+    and typed into whichever box the user had clicked."""
+    locked["foreground"] = 100
+    fields["focused_field"] = "box-b"            # user clicked another box
+    target = system_win.Target(100, 100, _Capture("box-a"))
+    assert system_win.deliver_to_target("hi", target, hop=True) is True
+    assert locked["typed"] == [("hi", 100, "box-a")]
+    assert fields["returned"] == ["box-b"]       # and their box back after
+
+
+def test_a_live_word_waits_rather_than_moving_the_focus_inside_the_window(
+        system_win, locked, fields):
+    locked["foreground"] = 100
+    fields["focused_field"] = "box-b"
+    target = system_win.Target(100, 100, _Capture("box-a"))
+    assert system_win.deliver_to_target("hi", target, hop=False) is False
+    assert locked["typed"] == [] and fields["set"] == []
+
+
+def test_a_box_that_will_not_take_the_focus_back_is_not_typed_around(
+        system_win, locked, fields):
+    locked["foreground"] = 100
+    fields["focused_field"] = "box-b"
+    fields["focus_ok"] = False
+    target = system_win.Target(100, 100, _Capture("box-a"))
+    assert system_win.deliver_to_target("hi", target, hop=True) is False
+    assert locked["typed"] == []
+
+
+def test_the_box_still_focused_is_typed_into_as_normal(system_win, locked, fields):
+    locked["foreground"] = 100
+    target = system_win.Target(100, 100, _Capture("box-a"))
+    assert system_win.deliver_to_target("hi", target, hop=False) is True
+    assert locked["typed"] == [("hi", 100, "box-a")]
+    assert fields["set"] == []
+
+
+def test_a_hop_back_to_the_window_finds_the_box_it_started_in(
+        system_win, locked, fields):
+    """Raising the browser restores the box *it* last focused, which is the
+    one the user clicked before leaving - not necessarily the starting one."""
+    locked["foreground"] = 300
+    fields["focused_field"] = "box-b"
+    target = system_win.Target(100, 100, _Capture("box-a"))
+    assert system_win.deliver_to_target("hi", target, hop=True) is True
+    assert locked["typed"] == [("hi", 100, "box-a")]
+    assert locked["focus_calls"] == [100, 300]
+
+
+def test_a_hop_that_cannot_find_the_box_holds_and_still_hands_focus_back(
+        system_win, locked, fields):
+    locked["foreground"] = 300
+    fields["focused_field"] = "box-b"
+    fields["focus_ok"] = False
+    target = system_win.Target(100, 100, _Capture("box-a"))
+    assert system_win.deliver_to_target("hi", target, hop=True) is False
+    assert locked["typed"] == []
+    assert locked["focus_calls"] == [100, 300]
+
+
+def test_when_automation_cannot_tell_delivery_is_as_before(system_win, locked, fields):
+    locked["foreground"] = 100
+    target = system_win.Target(100, 100, _Capture(None))
+    assert system_win.deliver_to_target("hi", target) is True
+    assert len(locked["typed"]) == 1
+
+
+@pytest.mark.parametrize("what", ["start menu", "pill"])
+def test_the_start_menu_or_the_pill_in_front_is_not_the_user_leaving(
+        system_win, locked, monkeypatch, what):
+    """Locked, a Start menu opened by the Win-key chord held every live word
+    and left the transcript on the clipboard; unlocked, the same dictation
+    closed the menu and typed. Now both type."""
+    locked["foreground"] = 900
+    dismissed = []
+    monkeypatch.setattr(system_win, "_passing_foreground", lambda hwnd: hwnd == 900)
+    monkeypatch.setattr(system_win, "start_menu_in_front",
+                        lambda: what == "start menu" and locked["foreground"] == 900)
+    monkeypatch.setattr(system_win, "dismiss_start_menu",
+                        lambda: dismissed.append(True) or True)
+    assert system_win.deliver_to_target("hi", (100, 100), hop=False) is True
+    assert locked["typed"] == [("hi", 100)]
+    assert locked["focus_calls"] == [100]             # not handed back to it
+    assert bool(dismissed) == (what == "start menu")
+
+
+def test_only_the_shell_and_our_pill_are_passing(system_win, monkeypatch):
+    monkeypatch.setattr(system_win, "window_process_name",
+                        lambda h: {1: "startmenuexperiencehost.exe",
+                                   2: "searchhost.exe"}.get(h, "chrome.exe"))
+    monkeypatch.setattr(system_win, "window_title",
+                        lambda h: "whisper-flow-hud" if h == 3 else "Inbox")
+    assert [system_win._passing_foreground(h) for h in (0, 1, 2, 3, 4)] == [
+        False, True, True, True, False]
+
+
+def test_a_new_dictation_lets_go_of_the_last_field(system_win):
+    capture = _Capture("box-a")
+    system_win.release_target(system_win.Target(1, 1, capture))
+    assert capture.released
+    system_win.release_target((1, 1))                # a plain pair: nothing

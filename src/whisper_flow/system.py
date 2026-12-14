@@ -292,6 +292,9 @@ class SystemManager:
             self._saved_window = system_win.foreground_window() or None
             # The field as well as the window, when locking on: that is what
             # the words are delivered to if the user clicks away.
+            release = getattr(system_win, "release_target", None)
+            if release is not None and self._locked_target is not None:
+                release(self._locked_target)
             self._locked_target = (system_win.capture_target()
                                    if self._lock_on() else None)
             return

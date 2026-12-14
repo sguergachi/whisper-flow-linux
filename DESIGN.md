@@ -75,3 +75,8 @@ rule was written against.
    of the way up. A whisper the boost can hear has to look heard. *"I want
    to notice the waveforms getting bigger to show that it's hearing me
    clear."*
+   The waveform glides: the row slides left at the recorder's steady pace
+   on the display's own frame clock, the oldest bar shrinking out on the
+   left as the newest grows in on the right, however unevenly the levels
+   reach the pill. It never jumps a slot at a time. *"HUD animation needs
+   to be butter smooth."*

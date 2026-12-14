@@ -686,7 +686,10 @@ class HudWindow(Gtk.Window):
         self.hover = 0.0
         self.want_hover = False
         self.peak = PEAK_FLOOR
-        self.targets = deque([0.0] * BARS, maxlen=BARS)
+        # The live waveform: levels in, a steady glide out (hud_anim.Scroll).
+        self.scroll = _anim.Scroll(BARS)
+        self.bars_now = None        # what _draw places, while recording
+        self.bars_shift = 0.0       # off their slots, as processing begins
         self.shown = [0.0] * BARS
         # Recent int16 RMS values → live noise / transcription-risk tint.
         self._rms_history = deque(maxlen=_anim.RMS_HISTORY)
@@ -698,7 +701,6 @@ class HudWindow(Gtk.Window):
         self._boost_for = None      # (level file, whether it is boosted)
         self.level_pos = 0
         self.echo_pos = 0
-        self.echo_targets = deque([0.0] * BARS, maxlen=BARS)
         self.echo_shown = [0.0] * BARS
         self.start = time.monotonic()
         self._blur = None
@@ -1596,12 +1598,13 @@ class HudWindow(Gtk.Window):
         self.stop_hover_target = 0.0
         self.level_pos = 0
         self.echo_pos = 0
-        self.echo_targets = deque([0.0] * BARS, maxlen=BARS)
         self.echo_shown = [0.0] * BARS
         self.peak = PEAK_FLOOR
-        self.targets = deque([0.0] * BARS, maxlen=BARS)
         self.shown = [0.0] * BARS
+        self.bars_now = None
+        self.bars_shift = 0.0
         with self._levels_lock:
+            self.scroll = _anim.Scroll(BARS)
             self._rms_history.clear()
             self.noise_risk = 0.0
             self.boost_lift = 0.0
@@ -2131,18 +2134,24 @@ class HudWindow(Gtk.Window):
         self.hover += ((1.0 if self.want_hover else 0.0) - self.hover) * hover_k
         self.stop_hover += (self.stop_hover_target - self.stop_hover) * hover_k
         if self.processing:
-            targets = self._processing_levels(now)
+            # The sweep, eased into from wherever the waveform stood; and
+            # nothing is being cancelled once the recording is over.
+            self.bars_now = None
+            for i, target in enumerate(self._processing_levels(now)):
+                self.shown[i] += (target - self.shown[i]) * level_k
+            for i in range(BARS):
+                self.echo_shown[i] -= self.echo_shown[i] * level_k
+            self.bars_shift -= self.bars_shift * level_k
         else:
+            # Recording: the row glides on at a steady pace, whatever rhythm
+            # the levels arrived in. Each bar keeps the level it came in
+            # with; only the two at the ends grow and fade.
             with self._levels_lock:
-                targets = list(self.targets)
-        for i, target in enumerate(targets):
-            self.shown[i] += (target - self.shown[i]) * level_k
-        # Nothing is being cancelled once the recording is over.
-        with self._levels_lock:
-            echo = ([0.0] * BARS if self.processing
-                    else list(self.echo_targets))
-        for i, target in enumerate(echo):
-            self.echo_shown[i] += (target - self.echo_shown[i]) * level_k
+                self.scroll.advance(dt)
+                self.bars_now = self.scroll.placed()
+                self.shown, self.bars_shift = self.scroll.levels()
+            self.echo_shown = [shadow for _, _, shadow, _
+                               in self.bars_now[1:]]
         with self._levels_lock:
             risk_target = self.noise_risk
             lift_target = self.boost_lift
@@ -2237,6 +2246,10 @@ class HudWindow(Gtk.Window):
             peak_floor = 0.0 if boosted else PEAK_FLOOR
             decay = BOOST_PEAK_DECAY if boosted else PEAK_DECAY
 
+            # Read before the lock, like the levels: the render loop takes it
+            # every frame and must never wait on the disk behind it.
+            echoes = self._read_echo(path)
+            levels, shadows = [], []
             with self._levels_lock:
                 if boosted and first_read:
                     # From the first word, not after PEAK_FLOOR has decayed
@@ -2246,21 +2259,26 @@ class HudWindow(Gtk.Window):
                 for value in values:
                     value = abs(value)
                     if value > LEVEL_CEILING:
+                        # A bad value still holds its frame's place, or every
+                        # shadow after it would stand behind the wrong bar.
+                        levels.append(levels[-1] if levels else 0.0)
                         continue
                     self.peak = max(self.peak * decay, float(value),
                                     peak_floor)
-                    self.targets.append(_anim.bar_level(
+                    levels.append(_anim.bar_level(
                         value, self.peak, floor, boosted, LEVEL_GAMMA))
                     self._rms_history.append(float(value))
-                for value in self._read_echo(path):
+                for value in echoes:
                     value = abs(value)
                     if value > LEVEL_CEILING:
+                        shadows.append(0.0)
                         continue
                     # Against the same scale as the bars in front, so the
                     # part that stands above them is in proportion.
                     self.peak = max(self.peak, float(value))
-                    self.echo_targets.append(_anim.bar_level(
+                    shadows.append(_anim.bar_level(
                         value, self.peak, floor, boosted, LEVEL_GAMMA))
+                self.scroll.push(levels, shadows)
                 if self._rms_history:
                     # None is a pause: keep the colour the last words
                     # earned instead of judging the silence.
@@ -2515,10 +2533,25 @@ class HudWindow(Gtk.Window):
         step = (WAVE_R - WAVE_L - BAR_W) / float(max(1, BARS - 1))
         dim = (1.0 - 0.55 * self.hover) * lit
         half_cap = BAR_W / 2
+        # Recording, the row is mid-glide (hud_anim.Scroll): bars between
+        # slots, and the two at the ends shrinking out and growing in. Any
+        # other time each bar stands in its own slot.
+        placed = getattr(self, "bars_now", None)
+        if not placed:
+            cancelled = getattr(self, "echo_shown", None) or [0.0] * BARS
+            shift = getattr(self, "bars_shift", 0.0)
+            placed = [(i + shift, level, shadow, 1.0) for i, (level, shadow)
+                      in enumerate(zip(self.shown, cancelled))]
         ends = []
-        for i, level in enumerate(self.shown):
-            reach = max(0.0, max(BAR_W, level * BAR_MAX * 2) / 2 - half_cap)
-            ends.append((WAVE_L + i * step + half_cap, reach, level))
+        for slot, level, shadow, weight in placed:
+            if weight <= 0.0:
+                continue
+            reach = max(0.0, max(BAR_W, level * weight * BAR_MAX * 2) / 2
+                        - half_cap)
+            back = max(0.0, max(BAR_W, shadow * weight * BAR_MAX * 2) / 2
+                       - half_cap)
+            ends.append((WAVE_L + slot * step + half_cap, reach, level,
+                         back, weight))
 
         cr.set_line_cap(cairo.LINE_CAP_ROUND)
 
@@ -2527,12 +2560,10 @@ class HudWindow(Gtk.Window):
         # cancelling, drawn only where it stands clear of the bar in front,
         # and with a gap round that bar - the bars are partly see-through,
         # and grey under them muddied the voice they show.
-        cancelled = getattr(self, "echo_shown", None) or []
         if mix < 0.999:
             cr.set_source_rgba(*CANCELLED_RGB, dim * a * (1.0 - mix))
             drawn = False
-            for (x, reach, level), before in zip(ends, cancelled):
-                back = max(0.0, max(BAR_W, before * BAR_MAX * 2) / 2 - half_cap)
+            for x, reach, level, back, weight in ends:
                 inner = reach + 2 * half_cap + CANCELLED_GAP
                 if back <= inner:
                     continue
@@ -2547,9 +2578,9 @@ class HudWindow(Gtk.Window):
         # were there to lift the bars off a glossier pill than this one.
         # Per-bar alpha; colour is risk (or processing grey) for the whole row.
         red, green, blue = wave_rgb
-        for x, reach, level in ends:
+        for x, reach, level, back, weight in ends:
             cr.set_source_rgba(red, green, blue,
-                               (0.34 + 0.66 * level) * dim * a)
+                               (0.34 + 0.66 * level) * dim * a * weight)
             cr.move_to(x, mid - reach)
             cr.line_to(x, mid + reach)
             cr.stroke()

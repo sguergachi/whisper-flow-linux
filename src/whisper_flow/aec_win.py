@@ -90,8 +90,25 @@ def _co_init() -> None:
     call them."""
     if getattr(_local, "ready", False):
         return
-    ctypes.windll.ole32.CoInitializeEx(None, 0)
+    hr = ctypes.windll.ole32.CoInitializeEx(None, 0)
     _local.ready = True
+    # Ours to undo only when this call did it (S_OK/S_FALSE), not when the
+    # thread was already apartment-threaded.
+    _local.owned = hr >= 0
+
+
+def _co_release_if_borrowed(was_ready: bool) -> None:
+    """Undo _co_init on a thread that had no COM before it - the timer that
+    lets a warm stream go, which would otherwise end with COM still set up,
+    once per recording."""
+    if was_ready or not getattr(_local, "owned", False):
+        return
+    try:
+        ctypes.windll.ole32.CoUninitialize()
+    except Exception:
+        pass
+    _local.ready = False
+    _local.owned = False
 
 
 def _guid(text: str):
@@ -500,6 +517,7 @@ class CommsCapture:
             got += len(chunk)
 
     def close(self) -> None:
+        was_ready = getattr(_local, "ready", False)
         try:
             _co_init()
             if self._active:
@@ -510,3 +528,4 @@ class CommsCapture:
         for obj in reversed(self._objects):
             _release(obj)
         self._objects = []
+        _co_release_if_borrowed(was_ready)

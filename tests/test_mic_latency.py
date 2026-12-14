@@ -493,10 +493,12 @@ def test_a_wasapi_device_that_can_do_our_rate_is_used(recorder, monkeypatch):
     assert recorder._input_device_index() == 9
 
 
-def test_an_unsupported_rate_query_that_raises_means_no(recorder, monkeypatch):
+def test_picking_a_device_does_not_activate_it(recorder, monkeypatch):
+    """Asked on every pick - the idle check included, every two seconds -
+    and on WASAPI the question activates an audio client."""
     monkeypatch.setattr(sys, "platform", "win32")
-    recorder.pa.is_format_supported.side_effect = ValueError("invalid rate")
-    assert recorder._device_supports_our_rate(9) is False
+    recorder._use_device(9)
+    recorder.pa.is_format_supported.assert_not_called()
 
 
 def test_a_device_that_will_not_open_falls_back_to_the_default(recorder, monkeypatch):

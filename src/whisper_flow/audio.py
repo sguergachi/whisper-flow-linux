@@ -783,18 +783,15 @@ class AudioRecorder:
     def _use_device(self, device: int) -> int:
         """Log the rate a chosen device will run at, and hand it back.
 
-        WASAPI shared mode does not resample: it plays back only at
-        the rate the device is configured for, and rejects anything
-        else with "invalid sample rate". MME quietly converted, which
-        is why moving to WASAPI broke recording outright. Ask first.
-        A device that cannot do our rate is kept, not abandoned: it
-        runs at its own rate and we convert; handing it back meant the
-        platform default through MME, several times quieter.
+        Its own rate: WASAPI shared mode captures only at the rate the
+        device is configured for, and the recorder opens it there and
+        converts. This used to ask PortAudio whether the device could do
+        16kHz first - which on WASAPI activates an audio client - on every
+        device pick, including the idle check every two seconds, to choose
+        between two log lines; and the line it chose was wrong whenever the
+        answer was yes, because the stream opened at the native rate anyway.
         """
-        if not self._device_supports_our_rate(device):
-            self._log_device_choice(device, self._native_rate(device))
-            return device
-        self._log_device_choice(device, self.config.sample_rate)
+        self._log_device_choice(device, self._native_rate(device))
         return device
 
     def _capture_devices(self) -> list[tuple[int, str, str]]:
@@ -912,18 +909,6 @@ class AudioRecorder:
         except Exception:
             return True
         return reported == host_api
-
-    def _device_supports_our_rate(self, device: int) -> bool:
-        """Whether the device will capture at the rate whisper needs."""
-        try:
-            return bool(self.pa.is_format_supported(
-                float(self.config.sample_rate),
-                input_device=device,
-                input_channels=1,
-                input_format=pyaudio.paInt16,
-            ))
-        except Exception:
-            return False
 
     def _native_rate(self, device: int | None) -> int:
         """The rate this device actually runs at, for capturing at it.

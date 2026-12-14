@@ -23,7 +23,8 @@ from whisper_flow.audio import AudioRecorder
 def recorder(monkeypatch):
     rec = AudioRecorder.__new__(AudioRecorder)
     rec.config = SimpleNamespace(echo_cancellation=True, sample_rate=16000,
-                                 frame_ms=30, mic_device_index=None)
+                                 frame_ms=30, mic_device_index=None,
+                                 smart_voice_amplification=True)
     rec.pa = Mock()
     rec._warm_stream = None
     rec._warm_chunk = None
@@ -48,8 +49,10 @@ class _Comms:
     native_aec = True
     made = []
 
-    def __init__(self, rate, wanted_name=None, same=None, start=True):
+    def __init__(self, rate, wanted_name=None, same=None, start=True,
+                 leave_level=False):
         self.rate, self.wanted_name, self.start = rate, wanted_name, start
+        self.leave_level = leave_level
         _Comms.made.append(self)
 
 
@@ -60,6 +63,8 @@ def test_on_windows_the_microphone_opens_as_a_call(recorder, monkeypatch):
     assert isinstance(stream, _Comms)
     assert stream.wanted_name == "Microphone (Logi USB Headset)"
     assert stream.rate == 16000 and stream.start is True
+    # Boost voice is on: Windows is asked to leave the level to it.
+    assert stream.leave_level is True
     # Windows converts to the recorder's rate: nothing left to resample.
     assert recorder._capture_rate == 16000 and recorder._capture_channels == 1
     recorder.pa.open.assert_not_called()
@@ -128,6 +133,62 @@ def test_a_warm_call_stream_is_let_go_once_echo_cancelling_is_off(
     recorder.pa.open.return_value = fresh
     assert recorder._open_input_stream(480) is fresh
     warm.close.assert_called_once()
+
+
+def test_with_boost_off_windows_keeps_its_own_levelling(recorder, monkeypatch):
+    _Comms.made = []
+    monkeypatch.setattr(aec_win, "CommsCapture", _Comms)
+    recorder.config.smart_voice_amplification = False
+    recorder._open_fresh_stream(480)
+    assert _Comms.made[-1].leave_level is False
+
+
+def test_a_warm_call_stream_opened_for_other_boost_settings_is_let_go(
+        recorder, monkeypatch):
+    warm = Mock(native_aec=True, leave_level=False)
+    recorder._warm_stream, recorder._warm_chunk = warm, 480
+    _Comms.made = []
+    monkeypatch.setattr(aec_win, "CommsCapture", _Comms)
+    fresh = recorder._open_input_stream(480)
+    assert fresh is _Comms.made[-1] and fresh.leave_level is True
+    warm.close.assert_called_once()
+
+
+# ------------------------------------------------- the call's processing
+def test_with_boost_on_windows_does_not_suppress_or_level_a_whisper():
+    """"Voice boost stopped working": a call's noise suppression takes a
+    whisper for noise, and its gain control levels the voice before the
+    boost can. Both are switched off where Windows allows; echo cancelling
+    stays."""
+    effects = [(aec_win.AEC_EFFECT, False, True),
+               (aec_win.NS_EFFECT.lower(), True, True),
+               (aec_win.AGC_EFFECT, True, True),
+               ("{6F64ADC3-8211-11E2-8C70-2C27D7F001FA}", True, True)]
+    aec_on, switch_off, stuck = aec_win.plan_effects(effects, leave_level=True)
+    assert aec_on is True
+    assert switch_off == [aec_win.NS_EFFECT, aec_win.AGC_EFFECT]
+    assert stuck == []
+
+
+def test_what_cannot_be_switched_off_is_said_and_what_is_off_is_left():
+    effects = [(aec_win.AEC_EFFECT, True, True),
+               (aec_win.NS_EFFECT, False, True),
+               (aec_win.AGC_EFFECT, True, False)]
+    _, switch_off, stuck = aec_win.plan_effects(effects, leave_level=True)
+    assert switch_off == [] and stuck == [aec_win.NS_EFFECT]
+
+
+def test_with_boost_off_the_call_processing_is_left_alone():
+    effects = [(aec_win.AEC_EFFECT, True, True),
+               (aec_win.NS_EFFECT, True, True), (aec_win.AGC_EFFECT, True, True)]
+    assert aec_win.plan_effects(effects, leave_level=False) == (True, [], [])
+    assert aec_win.plan_effects([(aec_win.AEC_EFFECT, True, False)], True)[0] is False
+
+
+def test_an_effect_id_reads_back_as_its_guid():
+    import uuid
+    raw = uuid.UUID(aec_win.NS_EFFECT).bytes_le
+    assert aec_win._guid_text(raw) == aec_win.NS_EFFECT
 
 
 # ----------------------------------------------------------- the endpoint

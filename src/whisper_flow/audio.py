@@ -1086,9 +1086,12 @@ class AudioRecorder:
         with self._stream_lock:
             warm = self._warm_stream
             if (warm is not None and getattr(warm, "native_aec", False) is True
-                    and not self._wants_native_echo()):
-                # Echo cancelling was switched off since: the communications
-                # stream would go on cancelling it.
+                    and (not self._wants_native_echo()
+                         or getattr(warm, "leave_level", None)
+                         != (getattr(self.config, "smart_voice_amplification",
+                                     True) is True))):
+                # Echo cancelling, or Boost voice, was switched since: the
+                # communications stream was opened for the old settings.
                 self._warm_stream = None
                 self._close_stream(warm)
                 warm = None
@@ -1191,7 +1194,9 @@ class AudioRecorder:
             from . import aec_win
             return aec_win.CommsCapture(
                 self.config.sample_rate,
-                wanted_name=key, same=_same_device, start=start)
+                wanted_name=key, same=_same_device, start=start,
+                leave_level=getattr(self.config, "smart_voice_amplification",
+                                    True) is True)
         except Exception as e:
             tried.add(key)
             log(f"[AUDIO] Windows echo cancelling unavailable on {name} "

@@ -42,6 +42,12 @@ elif scenario == "mic_renumbered":
     # Chosen as the Realtek at 17; a USB headset plugged in since took 17.
     os.environ["MIC_DEVICE_INDEX"] = "17"
     os.environ["MIC_DEVICE_NAME"] = "Microphone (2- Realtek(R) Audio)"
+elif scenario == "reset_hotkeys":
+    # Both shortcuts saved away from their defaults, the way someone who
+    # has been trying keys out arrives at the page.
+    with open(os.path.join(config_dir, ".env"), "w", encoding="utf-8") as fh:
+        fh.write("WHISPER_FLOW_HOTKEY_TRANSCRIBE=ctrl+alt+k\\n"
+                 "WHISPER_FLOW_HOTKEY_AUTO_TRANSCRIBE=ctrl+shift+j\\n")
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -416,6 +422,92 @@ elif scenario == "cancel":
     assert "discard" in w._last_toast_title.lower()
     assert not (config_dir + "/.env" and __import__("os").path.exists(
         config_dir + "/.env")), "Cancel wrote the .env"
+elif scenario == "reset_defaults_state":
+    # Nothing saved: the shortcuts are the defaults, so there is nothing to
+    # reset and the button is greyed out - there, not hidden, so nothing on
+    # the page moves when it comes back.
+    from whisper_flow.config import default_hotkeys
+    button = w._reset_hotkeys_button
+    assert button is not None, "Hotkeys has no reset button"
+    assert button.get_label() == "Reset to defaults", button.get_label()
+    assert button.has_css_class("quiet-action"), "not the outlined button"
+    assert not button.has_css_class("suggested-action"), (
+        "Save is the one filled button in the window")
+    host = w._page_hosts["hotkeys"]
+    assert button in list(_walk(host)), "the button is not on Hotkeys"
+    # At the foot of the page: below the Shortcuts card, the last group.
+    groups = [x for x in _walk(host) if isinstance(x, Adw.PreferencesGroup)]
+    assert button in list(_walk(groups[-1])), "the button is not at the bottom"
+    assert button not in list(_walk(groups[-2]))
+    assert button.get_visible()
+    assert not button.get_sensitive(), "defaults, and reset still offered"
+    tip = button.get_tooltip_text() or ""
+    assert "Push to talk" in tip and "Auto-transcribe" in tip, tip
+
+    # A shortcut recorded by keys, not set in code: ending the capture
+    # brings the button back at once, without waiting for the poll.
+    row = w._rows["hotkey_transcribe"]
+    controller = next(c for c in row.observe_controllers()
+                      if isinstance(c, Gtk.EventControllerKey))
+    row.emit("activated")
+    mask = Gdk.ModifierType.CONTROL_MASK
+    controller.emit("key-pressed", Gdk.KEY_Control_L, 0, 0)
+    controller.emit("key-pressed", Gdk.KEY_k, 0, mask)
+    controller.emit("key-released", Gdk.KEY_k, 0, mask)
+    controller.emit("key-released", Gdk.KEY_Control_L, 0, mask)
+    assert row.get_text() == "ctrl+k", row.get_text()
+    assert button.get_sensitive(), "a changed shortcut, and no way back"
+
+    # Recorded back to the default by hand - in another order, since a
+    # chord is a set - and there is nothing left to reset.
+    row.set_text("alt+super")
+    w._refresh_dirty()
+    assert not button.get_sensitive(), "the default, recorded again"
+
+    # Discard follows too.
+    w.present()
+    assert pump(lambda: w.get_visible())
+    row.set_text("ctrl+k")
+    w._refresh_dirty()
+    assert button.get_sensitive()
+    w._on_cancel()
+    assert row.get_text() == default_hotkeys()["transcribe"], row.get_text()
+    assert not button.get_sensitive(), "discarded, and reset still offered"
+elif scenario == "reset_hotkeys":
+    # Saved away from the defaults: the button is offered, and pressing it
+    # is an edit like any other - the rows show the defaults, the save bar
+    # comes up, and Save writes them where the daemon reads them.
+    from whisper_flow.config import default_hotkeys, reload_config
+    defaults = default_hotkeys()
+    button = w._reset_hotkeys_button
+    transcribe = w._rows["hotkey_transcribe"]
+    auto = w._rows["hotkey_auto_transcribe"]
+    assert transcribe.get_text() == "ctrl+alt+k", transcribe.get_text()
+    assert auto.get_text() == "ctrl+shift+j", auto.get_text()
+    w.present()
+    assert pump(lambda: w.get_visible())
+    w._stack.set_visible_child_name("hotkeys")
+    w._refresh_dirty()
+    assert button.get_sensitive(), "saved shortcuts differ, reset greyed out"
+    assert not w._banner.get_revealed()
+
+    button.emit("clicked")
+    assert transcribe.get_text() == defaults["transcribe"], transcribe.get_text()
+    assert auto.get_text() == defaults["auto_transcribe"], auto.get_text()
+    assert not button.get_sensitive(), "reset done, and still offered"
+    assert w._banner.get_revealed(), "the reset is not waiting to be saved"
+    assert w._stack.get_visible_child_name() == "hotkeys"
+
+    w._on_save()
+    assert pump(lambda: (
+        not w._working and (w._last_toast_title or "") == "Saved"
+    )), f"async save never finished: toast={w._last_toast_title!r}"
+    assert not w._banner.get_revealed(), "saved, and still unsaved changes"
+    assert not button.get_sensitive()
+    # What the daemon will read when Save restarts it.
+    again = reload_config(config_dir)
+    assert again.hotkey_transcribe == defaults["transcribe"]
+    assert again.hotkey_auto_transcribe == defaults["auto_transcribe"]
 elif scenario == "invalid":
     w._rows["hotkey_transcribe"].set_text("super++alt")
     w._on_save()
@@ -1577,6 +1669,29 @@ def test_cancel_discards_unsaved_changes(tmp_path):
     result = _run(tmp_path, "cancel")
     assert "OK" in result.stdout, result.stderr
     assert not (tmp_path / ".env").exists()
+
+
+def test_reset_to_defaults_is_offered_only_when_there_is_something_to_reset(
+        tmp_path):
+    """Greyed out on the defaults, and back the moment a shortcut moves."""
+    result = _run(tmp_path, "reset_defaults_state")
+    assert "OK" in result.stdout, result.stderr
+    assert not (tmp_path / ".env").exists(), "nothing was saved"
+
+
+def test_reset_to_defaults_puts_the_default_shortcuts_back_and_saves_them(
+        tmp_path):
+    """The defaults come from Config, and Save writes them like any edit."""
+    result = _run(tmp_path, "reset_hotkeys")
+    assert "OK" in result.stdout, result.stderr
+    from whisper_flow import envfile
+    from whisper_flow.config import default_hotkeys
+    defaults = default_hotkeys()
+    env = tmp_path / ".env"
+    assert envfile.get(env, "WHISPER_FLOW_HOTKEY_TRANSCRIBE") == (
+        defaults["transcribe"])
+    assert envfile.get(env, "WHISPER_FLOW_HOTKEY_AUTO_TRANSCRIBE") == (
+        defaults["auto_transcribe"])
 
 
 def test_an_invalid_value_is_not_saved(tmp_path):

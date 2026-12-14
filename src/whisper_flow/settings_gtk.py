@@ -1637,6 +1637,9 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._choice_values: dict[str, str] = {}
         self._mic_meter: _MicLevelStrip | None = None
         self._mic_test_button: Gtk.Button | None = None
+        # At the foot of Hotkeys; greyed out while the shortcuts shown are
+        # already the defaults.
+        self._reset_hotkeys_button: Gtk.Button | None = None
         # Only True while the user has pressed Test. The meter never opens
         # the microphone just because settings is on screen.
         self._mic_meter_active = False
@@ -2087,7 +2090,7 @@ class SettingsWindow(Adw.ApplicationWindow):
 
         builders = {
             "Model": self._build_speech_page,
-            "Hotkeys": self._build_plain_page,
+            "Hotkeys": self._build_hotkeys_page,
             "Dictation": self._build_plain_page,
             "General": self._build_general_page,
         }
@@ -2233,6 +2236,82 @@ class SettingsWindow(Adw.ApplicationWindow):
         page.add(self._page_header(section))
         self._add_field_groups(page, section)
         return self._even(page)
+
+    def _build_hotkeys_page(self, section: str):
+        """The shortcuts, and under them the way back to the defaults."""
+        page = Adw.PreferencesPage()
+        page.add(self._page_header(section))
+        self._add_field_groups(page, section)
+        group = Adw.PreferencesGroup()
+        # Outlined, not filled: the floating Save is the one filled button
+        # in the window. Greyed out rather than hidden when there is nothing
+        # to reset, so nothing on the page moves (DESIGN.md, rule 5).
+        button = Gtk.Button(label="Reset to defaults")
+        button.add_css_class("quiet-action")
+        button.set_halign(Gtk.Align.START)
+        button.set_tooltip_text(self._hotkey_defaults_tip())
+        button.connect("clicked", lambda *_: self._reset_hotkeys())
+        group.add(button)
+        page.add(group)
+        self._reset_hotkeys_button = button
+        return self._even(page)
+
+    @staticmethod
+    def _hotkey_fields() -> list:
+        return [field for field in settings_def.FIELDS
+                if field.section == "Hotkeys"]
+
+    @staticmethod
+    def _hotkey_default(field) -> str:
+        """The shortcut Config falls back to with nothing in the .env.
+
+        Read off the Config field itself, so there is one place the defaults
+        are written down and this button cannot drift from it.
+        """
+        default = Config.model_fields[field.key].get_default(
+            call_default_factory=True)
+        return "" if default is None else str(default)
+
+    def _hotkey_defaults_tip(self) -> str:
+        windows = sys.platform == "win32"
+        return "\n".join(
+            f"{field.label}: "
+            + "+".join(settings_def.hotkey_caps(self._hotkey_default(field),
+                                                windows=windows))
+            for field in self._hotkey_fields())
+
+    def _hotkeys_are_defaults(self) -> bool:
+        """Whether every shortcut row already shows its default."""
+        def keys(text: str) -> str:
+            return settings_def.format_hotkey((text or "").split("+"))
+
+        for field in self._hotkey_fields():
+            row = self._rows.get(field.key)
+            if row is None:
+                continue
+            if keys(row.get_text()) != keys(self._hotkey_default(field)):
+                return False
+        return True
+
+    def _refresh_reset_hotkeys(self) -> None:
+        button = self._reset_hotkeys_button
+        if button is not None:
+            button.set_sensitive(not self._hotkeys_are_defaults())
+
+    def _reset_hotkeys(self) -> None:
+        """Put the default shortcuts back in the rows.
+
+        An edit like any other: the save bar comes up, Save writes and
+        restarts, and Discard takes the reset back.
+        """
+        for field in self._hotkey_fields():
+            row = self._rows.get(field.key)
+            if row is None:
+                continue
+            row.stop_capture()
+            row.set_text(self._hotkey_default(field))
+        self._refresh_reset_hotkeys()
+        self._refresh_dirty()
 
     def _build_general_page(self, section: str):
         page = Adw.PreferencesPage()
@@ -3109,6 +3188,8 @@ class SettingsWindow(Adw.ApplicationWindow):
             # where the mode (hold vs tap) is said.
             row = _HotkeyRow(field.label, field.help)
             self._wire_hotkey_capture(row)
+            row.connect("capture-ended",
+                        lambda *_: self._refresh_reset_hotkeys())
             self._rows[field.key] = row
             return row
 
@@ -3591,6 +3672,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         four kinds of row each announce a change differently, and reading
         two dozen widgets four times a second costs nothing measurable.
         """
+        self._refresh_reset_hotkeys()
         if self._working:
             return True
         # Nothing to keep honest while nobody can see it. A window built at
@@ -3801,6 +3883,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             return
 
         self._apply_values(self._current)
+        self._refresh_reset_hotkeys()
         # Model radios are not in _current; restore the saved choice.
         if self._current_model and self._current_model in self._model_checks:
             self._model_checks[self._current_model].set_active(True)

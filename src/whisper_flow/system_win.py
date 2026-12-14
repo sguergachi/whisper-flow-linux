@@ -1237,7 +1237,8 @@ def _hook_owns_hold() -> bool:
         return False
 
 
-def _owned_hold_events(text: str, held: tuple, *, paste: bool) -> list:
+def _owned_hold_events(text: str, held: tuple, *, paste: bool,
+                       around: tuple = ("", "")) -> list:
     """The batch for a hold the key helper owns: the words, and nothing else.
 
     The helper keeps the hotkey's keys out of Windows for the whole hold, so
@@ -1253,7 +1254,9 @@ def _owned_hold_events(text: str, held: tuple, *, paste: bool) -> list:
         events += [_key_event(vk, 0, KEYEVENTF_KEYUP) for vk in stray]
         events += [_key_event(VK_MENU_MASK, 0, KEYEVENTF_KEYUP)]
     if paste:
+        events += _unicode_events(around[0])
         events += _paste_key_events(insert=any(vk in WIN_KEYS for vk in held))
+        events += _unicode_events(around[1])
     else:
         events += _unicode_events(text)
     return events
@@ -1270,7 +1273,8 @@ def _may_take_super_out() -> bool:
         return False
 
 
-def _atomic_type_events(text: str, held: tuple, *, paste: bool = False) -> list:
+def _atomic_type_events(text: str, held: tuple, *, paste: bool = False,
+                        around: tuple = ("", "")) -> list:
     """One SendInput batch: clear typing modifiers, deliver text, restore them.
 
     A single batch is the whole point. Three separate SendInput calls - release,
@@ -1293,9 +1297,12 @@ def _atomic_type_events(text: str, held: tuple, *, paste: bool = False) -> list:
 
     All of that is for a hold the key helper does not own. When it does,
     Windows has none of the hotkey's keys down: see _owned_hold_events.
+
+    `around` is typed either side of a paste, as keys: the spaces at the
+    ends of a live chunk, which a paste loses (see _paste_via_clipboard).
     """
     if _hook_owns_hold():
-        return _owned_hold_events(text, held, paste=paste)
+        return _owned_hold_events(text, held, paste=paste, around=around)
     wanted = _restorable(held)
     win_down = tuple(vk for vk in WIN_KEYS if vk in held)
     # `super_held` is True while the listener says a Super chord of ours is
@@ -1316,7 +1323,9 @@ def _atomic_type_events(text: str, held: tuple, *, paste: bool = False) -> list:
         events = list(_spoil_events())
     events += [_key_event(vk, 0, KEYEVENTF_KEYUP) for vk in CLEAR_FOR_TYPE]
     if paste:
+        events += _unicode_events(around[0])
         events += _paste_key_events(insert=super_held or bool(win_down))
+        events += _unicode_events(around[1])
     else:
         events += _unicode_events(text)
     if wanted:
@@ -1461,7 +1470,20 @@ def _paste_via_clipboard(text: str):
 
     None when the clipboard could not be borrowed (nothing was sent), so the
     caller types instead.
+
+    The spaces at either end are typed, not pasted. Every live chunk after
+    the first begins with the space that separates it from the words before
+    it, and a rich editor - Teams, Outlook - turns pasted text into HTML,
+    where a space at the start of the paste collapses to nothing. Live
+    typing into Teams came out as "seeor,get any notificationsfrom this":
+    each chunk's words intact, the space in front of it gone. A space
+    typed as a key is just a space, in every editor.
     """
+    body = text.strip(" ")
+    if not body:
+        return None                 # nothing but spaces: type them
+    lead = text[:len(text) - len(text.lstrip(" "))]
+    trail = text[len(text.rstrip(" ")):]
     try:
         from . import clipboard_win
     except Exception:
@@ -1479,10 +1501,11 @@ def _paste_via_clipboard(text: str):
         with _hotkeys_blinded():
             held = tuple(vk for vk in MODIFIERS
                          if _user32.GetAsyncKeyState(vk) & HELD_MASK)
-            return _send(_atomic_type_events("", held, paste=True))
+            return _send(_atomic_type_events("", held, paste=True,
+                                             around=(lead, trail)))
 
     try:
-        pasted = clipboard_win.paste(text, send_keys,
+        pasted = clipboard_win.paste(body, send_keys,
                                      readers=_paste_readers())
     except Exception as e:
         log(f"[WIN] paste failed, typing instead: {e}")

@@ -1305,12 +1305,80 @@ def test_a_browser_window_is_pasted_into_not_typed_at(system_win, monkeypatch):
     calls = _clipboard(monkeypatch, True)
 
     assert system_win.type_text(" that we are testing") is True
-    assert calls == [" that we are testing"]
+    assert calls == ["that we are testing"]
     keys = [event.union.ki for batch in sent for event in batch]
-    assert not [k for k in keys if k.dwFlags & system_win.KEYEVENTF_UNICODE]
+    # Only the separating space is a keystroke; the words are one paste.
+    assert [k.wScan for k in keys if k.dwFlags & system_win.KEYEVENTF_UNICODE
+            and not k.dwFlags & system_win.KEYEVENTF_KEYUP] == [ord(" ")]
     assert [k.wVk for k in keys if not k.dwFlags & system_win.KEYEVENTF_KEYUP
             and k.wVk in (system_win.VK_CONTROL, system_win.VK_V)] == [
         system_win.VK_CONTROL, system_win.VK_V]
+
+
+def _down_sequence(system_win, keys):
+    """The presses in order: a character, or the name of a key."""
+    out = []
+    for k in keys:
+        if k.dwFlags & system_win.KEYEVENTF_KEYUP:
+            continue
+        if k.dwFlags & system_win.KEYEVENTF_UNICODE:
+            out.append(chr(k.wScan))
+        elif k.wVk == system_win.VK_CONTROL:
+            out.append("ctrl")
+        elif k.wVk == system_win.VK_V:
+            out.append("v")
+    return out
+
+
+def test_the_space_between_live_chunks_is_typed_not_pasted(system_win,
+                                                           monkeypatch):
+    """Teams turns a paste into HTML, where a space at its start collapses:
+    "Do you seeor,get any notificationsfrom this, group chat?" - each live
+    chunk intact, the space in front of it gone. The space goes in as a key,
+    ahead of the paste, in the same batch."""
+    _no_modifiers_held(system_win, monkeypatch)
+    sent = _batches(system_win, monkeypatch)
+    _browser(system_win, monkeypatch)
+    calls = _clipboard(monkeypatch, True)
+
+    assert system_win.type_text(" from this, group chat? ") is True
+    assert calls == ["from this, group chat?"]
+    assert len(sent) == 1, "the space and the paste must be one batch"
+    assert _down_sequence(system_win, [e.union.ki for e in sent[0]]) == [
+        " ", "ctrl", "v", " "]
+
+
+def test_the_first_chunk_has_no_space_to_type(system_win, monkeypatch):
+    _no_modifiers_held(system_win, monkeypatch)
+    sent = _batches(system_win, monkeypatch)
+    _browser(system_win, monkeypatch)
+    calls = _clipboard(monkeypatch, True)
+
+    assert system_win.type_text("Do you see") is True
+    assert calls == ["Do you see"]
+    assert _down_sequence(
+        system_win, [e.union.ki for b in sent for e in b]) == ["ctrl", "v"]
+
+
+def test_a_chunk_of_nothing_but_spaces_is_typed(system_win, monkeypatch):
+    _no_modifiers_held(system_win, monkeypatch)
+    sent = _batches(system_win, monkeypatch)
+    _browser(system_win, monkeypatch)
+    calls = _clipboard(monkeypatch, True)
+
+    assert system_win.type_text(" ") is True
+    assert calls == []
+    assert " " in _down_sequence(
+        system_win, [e.union.ki for b in sent for e in b])
+
+
+def test_an_owned_hold_types_the_space_around_its_paste(system_win,
+                                                        monkeypatch):
+    _owned_hold(monkeypatch)
+    events = system_win._atomic_type_events("", (), paste=True,
+                                            around=(" ", ""))
+    assert _down_sequence(system_win, [e.union.ki for e in events]) == [
+        " ", "ctrl", "v"]
 
 
 def test_firefox_and_edge_hosts_count_as_browsers(system_win, monkeypatch):

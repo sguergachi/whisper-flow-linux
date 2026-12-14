@@ -93,8 +93,19 @@ _BLUETOOTH_MIC = re.compile(r"hands-?free|bluetooth|\bAG Audio\b", re.IGNORECASE
 
 # Kept either side of the speech when silence is trimmed. A voice detector
 # marks the frame a word becomes audible, not the frame it began, so cutting
-# flush against it clips the opening consonant.
-TRIM_PAD_MS = 150
+# flush against it clips the opening consonant - and a whisper's onset and
+# its trailing breath are longer than a spoken word's.
+TRIM_PAD_MS = 300
+
+# A frame is speech to the trim when it stands this far above the room as
+# well as when the voice detector hears it. webrtcvad goes by loudness: on a
+# whisper it fires only on the loudest syllables, and a dictation measured at
+# a whisper's level kept 0.42s of 4.74s. Energy over the room catches what it
+# misses. In runs of at least TRIM_RUN_FRAMES, so the click of the key going
+# down or coming up is not mistaken for a word.
+TRIM_ENERGY_RATIO = 2.5
+TRIM_ENERGY_MIN = 6.0
+TRIM_RUN_FRAMES = 3
 
 # The HUD's level file is a stream of packed int32s, so it has to be opened as
 # bytes. os.open on Windows defaults to text mode, where the CRT puts a \r in
@@ -324,8 +335,44 @@ def trim_silence(frames: list, vad, sample_rate: int, frame_ms: int,
 
     if first is None:
         return frames
+    above = _above_the_room(frames, expected)
+    if above:
+        first, last = min(first, above[0]), max(last, above[1])
     pad = int(pad_ms / frame_ms) if frame_ms else 0
     return frames[max(0, first - pad):last + pad + 1]
+
+
+def _above_the_room(frames: list, expected: int):
+    """(first, last) frame of the runs that stand clear of the room, or None.
+
+    The room is the quietest tenth of the clip's frames. A whisper is quiet,
+    but it is not as quiet as the room it was whispered in.
+    """
+    try:
+        import numpy as np
+    except Exception:
+        return None
+    levels = []
+    for frame in frames:
+        if len(frame) != expected:
+            levels.append(0.0)
+            continue
+        x = np.frombuffer(frame, dtype=np.int16).astype(np.float64)
+        levels.append(float(np.sqrt(np.mean((x - x.mean()) ** 2))))
+    if not levels:
+        return None
+    level = np.asarray(levels)
+    floor = float(np.percentile(level, 10))
+    loud = level > max(floor * TRIM_ENERGY_RATIO, TRIM_ENERGY_MIN)
+    first = last = None
+    run = 0
+    for index, is_loud in enumerate(loud):
+        run = run + 1 if is_loud else 0
+        if run >= TRIM_RUN_FRAMES:
+            start = index - run + 1
+            first = start if first is None else first
+            last = index
+    return None if first is None else (first, last)
 
 
 # Where Windows keeps one key per capture endpoint - every microphone it has

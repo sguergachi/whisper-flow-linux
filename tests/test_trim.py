@@ -159,3 +159,42 @@ def _room_frames(count):
     rng = np.random.default_rng(7)
     return [rng.normal(0, 20, samples).astype(np.int16).tobytes()
             for _ in range(count)]
+
+
+# ------------------------------------------------------------- whispers
+def _noise_frames(count, rms, seed):
+    import numpy as np
+
+    samples = int(RATE * FRAME_MS / 1000)
+    rng = np.random.default_rng(seed)
+    return [rng.normal(0, rms, samples).astype(np.int16).tobytes()
+            for _ in range(count)]
+
+
+def test_a_whisper_the_detector_half_hears_is_kept_whole():
+    """webrtcvad goes by loudness: on a whisper it marks the loudest
+    syllables only, and keeping first-to-last of those cut 4.3s of a 4.74s
+    dictation. Whispered frames stand well above the room even so."""
+    room = _noise_frames(30, 9, 1)
+    whisper = _noise_frames(60, 70, 2)
+    frames = room + whisper + room[:20]
+    kept = _trim(frames, voiced=range(55, 62))       # the detector's view
+    start = frames.index(kept[0])
+    end = frames.index(kept[-1])
+    assert start <= 30 and end >= 89
+
+
+def test_a_key_click_is_not_mistaken_for_a_word():
+    """One loud frame where the key went down: not a run, not speech."""
+    room = _noise_frames(40, 9, 3)
+    click = _noise_frames(1, 3000, 4)
+    speech = _noise_frames(20, 900, 5)
+    frames = click + room + speech + room
+    kept = _trim(frames, voiced=range(41, 61))
+    assert kept[0] is not frames[0]
+    assert len(kept) == 20
+
+
+def test_digital_silence_is_never_above_the_room():
+    frames = _frames(50)
+    assert len(_trim(frames, voiced=range(20, 25))) == 5

@@ -118,7 +118,29 @@ from .version import build_version  # noqa: E402
 
 _mark("imports done")
 
-WIDTH, HEIGHT = 920, 720
+WIDTH, HEIGHT = 920, 820
+# Room the window leaves on a screen too short for HEIGHT: a taskbar or
+# panel, and the title bar a desktop may draw over it.
+SCREEN_MARGIN = 72
+
+
+def _window_height() -> int:
+    """HEIGHT, or less on a screen that cannot hold it.
+
+    The window is a fixed size, so on a 768px laptop panel a taller one
+    would simply run off the bottom, Save bar and all. The shortest
+    monitor decides, since the window may open on any of them.
+    """
+    try:
+        monitors = Gdk.Display.get_default().get_monitors()
+        heights = [monitors.get_item(i).get_geometry().height
+                   for i in range(monitors.get_n_items())]
+        heights = [h for h in heights if h > 0]
+        if heights:
+            return max(480, min(HEIGHT, min(heights) - SCREEN_MARGIN))
+    except Exception:
+        pass
+    return HEIGHT
 # The page grid, in 8px steps. Every page is one column of COLUMN px - the
 # cards' own width - and never less than GUTTER of empty space either side
 # of it, however narrow the window. A wider window only widens the margins.
@@ -1633,7 +1655,8 @@ class SettingsWindow(Adw.ApplicationWindow):
 
         Adw.StyleManager.get_default().set_color_scheme(
             Adw.ColorScheme.FORCE_DARK)
-        self.set_default_size(WIDTH, HEIGHT)
+        self._height = _window_height()
+        self.set_default_size(WIDTH, self._height)
         # Fixed: the blur region is in surface-local coordinates and would
         # be stale the moment the window changed size.
         self.set_resizable(False)
@@ -4179,7 +4202,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             wl_surface = lib.gdk_wayland_surface_get_wl_surface(
                 ctypes.c_void_p(_gobject_pointer(surface)))
             self._blur = wayland_blur.enable_window_blur(
-                wl_display, wl_surface, WIDTH, HEIGHT, CORNER_RADIUS,
+                wl_display, wl_surface, WIDTH, self._height, CORNER_RADIUS,
                 inset=1, active=True)
             if not self._blur:
                 return

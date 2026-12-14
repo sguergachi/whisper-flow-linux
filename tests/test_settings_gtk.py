@@ -247,6 +247,35 @@ elif scenario == "mic_full_name":
         f"the Device row cut {wanted!r} short at {label.get_width()}px")
     assert label.get_tooltip_text() == f"System default · {name}"
     assert w.get_width() == width, "showing the name resized the window"
+elif scenario == "window_height":
+    # "Make the window a bit taller" - 820, but never taller than the
+    # shortest screen can show, since the window cannot be resized.
+    monitors = Gdk.Display.get_default().get_monitors()
+    shortest = min(monitors.get_item(i).get_geometry().height
+                   for i in range(monitors.get_n_items()))
+    assert settings_gtk.HEIGHT == 820
+    assert w._height == max(480, min(820, shortest - settings_gtk.SCREEN_MARGIN)), (
+        w._height, shortest)
+    for fake, want in ((1080, 820), (768, 696), (400, 480)):
+        class _Geo:
+            height = fake
+        class _Mon:
+            def get_geometry(self):
+                return _Geo()
+        class _List:
+            def get_n_items(self):
+                return 1
+            def get_item(self, i):
+                return _Mon()
+        class _Display:
+            def get_monitors(self):
+                return _List()
+        real = settings_gtk.Gdk.Display.get_default
+        settings_gtk.Gdk.Display.get_default = staticmethod(lambda: _Display())
+        try:
+            assert settings_gtk._window_height() == want, (fake, want)
+        finally:
+            settings_gtk.Gdk.Display.get_default = real
 elif scenario == "save_write_fail":
     # Disk error must not claim success, and must leave edits dirty.
     def _boom(*_a, **_k):
@@ -1479,6 +1508,11 @@ def test_the_result_replaces_saving_rather_than_queueing_behind_it(
 
 def test_the_device_row_shows_the_whole_microphone_name(tmp_path):
     result = _run(tmp_path, "mic_full_name")
+    assert "OK" in result.stdout, result.stderr
+
+
+def test_the_window_is_taller_but_fits_the_screen(tmp_path):
+    result = _run(tmp_path, "window_height")
     assert "OK" in result.stdout, result.stderr
 
 

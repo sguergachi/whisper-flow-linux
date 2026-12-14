@@ -16,6 +16,14 @@ import whisper_flow.hud_app as H  # noqa: E402
 Z = 3
 
 
+@pytest.fixture(autouse=True)
+def still_clock(monkeypatch):
+    """The record dot breathes with the clock, so two renders a moment
+    apart differ by it alone - on the slower Windows runner, by 281 pixels.
+    Every render here is of the same instant."""
+    monkeypatch.setattr(H.time, "monotonic", lambda: 1000.0)
+
+
 def _render(shown, echo, lift=0.0):
     win = H.HudWindow.__new__(H.HudWindow)
     for key, value in dict(

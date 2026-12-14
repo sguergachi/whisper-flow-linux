@@ -33,3 +33,24 @@ def test_reload_keeps_an_explicit_directory(tmp_path):
     config = Config(config_dir=tmp_path)
     (tmp_path / '.env').write_text('MIC_DEVICE_INDEX=6\n')
     assert reload_config(config.config_dir).mic_device_index == 6
+
+
+def test_auto_transcribe_defaults_to_ctrl_super_alt(tmp_path, monkeypatch):
+    """Ctrl+Win+Alt on a Windows keyboard."""
+    monkeypatch.delenv('WHISPER_FLOW_HOTKEY_AUTO_TRANSCRIBE', raising=False)
+    assert Config(config_dir=tmp_path).hotkey_auto_transcribe == 'ctrl+super+alt'
+
+
+def test_a_saved_old_default_follows_the_new_one(tmp_path, monkeypatch):
+    """A copy that saved Ctrl+Alt+Space when it was the default kept it in
+    .env, and kept answering to it after the default moved."""
+    monkeypatch.delenv('WHISPER_FLOW_HOTKEY_AUTO_TRANSCRIBE', raising=False)
+    for saved in ('ctrl+alt+space', 'alt+ctrl+space', 'Ctrl+Alt+Space'):
+        (tmp_path / '.env').write_text(
+            f'WHISPER_FLOW_HOTKEY_AUTO_TRANSCRIBE={saved}\n')
+        assert Config(config_dir=tmp_path).hotkey_auto_transcribe == \
+            'ctrl+super+alt', saved
+    # A shortcut the user chose is theirs.
+    (tmp_path / '.env').write_text(
+        'WHISPER_FLOW_HOTKEY_AUTO_TRANSCRIBE=ctrl+shift+d\n')
+    assert Config(config_dir=tmp_path).hotkey_auto_transcribe == 'ctrl+shift+d'

@@ -60,15 +60,18 @@ class HotkeyBinding:
     # so "super+alt" and "alt+super" are different key sequences, and
     # sorting the parsed set loses which one the user chose.
     raw: str = ""
+    # A single-press shortcut of one or two modifiers alone: it fires on a
+    # tap of them - pressed and let go with nothing else between - not as
+    # they go down, where it would fire on every chord that holds them.
+    tap: bool = False
 
 
-# Single-press bindings of one or two modifiers fire on every chord that
-# holds them - Ctrl+Shift is held by dozens of shortcuts - so the daemon
-# must not run one. Push-to-talk is exempt (holding a modifier pair is its
-# design), and so are three-modifier chords: ctrl+super+alt is the shipped
-# command hotkey and is distinctive enough to be real.
+# Single-press bindings of one or two modifiers would fire on every chord
+# that holds them - Ctrl+Shift is held by dozens of shortcuts - so they fire
+# on a tap instead (see hotkey_tap). Push-to-talk is a hold by design, and
+# three-modifier chords such as the shipped ctrl+super+alt are distinctive
+# enough to fire as they go down.
 _MODS_ONLY = frozenset({"ctrl", "cmd", "alt", "shift"})
-_MAX_SAFE_MODIFIER_ONLY_KEYS = 2
 
 # A portal bind that failed once is retried on the heal path, but not on
 # every ten-second heartbeat: on a compositor that asks the user each time,
@@ -234,8 +237,8 @@ class HotkeyManager:
             description: Human-readable description
 
         Returns:
-            True when the binding was registered, False when it was refused
-            (a single-press combination with no key beyond the modifiers).
+            True when the binding was registered. One or two modifiers alone
+            in single-press mode are registered as a tap (see hotkey_tap).
 
         """
         key_set = self._parse_hotkey_combination(keys)
@@ -250,15 +253,9 @@ class HotkeyManager:
                 log("[HOTKEY] hotkey set changed, portal gets a fresh attempt")
                 self._portal_failed = False
                 self._portal_retry_at = 0.0
-        if (mode == HotkeyMode.SINGLE_PRESS and mods_only
-                and len(key_set) <= _MAX_SAFE_MODIFIER_ONLY_KEYS):
-            # Nothing non-modifier in the chord (the layout-switch shortcut
-            # eating the Space during capture is the usual cause). Registering
-            # it would fire on every Ctrl+Shift chord the user types, so it
-            # is refused rather than run.
-            log(f"[HOTKEY] Refusing modifiers-only single-press hotkey "
-                f"'{name}': {keys} - needs a key beyond the modifiers")
-            return False
+        from .hotkey_tap import is_tap_chord
+        tap = (mode == HotkeyMode.SINGLE_PRESS and mods_only
+               and is_tap_chord(key_set, _MODS_ONLY))
         binding = HotkeyBinding(
             keys=key_set,
             mode=mode,
@@ -267,10 +264,12 @@ class HotkeyManager:
             priority=priority,
             description=description,
             raw=keys,
+            tap=tap,
         )
         self.active_bindings[name] = binding
         log(
-            f"[HOTKEY] Registered hotkey '{name}': {keys} ({mode.value}) - keys: {key_set}",
+            f"[HOTKEY] Registered hotkey '{name}': {keys} ({mode.value}"
+            f"{', on a tap' if tap else ''}) - keys: {key_set}",
         )
         return True
 
@@ -391,6 +390,7 @@ class HotkeyManager:
                           if binding.mode == HotkeyMode.PUSH_TO_TALK else None)
             listener.register_hotkey(
                 name, key_str, binding.callback_press, release_cb,
+                tap=binding.tap,
             )
         self._install_listener(listener)
         log("[HOTKEY] Windows hotkey listener started")
@@ -432,7 +432,7 @@ class HotkeyManager:
             # silently recreate the old exclusive proxy architecture.
             listener.register_hotkey(
                 name, key_str, press_cb, release_cb,
-                release_modifiers=False,
+                release_modifiers=False, tap=binding.tap,
             )
 
         self._install_listener(listener)
@@ -828,6 +828,10 @@ class HotkeyManager:
             # Find all matching combinations
             matching_bindings = []
             for name, binding in self.active_bindings.items():
+                # A tap needs to see every key, and this backend is only
+                # told about the shortcuts' own: not run here.
+                if binding.tap:
+                    continue
                 if binding.keys.issubset(self.pressed_keys):
                     matching_bindings.append((name, binding))
                     log(

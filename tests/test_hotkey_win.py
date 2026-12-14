@@ -639,3 +639,80 @@ def test_an_unbindable_shortcut_is_not_registered(listener):
 
 def test_a_known_chord_still_parses(listener):
     assert len(listener._module.WinHotkeyListener.parse_keys("ctrl+alt")) == 2
+
+
+def _run_poll(listener, module, frames):
+    """Drive _check_taps over (held keys, keys pressed-and-released since
+    the last look) frames, as the poll loop would."""
+    import time as time_module
+    watched = listener._watched
+    for held, flicked in frames:
+        listener._held_set.clear()
+        listener._held_set.update(held)
+
+        def get(vk, held=held, flicked=flicked):
+            state = module.HELD_MASK if vk in held else 0
+            if vk in flicked:
+                state |= module.PRESSED_SINCE_MASK
+            return state
+        down = {module.VK_ALIASES.get(vk, vk) for vk in watched if vk in held}
+        listener._check_taps(down, get)
+        time_module.sleep(0)
+
+
+def _fired(listener):
+    names = []
+    while not listener._callbacks.empty():
+        name, kind, _ = listener._callbacks.get()
+        names.append((name, kind))
+    return names
+
+
+def test_a_tap_of_win_alone_fires_and_keeps_start_shut(listener, monkeypatch):
+    """"It won't let me use Win as a hotkey." Tapped alone it is one now,
+    and the Start menu that answers to the same tap is kept shut."""
+    module = listener._module
+    spoiled = []
+    monkeypatch.setattr(module.WinHotkeyListener, "_spoil_start_menu_if_needed",
+                        staticmethod(lambda keys: spoiled.append(set(keys))))
+    listener.register_hotkey("auto", "super", lambda: None, tap=True)
+    win = module.NAME_TO_VK["super"]
+    _run_poll(listener, module, [({win}, set()), (set(), set())])
+    assert _fired(listener) == [("auto", "press")]
+    assert spoiled == [{win}]
+
+
+def test_win_e_does_not_fire_the_win_tap_even_between_polls(listener,
+                                                            monkeypatch):
+    """E is no shortcut's key, so only the scan of every key sees it - and a
+    quick one goes down and up between two polls."""
+    module = listener._module
+    monkeypatch.setattr(module.WinHotkeyListener, "_spoil_start_menu_if_needed",
+                        staticmethod(lambda keys: None))
+    listener.register_hotkey("auto", "super", lambda: None, tap=True)
+    win, e = module.NAME_TO_VK["super"], ord("E")
+    _run_poll(listener, module, [({win}, set()), ({win}, {e}), (set(), set())])
+    assert _fired(listener) == []
+    _run_poll(listener, module, [({win}, set()), ({win, e}, set()),
+                                 ({win}, set()), (set(), set())])
+    assert _fired(listener) == []
+
+
+def test_typing_before_the_tap_does_not_spoil_it(listener, monkeypatch):
+    """A key typed a moment before still reads "pressed since"; the look
+    that arms the tap reads what is held only, and clears that."""
+    module = listener._module
+    monkeypatch.setattr(module.WinHotkeyListener, "_spoil_start_menu_if_needed",
+                        staticmethod(lambda keys: None))
+    listener.register_hotkey("auto", "super", lambda: None, tap=True)
+    win, e = module.NAME_TO_VK["super"], ord("E")
+    _run_poll(listener, module, [({win}, {e}), ({win}, set()), (set(), set())])
+    assert _fired(listener) == [("auto", "press")]
+
+
+def test_a_tap_shortcut_never_fires_going_down(listener):
+    module = listener._module
+    listener.register_hotkey("auto", "super", lambda: None, tap=True)
+    assert listener._bindings == {}
+    listener._check_bindings({module.NAME_TO_VK["super"]}, rising=True)
+    assert _fired(listener) == []

@@ -406,6 +406,22 @@ class Config(BaseSettings):
         env="WHISPER_FLOW_KEEP_ALL_CAPTURES",
     )
 
+    @field_validator("hotkey_auto_transcribe", mode="before")
+    @classmethod
+    def retire_old_auto_default(cls, v):
+        """Ctrl+Alt+Space was the default until Ctrl+Super+Alt took over.
+
+        Settings writes a shortcut to .env only when it is changed, but a
+        copy that saved the old default kept it there for good, and went on
+        answering to Ctrl+Alt+Space after the default moved. It was never
+        anyone's choice so much as what the app shipped with, so it follows
+        the default now.
+        """
+        if isinstance(v, str) and "+".join(
+                sorted(v.lower().replace(" ", "").split("+"))) == "alt+ctrl+space":
+            return _HOTKEYS["auto_transcribe"]
+        return v
+
     @field_validator("config_dir", mode="before")
     @classmethod
     def expand_config_dir(cls, v):

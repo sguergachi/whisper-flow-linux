@@ -554,3 +554,21 @@ def test_manager_selects_the_fail_open_observer(monkeypatch):
 
     assert manager._evdev_listener is built[0]
     assert built[0].registered[0][1]["release_modifiers"] is False
+
+
+def test_a_lone_meta_tap_fires_and_meta_e_does_not():
+    """A shortcut of Meta alone fires on a tap of it - down, up, nothing
+    between - and not as Meta goes down, where Meta+E would fire it."""
+    observer = EvdevHotkeyObserver()
+    fired = []
+    observer.register_hotkey("auto", "cmd", lambda: fired.append("tap"),
+                             tap=True)
+    for code, value in ((ecodes.KEY_LEFTMETA, 1), (ecodes.KEY_E, 1),
+                        (ecodes.KEY_E, 0), (ecodes.KEY_LEFTMETA, 0)):
+        observer._handle_key(_event(code, value))
+    _drain(observer)
+    assert fired == []
+    for code, value in ((ecodes.KEY_LEFTMETA, 1), (ecodes.KEY_LEFTMETA, 0)):
+        observer._handle_key(_event(code, value))
+    _drain(observer)
+    assert fired == ["tap"]

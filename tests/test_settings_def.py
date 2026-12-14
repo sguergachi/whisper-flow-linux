@@ -121,16 +121,11 @@ def test_validate_rejects_a_hotkey_with_an_empty_part():
     assert "empty key name" in problem
 
 
-def test_validate_rejects_a_two_modifier_single_press_hotkey():
-    """ctrl+shift is held by dozens of shortcuts; it must never be a
-    single-press binding (the usual cause is the layout-switch shortcut
-    eating the Space out of Ctrl+Shift+Space during capture)."""
-    problem = settings_def.validate({"hotkey_auto_transcribe": "ctrl+shift"})
-    assert "beyond the modifiers" in problem
-    problem = settings_def.validate({"hotkey_auto_transcribe": "alt+shift"})
-    assert "beyond the modifiers" in problem
-    problem = settings_def.validate({"hotkey_auto_transcribe": "ctrl"})
-    assert "beyond the modifiers" in problem
+def test_validate_allows_a_modifier_alone_as_a_tap_shortcut():
+    """"It won't let me use Win as a hotkey." One or two modifiers fire on a
+    tap of them now (hotkey_tap), so they are saveable."""
+    for chord in ("super", "ctrl", "ctrl+shift", "alt+shift"):
+        assert settings_def.validate({"hotkey_auto_transcribe": chord}) is None
 
 
 def test_validate_allows_three_modifier_single_press_hotkeys():

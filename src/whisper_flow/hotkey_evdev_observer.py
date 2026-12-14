@@ -53,6 +53,9 @@ class EvdevHotkeyObserver:
     def __init__(self):
         self._kbd_devices = []
         self._bindings = {}
+        # Shortcuts of modifiers alone that fire on a tap: name -> (LoneTap,
+        # callback). See hotkey_tap.
+        self._taps = {}
         self._key_state: set[int] = set()
         self._press_triggered: set[str] = set()
         self._active_hotkey = None
@@ -69,10 +72,16 @@ class EvdevHotkeyObserver:
         self.on_emergency = None
 
     def register_hotkey(self, name, key_string, callback_press,
-                        callback_release=None, release_modifiers=False):
+                        callback_release=None, release_modifiers=False,
+                        tap=False):
         # Retained for interface compatibility only. Observer mode never
         # synthesises input in either direction.
         del release_modifiers
+        if tap:
+            from .hotkey_tap import LoneTap
+            self._taps[name] = (LoneTap(self._parse_key_string(key_string)),
+                                callback_press)
+            return
         self._bindings[name] = (
             self._parse_key_string(key_string),
             callback_press,
@@ -84,6 +93,8 @@ class EvdevHotkeyObserver:
         codes = set()
         for keys, *_ in self._bindings.values():
             codes |= set(keys)
+        for tap, _ in self._taps.values():
+            codes |= set(tap.keys)
         return codes
 
     @staticmethod
@@ -298,11 +309,23 @@ class EvdevHotkeyObserver:
                 app_log(f"[HOTKEY-DEBUG] hotkey key down code={code} "
                         f"state={sorted(self._key_state)}")
             self._check_bindings(rising=True)
+            self._check_taps()
             return
 
         if not self._sync_key_state_from_devices():
             self._key_state.discard(code)
         self._check_bindings(rising=False)
+        self._check_taps()
+
+    def _check_taps(self):
+        """Fire a tap shortcut on the release that ends a tap of it. The
+        observer sees every key, so Win+E is told from Win by the E."""
+        now = time.monotonic()
+        for name, (tap, callback) in self._taps.items():
+            if tap.feed(self._key_state, now):
+                app_log(f"[HOTKEY] tap shortcut {name} fired")
+                if callback:
+                    self._callbacks.put((name, "press", callback))
 
     def _track_escape(self):
         now = time.monotonic()

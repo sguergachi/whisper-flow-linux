@@ -147,6 +147,16 @@ def _suppressed() -> bool:
 # silently did nothing.
 VK_ALIASES = {VK_RWIN: NAME_TO_VK["super"]}
 
+# Every key a tap's hold is checked against: anything pressed between a
+# lone Win going down and coming up makes it a chord, not a tap. The
+# combined modifier codes stand for both sides (0xA0-0xA5 are left out as
+# duplicates of them), and the codes that are not keys are left out: the
+# no-op key we send to keep the Start menu shut (0xE8), the carrier of
+# injected text (0xE7, VK_PACKET), and 0xFF.
+_TAP_SCAN = tuple(vk for vk in range(0x08, 0xFF)
+                  if vk not in range(0xA0, 0xA6) and vk not in (0xE7, 0xE8))
+PRESSED_SINCE_MASK = 0x0001     # low bit: pressed since the last read
+
 # The listener currently running, so the typing path can ask what the user is
 # actually holding. Typing has to put those keys back down after releasing
 # them, and only those: re-pressing a key the user is not holding leaves it
@@ -231,6 +241,9 @@ class WinHotkeyListener:
 
     def __init__(self, poll_interval: float = POLL_INTERVAL):
         self._bindings = {}
+        # Shortcuts of modifiers alone that fire on a tap: name -> (LoneTap,
+        # callback). See hotkey_tap.
+        self._taps = {}
         self._press_triggered = set()
         self._callbacks = queue.Queue()
         self._thread = None
@@ -286,10 +299,15 @@ class WinHotkeyListener:
             codes.add(vk)
         return frozenset(codes)
 
-    def register_hotkey(self, name, key_string, callback_press, callback_release=None):
+    def register_hotkey(self, name, key_string, callback_press,
+                        callback_release=None, tap=False):
         keys = self.parse_keys(key_string)
         if not keys:
             return                  # nothing to bind, and nothing to fire on
+        if tap:
+            from .hotkey_tap import LoneTap
+            self._taps[name] = (LoneTap(keys), callback_press)
+            return
         self._bindings[name] = (
             keys, callback_press, callback_release,
         )
@@ -480,6 +498,8 @@ class WinHotkeyListener:
         watched = set()
         for keys, _, _ in self._bindings.values():
             watched |= set(keys)
+        for tap, _ in self._taps.values():
+            watched |= set(tap.keys)
         # Poll the alternate physical key for anything aliased onto it.
         for physical, logical in VK_ALIASES.items():
             if logical in watched:
@@ -511,6 +531,7 @@ class WinHotkeyListener:
                     # A new Windows-key press belongs to the user. Do not
                     # close a deliberately opened menu after dictation.
                     self._start_release_until = 0.0
+                self._check_taps(down, get)
                 if down != previous:
                     self._check_bindings(down, rising=len(down) > len(previous))
                     previous = down
@@ -535,6 +556,43 @@ class WinHotkeyListener:
             except Exception:
                 log.exception("error polling keyboard state")
             time.sleep(self._poll_interval)
+
+    def _check_taps(self, down: set, get) -> None:
+        """Fire a tap shortcut on the release that ends a tap of it.
+
+        `down` holds only the shortcuts' own keys, which cannot tell Win from
+        Win+E, so while a tap may be under way every other key is read too:
+        held now, or pressed and let go since the last look (a quick E falls
+        between two polls). The look that arms a tap reads what is held only,
+        which also clears the "pressed since" bits that typing before it
+        left behind.
+        """
+        if not self._taps:
+            return
+        now = time.monotonic()
+        armed = {name for name, (tap, _) in self._taps.items() if tap.armed}
+        if armed:
+            others = self._other_keys(get, HELD_MASK | PRESSED_SINCE_MASK)
+        elif down:
+            others = self._other_keys(get, HELD_MASK)
+        else:
+            others = set()
+        for name, (tap, callback) in self._taps.items():
+            if tap.feed(down | others, now):
+                log.info("tap shortcut %s fired", name)
+                if callback:
+                    self._callbacks.put((name, "press", callback))
+            elif tap.armed and name not in armed:
+                # A lone Win released with nothing pressed opens Start - the
+                # same tap this shortcut is now for. The no-op key marks the
+                # Windows key as used, so the release is ours alone; Win+E
+                # and the rest are untouched by it.
+                self._spoil_start_menu_if_needed(tap.keys)
+
+    @staticmethod
+    def _other_keys(get, mask: int) -> set:
+        """Every key whose state matches `mask`, the two Windows keys as one."""
+        return {VK_ALIASES.get(vk, vk) for vk in _TAP_SCAN if get(vk) & mask}
 
     @staticmethod
     def _spoil_start_menu_if_needed(keys) -> None:

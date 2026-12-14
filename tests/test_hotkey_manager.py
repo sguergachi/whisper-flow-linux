@@ -60,16 +60,49 @@ class TestHotkeyManager:
         assert binding.priority == 1
         assert binding.description == "Test hotkey"
 
-    def test_register_hotkey_refuses_two_modifier_single_press(self):
-        """ctrl+shift fires on every chord that holds it; the daemon must
-        refuse it rather than dictating on the user's Ctrl+Shift+T."""
+    def test_a_single_press_of_modifiers_alone_is_a_tap(self):
+        """Win alone, or Ctrl+Shift, fires on a tap - not refused, and not
+        fired going down, where it would fire on every chord holding it."""
         manager = HotkeyManager()
-        ok = manager.register_hotkey(
-            "broken", "ctrl+shift", HotkeyMode.SINGLE_PRESS,
-            callback_press=Mock(),
-        )
-        assert ok is False
-        assert "broken" not in manager.active_bindings
+        for name, keys in (("win", "super"), ("pair", "ctrl+shift")):
+            assert manager.register_hotkey(
+                name, keys, HotkeyMode.SINGLE_PRESS, callback_press=Mock(),
+            ) is True
+            assert manager.active_bindings[name].tap is True
+        manager.register_hotkey("ptt", "super", HotkeyMode.PUSH_TO_TALK,
+                                callback_press=Mock())
+        manager.register_hotkey("three", "ctrl+super+alt",
+                                HotkeyMode.SINGLE_PRESS, callback_press=Mock())
+        assert manager.active_bindings["ptt"].tap is False
+        assert manager.active_bindings["three"].tap is False
+
+    def test_the_key_state_backend_never_fires_a_tap_going_down(self):
+        """pynput is told only the shortcuts' own keys, so it cannot tell
+        Win from Win+E: a tap shortcut does not run there."""
+        manager = HotkeyManager()
+        fired = Mock()
+        manager.register_hotkey("win", "super", HotkeyMode.SINGLE_PRESS,
+                                callback_press=fired)
+        manager.pressed_keys = {"cmd"}
+        manager._check_hotkey_combinations()
+        fired.assert_not_called()
+
+    def test_the_windows_listener_is_told_which_shortcut_is_a_tap(
+            self, monkeypatch):
+        manager = HotkeyManager()
+        manager.register_hotkey("win", "super", HotkeyMode.SINGLE_PRESS,
+                                callback_press=Mock())
+        manager.register_hotkey("ptt", "super+alt", HotkeyMode.PUSH_TO_TALK,
+                                callback_press=Mock(), callback_release=Mock())
+        listener = Mock()
+        import whisper_flow.hotkey_win as hotkey_win_module
+        monkeypatch.setattr(hotkey_win_module, "WinHotkeyListener",
+                            lambda: listener, raising=False)
+        monkeypatch.setattr(manager, "_install_listener", lambda lst: None)
+        manager._start_windows()
+        taps = {c.args[0]: c.kwargs.get("tap")
+                for c in listener.register_hotkey.call_args_list}
+        assert taps == {"win": True, "ptt": False}
 
     def test_register_hotkey_keeps_push_to_talk_and_three_modifier_chords(self):
         """super+alt push-to-talk and the shipped ctrl+super+alt command

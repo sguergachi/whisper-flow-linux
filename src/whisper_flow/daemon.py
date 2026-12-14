@@ -611,9 +611,9 @@ class WhisperFlowDaemon:
             )
 
             if refused:
-                log(f"[DAEMON] Refused broken hotkeys: {refused}")
-                self.notify("A shortcut needs a key besides Ctrl, Alt, Shift "
-                            "or Win. Set it again in Settings.")
+                log(f"[DAEMON] Refused hotkeys: {refused}")
+                self.notify("A shortcut couldn't be set up. Set it again "
+                            "in Settings.")
 
             # Set up escape key handling for canceling recordings
             self.hotkey_manager._handle_escape_key = self.cancel_recording

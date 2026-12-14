@@ -465,7 +465,7 @@ def model_facts(item: dict, on_cpu: bool = False) -> str:
     if item.get("size_mb"):
         parts.append(_mb(item["size_mb"]))
     if on_cpu:
-        parts.append("Runs on your processor")
+        parts.append("Processor only")
     return " · ".join(parts)
 
 

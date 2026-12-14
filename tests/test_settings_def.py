@@ -295,7 +295,7 @@ def test_models_are_listed_by_name_not_by_file():
     assert settings_def.model_facts(turbo) == "Multilingual · 1.6 GB"
     # The one model off the GPU says so, in plain words; the rest do not.
     assert (settings_def.model_facts(item, on_cpu=True)
-            == "English · 264 MB · Runs on your processor")
+            == "English · 264 MB · Processor only")
 
 
 def test_every_catalogued_model_is_ranked_for_the_meters():

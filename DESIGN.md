@@ -47,3 +47,11 @@ rule was written against.
    Pango's "small") is not a new step, it is a mistake. *"A cleaner look
    ... following clean type principles."* - and then: *"Everything is way
    too big. I was looking for a bit more dynamic contrast in the type."*
+
+7. **One column, wide margins.** Every page is set in the same column,
+   504px (the cards' width), on an 8px grid, with at least 48px of empty
+   space either side of it however narrow the window. A wider window
+   widens the margins, never the rows. What goes in a row is written for
+   that column: a line too long for it gets shorter words ("Processor
+   only", "Needs GPU setup"), not a wider page. *"Every page the rows are
+   just too wide. I think we need more margins."*

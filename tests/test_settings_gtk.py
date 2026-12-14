@@ -227,7 +227,9 @@ elif scenario == "mic_full_name":
     w.present()
     assert pump(lambda: w.get_mapped() and w.get_width() > 0)
     width = w.get_width()
-    wanted = f"System default · {name}"
+    # Less Windows' "Microphone (...)" around it, on a row titled
+    # Microphone; the tooltip keeps the name as the list spells it.
+    wanted = "System default · Logi USB Headset"
 
     def value_label():
         for widget in _walk(mic):
@@ -243,6 +245,7 @@ elif scenario == "mic_full_name":
     label = value_label()
     assert not label.get_layout().is_ellipsized(), (
         f"the Device row cut {wanted!r} short at {label.get_width()}px")
+    assert label.get_tooltip_text() == f"System default · {name}"
     assert w.get_width() == width, "showing the name resized the window"
 elif scenario == "save_write_fail":
     # Disk error must not claim success, and must leave edits dirty.
@@ -811,6 +814,30 @@ elif scenario == "model_rows":
 
     edges = {bounds(s)[0] + bounds(s)[2] for s in w._model_slots.values()}
     assert len(edges) == 1, f"the slots end at different places: {edges}"
+    # The page grid: the list is the column's width, not the window's, with
+    # at least a gutter of empty space either side of it - "the rows are
+    # way too wide". And the column still holds a row whole: no facts line
+    # cut short to fit the meters beside it.
+    lst = next(x for x in _walk(w._model_group)
+               if isinstance(x, Gtk.ListBox) and x.has_css_class("boxed-list"))
+    host = bounds(w._page_hosts["model"])
+    card = bounds(lst)
+    assert card[2] <= settings_gtk.COLUMN, f"the list is {card[2]}px wide"
+    assert card[0] - host[0] >= settings_gtk.GUTTER, (card, host)
+    assert host[0] + host[2] - (card[0] + card[2]) >= settings_gtk.GUTTER, (
+        card, host)
+    # xvfb's screen may be narrower than the window wants, and a narrow
+    # window shortens a line rather than growing; but every pixel the card
+    # lacks of a full column comes out of the names, the meters and slot
+    # being fixed. So at the column's width each line must fit whole.
+    short = settings_gtk.COLUMN - card[2]
+    cut = [x.get_label() for x in _walk(lst)
+           if isinstance(x, Gtk.Label)
+           and (x.has_css_class("title") or x.has_css_class("subtitle"))
+           and x.get_mapped()
+           and x.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
+           > x.get_width() + short]
+    assert not cut, f"a full column still cuts short: {cut}"
     # Each meter column is a column: every row's meter at one x, and its
     # caption in the list's header centred over it.
     captions = {x.get_label(): x for x in _walk(w._model_group)

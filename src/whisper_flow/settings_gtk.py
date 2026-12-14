@@ -26,6 +26,7 @@ import contextlib
 import ctypes
 import math
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -118,7 +119,12 @@ from .version import build_version  # noqa: E402
 _mark("imports done")
 
 WIDTH, HEIGHT = 920, 720
-PAGE_WIDTH = 580        # the column every page is set in
+# The page grid, in 8px steps. Every page is one column of COLUMN px - the
+# cards' own width - and never less than GUTTER of empty space either side
+# of it, however narrow the window. A wider window only widens the margins.
+COLUMN = 504
+GUTTER = 48
+PAGE_WIDTH = COLUMN + 2 * GUTTER   # the clamp's width: column and gutters
 # A model row's slot changing what it shows - download, progress, chosen.
 # Short: a crossfade in place is a confirmation, not an event to watch.
 SLOT_FADE_MS = 150
@@ -224,6 +230,8 @@ window.settings headerbar { box-shadow: none; }
 preferencespage > scrolledwindow > viewport > clamp > box {
     margin-top: 6px;
     margin-bottom: 88px;
+    margin-left: 48px;    /* GUTTER */
+    margin-right: 48px;   /* GUTTER */
 }
 
 /* Group titles: small spaced capitals, muted but readable (about 7:1 on
@@ -745,6 +753,18 @@ def _wide_list_factory(row) -> Gtk.SignalListItemFactory:
     return factory
 
 
+_MIC_WRAPPER = re.compile(r"Microphone(?: Array)? \((.+)\)$")
+
+
+def _unwrapped_mic_name(text: str) -> str:
+    """'System default · Microphone (Logi USB Headset)' -> 'System default ·
+    Logi USB Headset'. Only the closed row's value: it sits beside the word
+    Microphone already."""
+    head, sep, name = text.rpartition(" · ")
+    match = _MIC_WRAPPER.fullmatch(name)
+    return f"{head}{sep}{match.group(1)}" if match else text
+
+
 def _closed_value_factory() -> Gtk.SignalListItemFactory:
     """The chosen microphone, in full, on the closed Device row.
 
@@ -752,8 +772,10 @@ def _closed_value_factory() -> Gtk.SignalListItemFactory:
     row - "System default · " and then the microphone it resolves to - was
     cut off right after "Microphone", which is the part every device name
     shares. The row has the width for the whole name, so the value takes
-    it. Still ellipsized: a narrow window shortens the name rather than
-    growing to fit it. The full name is the tooltip either way.
+    it - less the "Microphone (...)" Windows wraps around a name, which on
+    a row titled Microphone says it twice. Still ellipsized: a narrow
+    window shortens the name rather than growing to fit it. The full name
+    is the tooltip either way, and the open list's.
     """
     factory = Gtk.SignalListItemFactory()
 
@@ -766,7 +788,7 @@ def _closed_value_factory() -> Gtk.SignalListItemFactory:
         value = item.get_item()
         text = value.get_string() if value else ""
         label = item.get_child()
-        label.set_text(text)
+        label.set_text(_unwrapped_mic_name(text))
         label.set_tooltip_text(text or None)
 
     factory.connect("setup", setup)
@@ -2098,7 +2120,8 @@ class SettingsWindow(Adw.ApplicationWindow):
 
         The page's clamp sizes to what is in it, between two bounds, so the
         Speech page - a wide row of badges and buttons - came out wider than
-        the rest, and its left edge jumped on every switch. One width for all.
+        the rest, and its left edge jumped on every switch. One width for all:
+        the grid's column and its two gutters (DESIGN.md, rule 7).
         """
         stack = [page]
         while stack:
@@ -2564,7 +2587,7 @@ class SettingsWindow(Adw.ApplicationWindow):
 
     # The meters' columns: one width, so the bars line up down the list and
     # under their captions in its header.
-    METER_COLUMN = 68
+    METER_COLUMN = 60
 
     def _model_meters(self, item: dict) -> Gtk.Box:
         """Speed, accuracy and load, as three meters in fixed columns.
@@ -2716,7 +2739,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         facts = escape(settings_def.model_facts(
             item, on_cpu=any_gpu and not item["accelerated"]))
         if item["gpu_only"] and not item["accelerated"]:
-            warn = '<span foreground="#fbbf24">Needs your GPU set up</span>'
+            warn = '<span foreground="#fbbf24">Needs GPU setup</span>'
             return f"{warn} · {facts}" if facts else warn
         return facts
 

@@ -165,7 +165,7 @@ CSS = b"""
 /* Type. One family - the desktop's own UI font, at the size the desktop
    sets it - and contrast at the ends rather than steps in the middle:
 
-     display 1.71em  700  -0.025em  the page's name
+     display 3.43em  700  -0.035em  the page's name
      body    1em     400            row names, values, the sidebar's pages
      small   0.857em 400            the line under a row, buttons, keycaps
      label   0.857em 600  CAPS +0.06em   a group's name
@@ -247,9 +247,9 @@ preferencespage preferencesgroup > box > box.header label.heading {
 /* Except the first on each page, which is the page's name, and one line
    under it on what the page is for. */
 preferencespage preferencesgroup.page-header > box > box.header label.heading {
-    font-size: 1.71em;
+    font-size: 3.43em;
     font-weight: 700;
-    letter-spacing: -0.025em;
+    letter-spacing: -0.035em;
     text-transform: none;
     color: #fafafa;
 }

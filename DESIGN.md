@@ -36,8 +36,8 @@ rule was written against.
 
 6. **Contrast at the ends, quiet in the middle.** One family, the
    desktop's UI font, at the size the desktop sets it - never scaled up
-   past it. The page's name is display: 1.71em at 700, tracked in
-   (-0.025em). Body, 1em at 400, is whatever is read - row names, values,
+   past it. The page's name is display: 3.43em at 700, tracked in
+   (-0.035em) - twice the size it was, so the page has a top. Body, 1em at 400, is whatever is read - row names, values,
    the sidebar's pages. Small, 0.857em, is the line under a row, buttons
    and keycaps. A group's name is a label: small, 600, spaced capitals
    (+0.06em). 700 marks the page and the app's name, 600 a group, 500 a

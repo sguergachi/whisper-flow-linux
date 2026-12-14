@@ -152,7 +152,7 @@ if scenario == "rows_exist":
     for field in settings_def.FIELDS:
         assert field.key in w._rows, f"no row for {field.key}"
 elif scenario == "load":
-    assert w._rows["max_recording_duration"].get_value() == 300
+    assert w._rows["max_recording_duration"].get_value() == 400
     assert w._rows["live_transcription"].get_active() is True
     mic = w._rows["mic_device_index"]
     assert mic.get_model().get_string(mic.get_selected()) == "System default"
@@ -653,7 +653,7 @@ elif scenario == "prewarm_rereads":
     # setting hours before anyone opens this.
     #
     # Use the configured directory through the real lookup, just as Save does.
-    assert w._rows["max_recording_duration"].get_value() == 300
+    assert w._rows["max_recording_duration"].get_value() == 400
     with open(config_dir + "/.env", "w") as fh:
         # Escaped: this source is a string in the test that runs it, so a bare
         # newline here ends that string rather than reaching the child.

@@ -174,10 +174,13 @@ class Config(BaseSettings):
         env="WHISPER_FLOW_DAEMON_ENABLED",
     )
     auto_stop_silence_duration: float = Field(
-        default=2.0,
+        # Long on purpose: auto-transcribe is for dictating at length, and a
+        # pause to think must not end it. Escape or the stop button end it
+        # sooner.
+        default=100.0,
         description="Seconds of silence before auto-stopping recording",
         ge=0.5,
-        le=10.0,
+        le=600.0,
         validation_alias=AliasChoices(
             "WHISPER_FLOW_AUTO_STOP_SILENCE",
             "WHISPER_FLOW_AUTO_STOP_SILENCE_DURATION"),
@@ -191,7 +194,7 @@ class Config(BaseSettings):
 
     # Stability and timeout configuration
     max_recording_duration: float = Field(
-        default=300.0,  # 5 minutes
+        default=400.0,
         description="Maximum recording duration in seconds before forced stop",
         ge=60.0,
         le=1800.0,  # 30 minutes max

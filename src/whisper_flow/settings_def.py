@@ -121,7 +121,7 @@ FIELDS = (
           group="Typing"),
 
     Field("auto_stop_silence_duration", "WHISPER_FLOW_AUTO_STOP_SILENCE",
-          "Silence to stop (s)", "Dictation", "float", 0.5, 10.0,
+          "Silence to stop (s)", "Dictation", "float", 0.5, 600.0,
           help="Auto-transcribe only",
           group="Stopping"),
     Field("max_recording_duration", "WHISPER_FLOW_MAX_RECORDING_DURATION",

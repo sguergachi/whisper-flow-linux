@@ -38,6 +38,10 @@ elif scenario == "mic_remap":
     # Saved DirectSound index from the Windows screenshot. The real list
     # will not include 12; rematch must land on the WASAPI twin.
     os.environ["MIC_DEVICE_INDEX"] = "12"
+elif scenario == "mic_renumbered":
+    # Chosen as the Realtek at 17; a USB headset plugged in since took 17.
+    os.environ["MIC_DEVICE_INDEX"] = "17"
+    os.environ["MIC_DEVICE_NAME"] = "Microphone (2- Realtek(R) Audio)"
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -84,6 +88,11 @@ if scenario == "mic_remap":
     ]
     settings_gtk._remap_unsupported_mic = (
         lambda index: 18 if index == 12 else None)
+if scenario == "mic_renumbered":
+    settings_gtk._list_input_devices = lambda: [
+        (17, "Headset Microphone (USB)"),
+        (19, "Microphone (2- Realtek(R) Audio)"),
+    ]
 if scenario == "mic_clean":
     settings_gtk._list_input_devices = lambda: [
         (18, "Microphone (Logi USB Headset)"),
@@ -648,6 +657,24 @@ elif scenario == "mic_remap":
     # Rematch is not a user edit: opening settings is not dirty.
     w._refresh_dirty()
     assert not w._banner.get_revealed(), "rematch looked like an unsaved change"
+elif scenario == "mic_renumbered":
+    def listed():
+        model = mic_row().get_model()
+        return any("USB" in (model.get_string(i) or "")
+                   for i in range(model.get_n_items()))
+    assert pump(listed), "the microphone list never arrived"
+    # The saved microphone, where it is now - not what took its number.
+    assert w._choice_values.get("mic_device_index") == "19"
+    w._refresh_dirty()
+    assert not w._banner.get_revealed(), "following the name looked unsaved"
+    # Choosing another saves its name with its number.
+    w._choice_values["mic_device_index"] = "17"
+    w._on_save()
+    assert pump(lambda: not w._working), "the save never finished"
+    import pathlib
+    env = (pathlib.Path(config_dir) / ".env").read_text(encoding="utf-8")
+    assert "MIC_DEVICE_INDEX=17" in env, env
+    assert 'MIC_DEVICE_NAME="Headset Microphone (USB)"' in env, env
 elif scenario == "mic_clean":
     # The dropdown as a person sees it: system default first, then one
     # clean name per microphone. Nothing in it needs decoding.
@@ -1604,6 +1631,13 @@ def test_the_dropdown_shows_clean_microphone_names(tmp_path):
 def test_an_unsupported_saved_device_is_rematched_to_wasapi(tmp_path):
     """A saved DirectSound index must not stay selected as unsupported."""
     result = _run(tmp_path, "mic_remap")
+    assert "OK" in result.stdout, result.stderr
+
+
+def test_a_renumbered_microphone_is_found_by_its_name(tmp_path):
+    """Windows numbers devices in the order it finds them: a headset plugged
+    in ahead of the chosen mic took its number."""
+    result = _run(tmp_path, "mic_renumbered")
     assert "OK" in result.stdout, result.stderr
 
 

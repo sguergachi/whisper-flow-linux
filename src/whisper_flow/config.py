@@ -116,6 +116,17 @@ class Config(BaseSettings):
         validation_alias=AliasChoices(
             "MIC_DEVICE_INDEX", "WHISPER_FLOW_MIC_DEVICE_INDEX"),
     )
+    # The name of the microphone mic_device_index was chosen as. On Windows
+    # PortAudio numbers every device of every API in enumeration order, so
+    # plugging in a headset - even an output - shifts the indices after it,
+    # and a saved index alone recorded from whatever moved into its place.
+    # Written by the settings window beside the index; see audio.pinned_index.
+    mic_device_name: str | None = Field(
+        default=None,
+        description="Name of the chosen microphone",
+        validation_alias=AliasChoices(
+            "MIC_DEVICE_NAME", "WHISPER_FLOW_MIC_DEVICE_NAME"),
+    )
     frame_ms: int = Field(
         default=30,
         gt=0,

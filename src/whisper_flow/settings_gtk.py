@@ -958,19 +958,34 @@ def _remap_unsupported_mic(index: int) -> int | None:
 
 
 def _list_devices_and_remap(
-        configured: int | None) -> tuple[list[tuple[int, str]], int | None, str]:
+        configured: int | None,
+        name: str | None = None) -> tuple[list[tuple[int, str]], int | None, str]:
     """Physical devices, the index the dropdown should land on, and the
     name of the system default input.
 
-    ``configured`` is rematched when it is missing from the list (a
-    saved MME/DirectSound/WDM-KS row). None means System default.
+    ``configured`` is followed by ``name`` when Windows has renumbered the
+    devices since it was chosen, and rematched when it is missing from the
+    list (a saved MME/DirectSound/WDM-KS row). None means System default.
     """
     devices, default_name = _enumerate_mics()
     if configured is None:
         return devices, None, default_name
+    if name:
+        from .audio import _same_device
+        here = dict(devices).get(configured)
+        if here is None or not _same_device(here, name):
+            for index, listed in devices:
+                if _same_device(listed, name):
+                    return devices, index, default_name
     if any(i == configured for i, _ in devices):
         return devices, configured, default_name
     return devices, _remap_unsupported_mic(configured), default_name
+
+
+def _env_quoted(text: str) -> str:
+    """A .env value that reads back as `text`: device names have spaces,
+    brackets, and now and then a '#'."""
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 @contextlib.contextmanager
@@ -3183,8 +3198,10 @@ class SettingsWindow(Adw.ApplicationWindow):
     def _load_mics_in_background(self):
         """Fill the microphone dropdown once the window is up."""
         def work():
+            name = getattr(self.config, "mic_device_name", None)
             devices, remapped, default_name = _list_devices_and_remap(
-                self.config.mic_device_index)
+                self.config.mic_device_index,
+                name if isinstance(name, str) else None)
             GLib.idle_add(self._apply_mics, devices, remapped, default_name)
 
         threading.Thread(target=work, daemon=True,
@@ -3217,6 +3234,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         # share a name (a pair of identical headsets) get a number, so
         # every row still maps to exactly one device.
         self._mic_display = {_system_default_label(devices, default_name): ""}
+        self._mic_names = {str(index): name for index, name in devices}
         seen: dict[str, int] = {}
         for index, name in devices:
             display = name
@@ -3224,12 +3242,20 @@ class SettingsWindow(Adw.ApplicationWindow):
             if seen[name] > 1 or display in self._mic_display:
                 display = f"{name} ({seen[name]})"
             self._mic_display[display] = str(index)
+        saved = ("" if self.config.mic_device_index is None
+                 else str(self.config.mic_device_index))
         if selected and selected not in self._mic_display.values():
             if (remapped is not None
                     and str(remapped) in self._mic_display.values()):
                 selected = str(remapped)
             else:
                 selected = ""
+        elif (selected and selected == saved and remapped is not None
+              and str(remapped) != selected
+              and str(remapped) in self._mic_display.values()):
+            # The saved microphone, renumbered: show it, not what took its
+            # number.
+            selected = str(remapped)
 
         displays = list(self._mic_display)
         row.set_model(Gtk.StringList.new(displays))
@@ -3240,8 +3266,6 @@ class SettingsWindow(Adw.ApplicationWindow):
         # Rematch is not a user edit: treat the twin as the saved baseline
         # so opening settings does not look dirty. A choice the user made
         # while the list was loading (Default, another row) is left dirty.
-        saved = ("" if self.config.mic_device_index is None
-                 else str(self.config.mic_device_index))
         if (selected
                 and remapped is not None
                 and selected == str(remapped)
@@ -3817,6 +3841,13 @@ class SettingsWindow(Adw.ApplicationWindow):
                     pass
                 return False
             updates = settings_def.updates_from(values, self._current)
+            if "MIC_DEVICE_INDEX" in updates:
+                # The name goes with the number: see config.mic_device_name.
+                index = updates["MIC_DEVICE_INDEX"]
+                name = (getattr(self, "_mic_names", {}).get(str(index))
+                        if index is not None else None)
+                updates["MIC_DEVICE_NAME"] = (_env_quoted(name) if name
+                                              else None)
             model = self._selected_model()
             if model and model != self._current_model:
                 updates["WHISPER_FLOW_MODEL_NAME"] = model

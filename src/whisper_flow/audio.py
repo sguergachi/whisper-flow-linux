@@ -294,6 +294,26 @@ def default_capture_index(
     return None
 
 
+def pinned_index(index: int, name: str | None,
+                 devices: list[tuple[int, str, str]]) -> int | None:
+    """Where the microphone chosen as `name` at `index` is now.
+
+    Its own index while that still names it. Moved - another device plugged
+    in ahead of it, and Windows renumbered - it is found by name on its best
+    API. Gone, None: the system default is used rather than whatever took
+    its number. No name (a choice saved before names were): the index.
+    """
+    if not name:
+        return index
+    by_index = {i: n for i, n, _api in devices}
+    if index in by_index and _same_device(by_index[index], name):
+        return index
+    for kept, kept_name, _api in physical_capture_devices(devices):
+        if _same_device(kept_name, name):
+            return kept
+    return None
+
+
 def rematch_capture_index(
         index: int,
         devices: list[tuple[int, str, str]]) -> int | None:
@@ -819,7 +839,20 @@ class AudioRecorder:
         if self.pa is None:
             return index
         try:
-            remapped = rematch_capture_index(index, self._capture_devices())
+            devices = self._capture_devices()
+            name = getattr(self.config, "mic_device_name", None)
+            if not isinstance(name, str):
+                name = None
+            found = pinned_index(index, name, devices)
+            if found is None:
+                log(f"[AUDIO] the chosen microphone {name!r} is not connected; "
+                    f"using the system default, not what is at index {index} now")
+                return None
+            if found != index:
+                log(f"[AUDIO] the chosen microphone {name!r} moved from index "
+                    f"{index} to {found}")
+                index = found
+            remapped = rematch_capture_index(index, devices)
             if remapped is None:
                 log(f"[AUDIO] configured device {index} is unsupported "
                     f"or gone; picking the system default instead")

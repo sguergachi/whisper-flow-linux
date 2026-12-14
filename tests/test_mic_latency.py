@@ -1164,3 +1164,29 @@ def test_two_full_names_alike_for_31_characters_are_two_microphones():
     b = "Microphone Array (Intel Smart Sound Technology for USB Microphones)"
     assert not _same_device(a, b)
     assert _same_device(a[:31], a) and _same_device(a, a)
+
+
+def test_a_chosen_microphone_is_followed_by_its_name_when_renumbered():
+    from whisper_flow.audio import pinned_index
+
+    realtek = "Microphone (2- Realtek(R) Audio)"
+    before = [(17, realtek, "Windows WASAPI")]
+    after = [(17, "Headset Microphone (USB)", "Windows WASAPI"),
+             (19, realtek, "Windows WASAPI")]
+    assert pinned_index(17, realtek, before) == 17
+    assert pinned_index(17, realtek, after) == 19
+    assert pinned_index(17, realtek, after[:1]) is None      # unplugged
+    assert pinned_index(17, None, after) == 17                # saved before names
+
+
+def test_the_recorder_records_from_the_chosen_mic_not_its_old_number(
+        recorder, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    recorder.config.mic_device_name = "Microphone (2- Realtek(R) Audio)"
+    monkeypatch.setattr(recorder, "_capture_devices", lambda: [
+        (17, "Headset Microphone (USB)", "Windows WASAPI"),
+        (19, "Microphone (2- Realtek(R) Audio)", "Windows WASAPI")])
+    assert recorder._remap_configured_device(17) == 19
+    monkeypatch.setattr(recorder, "_capture_devices", lambda: [
+        (17, "Headset Microphone (USB)", "Windows WASAPI")])
+    assert recorder._remap_configured_device(17) is None      # the default

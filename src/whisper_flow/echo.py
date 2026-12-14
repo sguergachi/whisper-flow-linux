@@ -275,6 +275,10 @@ class EchoSession:
         self.failed = False
         self._heard_at = None
         self._hold = max(1, int(round(PLAYING_HOLD_S / self.dt)))
+        # RMS of the microphone frame last handed back, before cancelling:
+        # the pill draws it behind the cancelled level, so what was taken
+        # out shows. None until a frame has been through.
+        self.in_rms = None
 
     @property
     def playing(self) -> bool:
@@ -306,10 +310,13 @@ class EchoSession:
         return out
 
     def _run(self, k: int, buf: bytes) -> bytes:
+        self.in_rms = None
         if self.failed:
             return buf
         try:
             mic = np.frombuffer(buf, dtype="<i2").astype(np.float64)
+            if mic.size:
+                self.in_rms = float(np.sqrt(np.mean(mic * mic)))
             if len(mic) != self.L:
                 return buf
             # The frame ended no later than it arrived; the earliest

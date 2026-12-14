@@ -64,3 +64,9 @@ rule was written against.
    drowned by it, or a dead microphone still is. *"When the voice boost is
    active, don't make it red, make the HUD show green." "The red should
    only be used when the confidence level is low."*
+   Behind the bars, in dark grey (#52525b), is what echo cancelling took
+   out: each bar's shadow is as tall as the microphone was before
+   cancelling, so only the part that was cancelled shows, and nothing
+   shows when nothing was. It is never a colour: it is not a warning, and
+   it must not compete with the voice in front of it. *"The canceled out
+   would be dark gray bars showing behind."*

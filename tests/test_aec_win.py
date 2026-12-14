@@ -397,3 +397,60 @@ def test_the_bus_question_is_answered_or_declined_on_this_machine():
     # And for a name nothing is called: declined, not raised.
     assert aec_win.capture_is_bluetooth("no such microphone",
                                         lambda a, b: a == b) is None
+
+
+# --------------------------------------------- the meter beside the call
+class _FakeMeter:
+    def __init__(self, chunks=(), fail=False):
+        self._buffer = bytearray()
+        self._lock = threading.Lock()
+        self.chunks = list(chunks)
+        self.fail = fail
+        self.closed = False
+
+    def _pull(self):
+        if self.fail:
+            raise OSError("device gone")
+        if self.chunks:
+            self._buffer += self.chunks.pop(0)
+        return 0
+
+    def close(self):
+        self.closed = True
+
+
+def _frame(level, n=480):
+    import numpy as np
+    return np.full(n, level, dtype="<i2").tobytes()
+
+
+def _comms_with(meter):
+    stream = aec_win.CommsCapture.__new__(aec_win.CommsCapture)
+    stream.meter = meter
+    stream.raw_rms = None
+    return stream
+
+
+def test_the_meter_reads_the_microphone_before_windows_cancels():
+    """Windows hands the call stream only what is left after cancelling; the
+    plain stream beside it says how loud it was, frame by frame."""
+    stream = _comms_with(_FakeMeter([_frame(900), _frame(40)]))
+    stream._measure(480)
+    assert stream.raw_rms == pytest.approx(900)
+    stream._measure(480)
+    assert stream.raw_rms == pytest.approx(40)
+
+
+def test_a_meter_that_fell_behind_catches_up_to_the_newest_frame():
+    backlog = b"".join(_frame(10) for _ in range(6)) + _frame(700)
+    stream = _comms_with(_FakeMeter([backlog]))
+    stream._measure(480)
+    assert stream.raw_rms == pytest.approx(700)
+
+
+def test_a_meter_that_fails_is_dropped_and_the_stream_goes_on():
+    meter = _FakeMeter(fail=True)
+    stream = _comms_with(meter)
+    stream._measure(480)
+    assert stream.meter is None and meter.closed and stream.raw_rms is None
+    stream._measure(480)                         # and nothing more is asked

@@ -144,6 +144,12 @@ WHISPER_UNTRIMMED_SECONDS = 30.0
 ROOM_WINDOW_S = 3.0
 ROOM_SETTLE_FRAMES = 10
 
+# Beside the level file: the same frames' levels before echo cancelling, for
+# the pill to draw behind the bars. Kept in step with hud.ECHO_SUFFIX and
+# hud_app.ECHO_SUFFIX. UNMEASURED: cancelling, with no reading for a frame.
+ECHO_SUFFIX = ".echo"
+UNMEASURED = -1.0
+
 # The HUD's level file is a stream of packed int32s, so it has to be opened as
 # bytes. os.open on Windows defaults to text mode, where the CRT puts a \r in
 # front of every \n it is handed - and one byte of a packed level is 0x0A about
@@ -406,6 +412,26 @@ def trim_silence(frames: list, vad, sample_rate: int, frame_ms: int,
         first, last = min(first, above[0]), max(last, above[1])
     pad = int(pad_ms / frame_ms) if frame_ms else 0
     return frames[max(0, first - pad):last + pad + 1]
+
+
+def _append_level(path: str, value: int) -> None:
+    """One packed int32 onto a level file, without creating it.
+
+    The daemon deletes these when the recording stops, and the capture loop
+    can run one more iteration after that; opening with "ab" would
+    resurrect one as an orphan in the temp folder, and the HUD uses the
+    level file's absence to know it has been dropped. A file the daemon did
+    not make - no pill to draw it - is simply not written.
+    """
+    import struct
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | LEVEL_O_BINARY)
+    except OSError:
+        return
+    try:
+        os.write(fd, struct.pack("<i", int(value)))
+    finally:
+        os.close(fd)
 
 
 class RoomGate:
@@ -1749,12 +1775,32 @@ class AudioRecorder:
         except Exception:
             return 0, 0
 
-    def _write_level(self, level_file: str | None, buf: bytes):
+    @staticmethod
+    def _before_cancelling(aec, stream):
+        """How loud the frame just handed back was before echo cancelling -
+        the app's own canceller's input, or the plain meter Windows' stream
+        keeps beside it - or None where nothing is cancelling."""
+        if aec is not None:
+            value = getattr(aec, "in_rms", None)
+        elif getattr(stream, "native_aec", False) is True:
+            value = getattr(stream, "raw_rms", None)
+        else:
+            return None
+        # Cancelling, but no reading for this frame: UNMEASURED keeps the
+        # two files one value per frame, so the pill's bars stay paired.
+        return (float(value) if isinstance(value, (int, float))
+                and not isinstance(value, bool) else UNMEASURED)
+
+    def _write_level(self, level_file: str | None, buf: bytes,
+                     before: float | None = None):
         """Write audio level to the level file for HUD visualization.
 
         Args:
             level_file: Path to level file, or None
             buf: Audio frame bytes
+            before: The frame's level before echo cancelling, when there was
+                any; it goes beside the level file (ECHO_SUFFIX) for the pill
+                to draw behind the bars, one value per frame either way.
 
         """
         if not level_file:
@@ -1763,17 +1809,12 @@ class AudioRecorder:
             samples = np.frombuffer(buf, dtype=np.int16)
             if samples.size < 1:
                 return
-            import struct
             rms = int(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
-            # Append without creating. The daemon deletes this file when the
-            # recording stops, and the capture loop can run one more iteration
-            # after that; opening with "ab" would resurrect it as an orphan in
-            # /tmp, and the HUD uses its absence to know it has been dropped.
-            fd = os.open(level_file, os.O_WRONLY | os.O_APPEND | LEVEL_O_BINARY)
-            try:
-                os.write(fd, struct.pack("<i", rms))
-            finally:
-                os.close(fd)
+            _append_level(level_file, rms)
+            if before is not None:
+                _append_level(level_file + ECHO_SUFFIX,
+                              rms if before == UNMEASURED else
+                              max(rms, int(before)))
         except Exception:
             # Level reporting is cosmetic; never let it break a recording.
             pass
@@ -1908,7 +1949,8 @@ class AudioRecorder:
 
                     for out in self._cancel_echo(aec, buf):
                         frames.append(out)
-                        self._write_level(level_file, out)
+                        self._write_level(level_file, out,
+                                          self._before_cancelling(aec, stream))
                     frame_count += 1
 
                     if on_tick and frame_count % tick_frames == 0:
@@ -2090,7 +2132,8 @@ class AudioRecorder:
                     ready = self._cancel_echo(aec, buf)
                     for out in ready:
                         frames.append(out)
-                        self._write_level(level_file, out)
+                        self._write_level(level_file, out,
+                                          self._before_cancelling(aec, stream))
                     if not ready:
                         continue        # held back one frame; see echo.py
                     buf = ready[-1]
@@ -2450,7 +2493,8 @@ class AudioRecorder:
                     break
                 for out in self._cancel_echo(aec, buf):
                     frames.append(out)
-                    self._write_level(level_file, out)
+                    self._write_level(level_file, out,
+                                      self._before_cancelling(aec, stream))
         except Exception:
             pass
 
@@ -2486,7 +2530,8 @@ class AudioRecorder:
             return
         for out in aec.flush():
             frames.append(out)
-            self._write_level(level_file, out)
+            self._write_level(level_file, out,
+                              self._before_cancelling(aec, None))
 
     @staticmethod
     def _close_echo(aec) -> None:

@@ -132,6 +132,52 @@ def test_a_level_the_overlay_cannot_use_is_never_written(tmp_path):
     assert 0 <= value <= 32767
 
 
+def test_the_level_before_cancelling_goes_beside_it_frame_for_frame(tmp_path):
+    """The pill draws it behind the bars, so what was cancelled shows. The
+    two files are paired by count, so a frame with no reading still writes
+    one - its own level - and nothing is ever below the level in front."""
+    import struct
+
+    from whisper_flow.audio import ECHO_SUFFIX, UNMEASURED
+
+    recorder = _recorder()
+    path = tmp_path / "levels"
+    path.write_bytes(b"")
+    (tmp_path / ("levels" + ECHO_SUFFIX)).write_bytes(b"")
+    recorder._write_level(str(path), _frame_at(300), 2000.0)
+    recorder._write_level(str(path), _frame_at(300), UNMEASURED)
+    recorder._write_level(str(path), _frame_at(300), 100.0)
+    echo = (tmp_path / ("levels" + ECHO_SUFFIX)).read_bytes()
+    assert struct.unpack("<3i", echo) == (2000, 300, 300)
+    assert len(path.read_bytes()) == 12
+
+
+def test_no_canceller_writes_no_second_file(tmp_path):
+    from whisper_flow.audio import ECHO_SUFFIX
+
+    recorder = _recorder()
+    path = tmp_path / "levels"
+    path.write_bytes(b"")
+    recorder._write_level(str(path), _frame_at(300), None)
+    recorder._write_level(str(path), _frame_at(300), 900.0)  # no file made
+    assert not (tmp_path / ("levels" + ECHO_SUFFIX)).exists()
+
+
+def test_the_level_before_cancelling_comes_from_whichever_canceller_runs():
+    from types import SimpleNamespace
+
+    from whisper_flow.audio import UNMEASURED
+
+    before = AudioRecorder._before_cancelling
+    assert before(SimpleNamespace(in_rms=812.5), None) == 812.5
+    assert before(SimpleNamespace(in_rms=None), None) == UNMEASURED
+    windows = SimpleNamespace(native_aec=True, raw_rms=640.0)
+    assert before(None, windows) == 640.0
+    assert before(None, SimpleNamespace(native_aec=True)) == UNMEASURED
+    # PortAudio, nothing cancelling: no second file at all.
+    assert before(None, Mock()) is None
+
+
 def test_cold_open_silence_is_skipped():
     """A freshly opened stream delivers zeros, then a ramp: cut to the signal.
 

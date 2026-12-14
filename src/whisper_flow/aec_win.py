@@ -463,6 +463,10 @@ class CommsCapture:
         self._lock = threading.Lock()
         self._gaps = 0
         self._started_reading = False
+        # The plain stream beside this one that says how loud the microphone
+        # was before Windows cancelled anything, and its last reading.
+        self.meter = None
+        self.raw_rms = None
         try:
             self._open(wanted_name, same)
             if start:
@@ -472,40 +476,8 @@ class CommsCapture:
             raise
 
     def _open(self, wanted_name, same) -> None:
-        enumerator = ctypes.c_void_p()
-        _call_hr = ctypes.windll.ole32.CoCreateInstance(
-            ctypes.byref(_guid(CLSID_ENUMERATOR)), None, CLSCTX_ALL,
-            ctypes.byref(_guid(IID_ENUMERATOR)), ctypes.byref(enumerator))
-        if _call_hr < 0:
-            raise OSError(f"CoCreateInstance failed: 0x{_call_hr & 0xFFFFFFFF:08X}")
-        self._objects.append(enumerator)
-        device = _open_device(enumerator, wanted_name, same)
-        self._objects.append(device)
-        self.name = _friendly_name(device) or (wanted_name or "default")
-
-        client = ctypes.c_void_p()
-        _call(device, 3, [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p,
-                          ctypes.POINTER(ctypes.c_void_p)],
-              ctypes.byref(_guid(IID_AUDIO_CLIENT2)), CLSCTX_ALL, None,
-              ctypes.byref(client), what="Activate")
-        self._objects.append(client)
-        self._client = client
-
-        # Before Initialize: the category is what selects the processing.
-        props = (ctypes.c_uint32 * 4)(16, 0, CATEGORY_COMMUNICATIONS, 0)
-        _call(client, 16, [ctypes.c_void_p], ctypes.byref(props),
-              what="SetClientProperties")
-
-        fmt = (ctypes.c_byte * 18)()
-        for offset, size, value in ((0, 2, 1), (2, 2, 1), (4, 4, self.rate),
-                                    (8, 4, self.rate * 2), (12, 2, 2),
-                                    (14, 2, 16), (16, 2, 0)):
-            ctypes.memmove(ctypes.addressof(fmt) + offset,
-                           value.to_bytes(size, "little"), size)
-        _call(client, 3, [ctypes.c_int, ctypes.c_ulong, ctypes.c_longlong,
-                          ctypes.c_longlong, ctypes.c_void_p, ctypes.c_void_p],
-              0, AUTOCONVERTPCM | SRC_DEFAULT_QUALITY, BUFFER_HNS, 0,
-              ctypes.byref(fmt), None, what="Initialize")
+        self._open_client(wanted_name, same, communications=True)
+        client = self._client
 
         # Before the AEC check, so its answer can count as one, and so a
         # whisper reaches Boost voice untouched by the rest of the chain.
@@ -532,13 +504,106 @@ class CommsCapture:
         else:
             raise NoNativeEcho(f"{self.name} has no echo cancelling of its own")
         _opt_out_of_ducking(client)
+        self._take_capture()
+        log(f"[AUDIO] Windows is cancelling echo on {self.name} {how}")
+        self._open_meter(wanted_name, same)
 
-        capture = _service(client, IID_CAPTURE_CLIENT)
+    def _open_meter(self, wanted_name, same) -> None:
+        """Open the same microphone a second time, not as a call, to measure.
+
+        Windows hands this stream only what is left after cancelling, so on
+        its own it cannot say what was taken out; the pill draws that behind
+        the bars. Shared-mode capture opens a device as often as asked, and
+        the second one carries no call processing. Optional: a meter that
+        will not open, or fails later, is dropped and the recording goes on.
+        """
+        try:
+            self.meter = PlainMeter(self.rate, wanted_name, same)
+        except Exception as e:
+            log(f"[AUDIO] no level meter beside the echo cancelling: {e}")
+            self.meter = None
+
+    def _drop_meter(self, why) -> None:
+        meter, self.meter = self.meter, None
+        self.raw_rms = None
+        if meter is not None:
+            log(f"[AUDIO] level meter dropped: {why}")
+            try:
+                meter.close()
+            except Exception:
+                pass
+
+    def _measure(self, frames: int) -> None:
+        """The meter's level over the frames just read, in step with them."""
+        meter = getattr(self, "meter", None)
+        if meter is None:
+            return
+        try:
+            import numpy as np
+            meter._pull()
+            need = frames * 2
+            with meter._lock:
+                buf = meter._buffer
+                if len(buf) > 4 * need:
+                    # Started apart, or read unevenly: keep the newest
+                    # frame's worth, so the meter does not trail.
+                    del buf[:len(buf) - need]
+                if len(buf) < need:
+                    return
+                chunk = bytes(buf[:need])
+                del buf[:need]
+            x = np.frombuffer(chunk, dtype="<i2").astype(np.float64)
+            self.raw_rms = float(np.sqrt(np.mean(x * x))) if x.size else None
+        except Exception as e:
+            self._drop_meter(e)
+
+    def _open_client(self, wanted_name, same, communications: bool) -> None:
+        """The endpoint's audio client, initialised for 16-bit mono at our
+        rate - as a call when `communications`, which is what brings the
+        endpoint's echo cancelling in."""
+        enumerator = ctypes.c_void_p()
+        _call_hr = ctypes.windll.ole32.CoCreateInstance(
+            ctypes.byref(_guid(CLSID_ENUMERATOR)), None, CLSCTX_ALL,
+            ctypes.byref(_guid(IID_ENUMERATOR)), ctypes.byref(enumerator))
+        if _call_hr < 0:
+            raise OSError(f"CoCreateInstance failed: 0x{_call_hr & 0xFFFFFFFF:08X}")
+        self._objects.append(enumerator)
+        device = _open_device(enumerator, wanted_name, same)
+        self._objects.append(device)
+        self.name = _friendly_name(device) or (wanted_name or "default")
+
+        client = ctypes.c_void_p()
+        _call(device, 3, [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p,
+                          ctypes.POINTER(ctypes.c_void_p)],
+              ctypes.byref(_guid(IID_AUDIO_CLIENT2)), CLSCTX_ALL, None,
+              ctypes.byref(client), what="Activate")
+        self._objects.append(client)
+        self._client = client
+
+        # Before Initialize: the category is what selects the processing.
+        if communications:
+            props = (ctypes.c_uint32 * 4)(16, 0, CATEGORY_COMMUNICATIONS, 0)
+            _call(client, 16, [ctypes.c_void_p], ctypes.byref(props),
+                  what="SetClientProperties")
+
+        fmt = (ctypes.c_byte * 18)()
+        for offset, size, value in ((0, 2, 1), (2, 2, 1), (4, 4, self.rate),
+                                    (8, 4, self.rate * 2), (12, 2, 2),
+                                    (14, 2, 16), (16, 2, 0)):
+            ctypes.memmove(ctypes.addressof(fmt) + offset,
+                           value.to_bytes(size, "little"), size)
+        _call(client, 3, [ctypes.c_int, ctypes.c_ulong, ctypes.c_longlong,
+                          ctypes.c_longlong, ctypes.c_void_p, ctypes.c_void_p],
+              0, AUTOCONVERTPCM | SRC_DEFAULT_QUALITY, BUFFER_HNS, 0,
+              ctypes.byref(fmt), None, what="Initialize")
+
+
+    def _take_capture(self) -> None:
+        capture = _service(self._client, IID_CAPTURE_CLIENT)
         if capture is None:
             raise OSError("no IAudioCaptureClient")
         self._objects.append(capture)
         self._capture = capture
-        log(f"[AUDIO] Windows is cancelling echo on {self.name} {how}")
 
     # -- the PyAudio stream surface the recorder uses ----------------------
     def start_stream(self) -> None:
@@ -549,6 +614,11 @@ class CommsCapture:
             # The first packet after a start is flagged discontinuous by
             # design; it is not a gap.
             self._started_reading = False
+        if getattr(self, "meter", None) is not None:
+            try:
+                self.meter.start_stream()
+            except Exception as e:
+                self._drop_meter(e)
 
     def stop_stream(self) -> None:
         _co_init()
@@ -559,6 +629,12 @@ class CommsCapture:
             finally:
                 self._active = False
                 self._buffer.clear()
+        if getattr(self, "meter", None) is not None:
+            try:
+                self.meter.stop_stream()
+            except Exception as e:
+                self._drop_meter(e)
+        self.raw_rms = None
 
     def is_active(self) -> bool:
         return self._active
@@ -578,6 +654,7 @@ class CommsCapture:
         with self._lock:
             out = bytes(self._buffer[:need])
             del self._buffer[:need]
+        self._measure(frames)
         return out
 
     def _pull(self) -> int:
@@ -623,6 +700,12 @@ class CommsCapture:
             got += len(chunk)
 
     def close(self) -> None:
+        if getattr(self, "meter", None) is not None:
+            try:
+                self.meter.close()
+            except Exception:
+                pass
+            self.meter = None
         was_ready = getattr(_local, "ready", False)
         try:
             _co_init()
@@ -635,3 +718,19 @@ class CommsCapture:
             _release(obj)
         self._objects = []
         _co_release_if_borrowed(was_ready)
+
+
+class PlainMeter(CommsCapture):
+    """The same microphone opened plainly - no call, so no echo cancelling -
+    read only for its level. See CommsCapture._open_meter."""
+
+    native_aec = False
+
+    def __init__(self, rate: int, wanted_name: str | None = None,
+                 same=lambda a, b: a == b):
+        super().__init__(rate, wanted_name, same, start=False)
+
+    def _open(self, wanted_name, same) -> None:
+        self._open_client(wanted_name, same, communications=False)
+        self._take_capture()
+

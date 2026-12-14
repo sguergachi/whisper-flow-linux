@@ -161,6 +161,9 @@ PROCESSING_SUFFIX = ".processing"
 # The marker the daemon leaves beside the level file when Boost voice is on
 # for this recording. Kept in step with hud.BOOST_SUFFIX.
 BOOST_SUFFIX = ".boost"
+# The levels before echo cancelling, one per frame beside the level file.
+# Kept in step with hud.ECHO_SUFFIX.
+ECHO_SUFFIX = ".echo"
 PROCESS_RING_R = 1.55       # spinner radius, in dot radii
 # Processing is the normal second half of every dictation, not an exception,
 # so it is not given a colour of its own (DESIGN.md, rule 1). What tells it
@@ -168,6 +171,12 @@ PROCESS_RING_R = 1.55       # spinner radius, in dot radii
 # have stopped following the voice: they sweep, and in the secondary ink.
 PROCESS_RGB = (0.631, 0.631, 0.667)   # #a1a1aa, the settings' secondary text
 INK_RGB = (0.980, 0.980, 0.980)       # #fafafa, the settings' primary text
+# What echo cancelling took out: a dark bar behind each live one, as tall as
+# the microphone was before cancelling, so the part that stands above the
+# bar in front is what was cancelled. Dark grey, a step down from #71717a:
+# it is there to be seen behind the voice, not read over it.
+CANCELLED_RGB = (0.322, 0.322, 0.357)  # #52525b
+CANCELLED_GAP = 1.0 * SIZE_SCALE       # clear space between it and the bar
 # The timings live in hud_anim, which is where they can be tested.
 
 # The stop control. The single-press modes (auto-transcribe) end on silence,
@@ -682,6 +691,9 @@ class HudWindow(Gtk.Window):
         self.shown_lift = 0.0       # eased, used when drawing
         self._boost_for = None      # (level file, whether it is boosted)
         self.level_pos = 0
+        self.echo_pos = 0
+        self.echo_targets = deque([0.0] * BARS, maxlen=BARS)
+        self.echo_shown = [0.0] * BARS
         self.start = time.monotonic()
         self._blur = None
 
@@ -1567,6 +1579,9 @@ class HudWindow(Gtk.Window):
         self.stop_hover = 0.0
         self.stop_hover_target = 0.0
         self.level_pos = 0
+        self.echo_pos = 0
+        self.echo_targets = deque([0.0] * BARS, maxlen=BARS)
+        self.echo_shown = [0.0] * BARS
         self.peak = PEAK_FLOOR
         self.targets = deque([0.0] * BARS, maxlen=BARS)
         self.shown = [0.0] * BARS
@@ -2088,6 +2103,12 @@ class HudWindow(Gtk.Window):
                 targets = list(self.targets)
         for i, target in enumerate(targets):
             self.shown[i] += (target - self.shown[i]) * level_k
+        # Nothing is being cancelled once the recording is over.
+        with self._levels_lock:
+            echo = ([0.0] * BARS if self.processing
+                    else list(self.echo_targets))
+        for i, target in enumerate(echo):
+            self.echo_shown[i] += (target - self.echo_shown[i]) * level_k
         with self._levels_lock:
             risk_target = self.noise_risk
             lift_target = self.boost_lift
@@ -2186,6 +2207,15 @@ class HudWindow(Gtk.Window):
                     self.targets.append(
                         min(1.0, (value / self.peak) ** LEVEL_GAMMA))
                     self._rms_history.append(float(value))
+                for value in self._read_echo(path):
+                    value = abs(value)
+                    if value > LEVEL_CEILING:
+                        continue
+                    # Against the same scale as the bars in front, so the
+                    # part that stands above them is in proportion.
+                    self.peak = max(self.peak, float(value))
+                    self.echo_targets.append(
+                        min(1.0, (value / self.peak) ** LEVEL_GAMMA))
                 if self._rms_history:
                     # None is a pause: keep the colour the last words
                     # earned instead of judging the silence.
@@ -2194,6 +2224,22 @@ class HudWindow(Gtk.Window):
                         self.noise_risk = risk
                     if lift is not None:
                         self.boost_lift = lift
+
+    def _read_echo(self, path: str) -> tuple:
+        """The levels before echo cancelling written since the last poll,
+        or nothing when no canceller is running for this recording."""
+        try:
+            with open(path + ECHO_SUFFIX, "rb") as handle:
+                handle.seek(0, 2)
+                count = handle.tell() // 4
+                if count <= self.echo_pos:
+                    return ()
+                handle.seek(self.echo_pos * 4)
+                data = handle.read((count - self.echo_pos) * 4)
+                self.echo_pos = count
+            return struct.unpack("<%di" % (len(data) // 4), data)
+        except Exception:
+            return ()
 
     def _boosted(self, path: str) -> bool:
         """Whether Boost voice is on for the recording at `path`. Asked once
@@ -2431,11 +2477,31 @@ class HudWindow(Gtk.Window):
 
         cr.set_line_cap(cairo.LINE_CAP_ROUND)
 
+        cr.set_line_width(BAR_W)
+        # Behind them, what echo cancelling took out: the level before
+        # cancelling, drawn only where it stands clear of the bar in front,
+        # and with a gap round that bar - the bars are partly see-through,
+        # and grey under them muddied the voice they show.
+        cancelled = getattr(self, "echo_shown", None) or []
+        if mix < 0.999:
+            cr.set_source_rgba(*CANCELLED_RGB, dim * a * (1.0 - mix))
+            drawn = False
+            for (x, reach, level), before in zip(ends, cancelled):
+                back = max(0.0, max(BAR_W, before * BAR_MAX * 2) / 2 - half_cap)
+                inner = reach + 2 * half_cap + CANCELLED_GAP
+                if back <= inner:
+                    continue
+                for sign in (-1, 1):
+                    cr.move_to(x, mid + sign * back)
+                    cr.line_to(x, mid + sign * inner)
+                drawn = True
+            if drawn:
+                cr.stroke()
+
         # Flat bars on the flat material: no cast shadow, no dark ring. Both
         # were there to lift the bars off a glossier pill than this one.
         # Per-bar alpha; colour is risk (or processing grey) for the whole row.
         red, green, blue = wave_rgb
-        cr.set_line_width(BAR_W)
         for x, reach, level in ends:
             cr.set_source_rgba(red, green, blue,
                                (0.34 + 0.66 * level) * dim * a)

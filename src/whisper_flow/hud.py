@@ -143,6 +143,11 @@ CANCEL_SUFFIX = ".cancel"
 # quiet voice in green rather than warning about it. Daemon -> overlay, like
 # PROCESSING_SUFFIX. Kept in step with hud_app.BOOST_SUFFIX.
 BOOST_SUFFIX = ".boost"
+# The frames' levels before echo cancelling, beside the level file: drawn
+# behind the bars, so what was cancelled shows. Created by the daemon when
+# echo cancelling is on, appended to by the recorder. Kept in step with
+# audio.ECHO_SUFFIX and hud_app.ECHO_SUFFIX.
+ECHO_SUFFIX = ".echo"
 
 
 def mark_boost(level_file: str) -> None:
@@ -1009,11 +1014,18 @@ class HUD:
         marker, which belongs to this recording only."""
         if not level_file:
             return
-        for suffix in (STOP_SUFFIX, CANCEL_SUFFIX, BOOST_SUFFIX):
-            try:
-                os.unlink(level_file + suffix)
-            except OSError:
-                pass
+        for suffix in (STOP_SUFFIX, CANCEL_SUFFIX, BOOST_SUFFIX, ECHO_SUFFIX):
+            # The overlay reads the echo levels every poll, and Windows will
+            # not delete a file somebody has open: a moment's retry, as for
+            # the level file itself.
+            for _ in range(10):
+                try:
+                    os.unlink(level_file + suffix)
+                    break
+                except FileNotFoundError:
+                    break
+                except OSError:
+                    time.sleep(0.02)
 
     def toast(self, text: str) -> None:
         """Show a short text label in the capsule for a few seconds.

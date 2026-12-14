@@ -189,6 +189,17 @@ def test_the_session_says_while_the_computer_is_playing():
     assert session.playing is False
 
 
+def test_the_session_says_how_loud_a_frame_was_before_cancelling():
+    session = EchoSession(_FakeSource(), RATE, L)
+    t = session.ring.t0
+    session.feed(np.full(L, 500, dtype="<i2").tobytes(), t + L / RATE)
+    assert session.in_rms is None                 # nothing handed back yet
+    session.feed(np.full(L, 7, dtype="<i2").tobytes(), t + 2 * L / RATE)
+    assert session.in_rms == pytest.approx(500.0)
+    session.flush()
+    assert session.in_rms == pytest.approx(7.0)
+
+
 def test_a_broken_filter_passes_the_microphone_through(monkeypatch):
     session = EchoSession(_FakeSource(), RATE, L)
     monkeypatch.setattr(session.filter, "process",
@@ -228,7 +239,7 @@ def test_switched_on_it_starts_on_the_output(monkeypatch):
 def test_the_recorder_keeps_every_frame_through_a_session():
     from whisper_flow.audio import AudioRecorder
     recorder = AudioRecorder.__new__(AudioRecorder)
-    recorder._write_level = lambda level_file, buf: None
+    recorder._write_level = lambda level_file, buf, before=None: None
     session = EchoSession(_FakeSource(), RATE, L)
     frames = []
     sent = [np.full(L, i, dtype="<i2").tobytes() for i in range(4)]

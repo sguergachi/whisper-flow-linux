@@ -167,10 +167,21 @@ def _convolve(signal: np.ndarray, kernel: np.ndarray) -> np.ndarray:
     """
     if signal.size * kernel.size < 4_000_000:
         return np.convolve(signal, kernel)
+    # In blocks (overlap-add), not one transform of the whole clip: that
+    # was a 2**23-point FFT and ~200MB of temporaries for five minutes of
+    # audio, half a second each time - and it runs on every live pass, twice
+    # at key-up, and three more times for the debug report. Blocks make it
+    # linear in the length, with memory that does not grow.
     full = signal.size + kernel.size - 1
-    size = 1 << (full - 1).bit_length()
-    spectrum = np.fft.rfft(signal, size) * np.fft.rfft(kernel, size)
-    return np.fft.irfft(spectrum, size)[:full].astype(np.float32)
+    size = 1 << (max(4 * kernel.size, 8192) - 1).bit_length()
+    step = size - kernel.size + 1
+    kernel_spectrum = np.fft.rfft(kernel, size)
+    out = np.zeros(full + size, dtype=np.float64)
+    for start in range(0, signal.size, step):
+        block = signal[start:start + step]
+        out[start:start + size] += np.fft.irfft(
+            np.fft.rfft(block, size) * kernel_spectrum, size)
+    return out[:full].astype(np.float32)
 
 
 def high_pass(samples: np.ndarray, rate: int, state=None, cutoff_hz: float = HIGHPASS_HZ):

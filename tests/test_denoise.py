@@ -574,3 +574,29 @@ def test_high_pass_is_fast_on_long_audio():
     y, _ = denoise.high_pass(x, 16000)
     assert time.monotonic() - started < 0.8, "90s must not take seconds"
     assert y.size == x.size
+
+
+def test_the_high_pass_on_a_long_dictation_is_linear_in_its_length():
+    """One FFT over five minutes was 2**23 points and half a second, on every
+    live pass; in blocks it is the same filter at a fraction of the cost."""
+    import time
+
+    from whisper_flow import denoise
+
+    rng = np.random.default_rng(0)
+    short = rng.normal(0, 1000, 16000 * 4).astype(np.int16)
+    filtered, _ = denoise.high_pass(short, 16000)
+    alpha = 1 / (1 + 2 * np.pi * denoise.HIGHPASS_HZ / 16000)
+    x = short.astype(np.float64)
+    ref = np.zeros_like(x)
+    y, px = 0.0, x[0]
+    for i in range(x.size):
+        y = alpha * (y + x[i] - px)
+        px = x[i]
+        ref[i] = y
+    assert np.abs(ref - filtered).max() < 0.05
+
+    long = rng.normal(0, 1000, 16000 * 300).astype(np.int16)
+    started = time.perf_counter()
+    denoise.high_pass(long, 16000)
+    assert time.perf_counter() - started < 1.0       # CI runners are slow

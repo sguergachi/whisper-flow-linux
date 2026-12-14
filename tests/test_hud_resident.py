@@ -601,6 +601,30 @@ elif scenario == "stale_fade_timer":
     assert win.get_visible(), "a stale timer hid the next recording's pill"
     _stop_reader(win)
     os.unlink(path)
+elif scenario == "toast_after_hide":
+    # The end of a dictation whose words went to the clipboard: the daemon
+    # takes its pill down and, in the same breath, sends the label.
+    import os
+    import tempfile
+    _stop_reader(win)                   # this test plays the level thread
+    fd, path = tempfile.mkstemp(suffix=".levels")
+    os.close(fd)
+    win.begin_show(path, "")
+    win.begin_processing()
+    win.begin_hide()
+    stale = win._quit_gen
+    win.begin_toast("Saved to clipboard")
+    assert win.toast_text == "Saved to clipboard", "the label was dropped"
+    assert not win._quitting
+    assert win._fade_out_t0 is None, "still fading out under the label"
+    assert not win.processing
+    # The hide's backstop fires late, and the recording's level file goes.
+    assert win._after_fade_out(stale) is False
+    os.unlink(path)
+    win._level_file_gone(path)
+    assert not win._quitting, "the old recording took the label down"
+    assert win.get_visible()
+    assert win.toast_text == "Saved to clipboard"
 elif scenario == "level_file_gone_race":
     import os
     import tempfile
@@ -760,6 +784,7 @@ def test_a_second_recording_resets_the_waveform(tmp_path):
 
 @pytest.mark.skipif(not _gtk_available(), reason="needs GTK4 and a display")
 @pytest.mark.parametrize("scenario", ["prepare_then_show",
+                                      "toast_after_hide",
                                       "level_file_gone_race",
                                       "health",
                                       "ping_answer",

@@ -1490,13 +1490,23 @@ class HudWindow(Gtk.Window):
         For moments with no recording to show - a microphone switch, not a
         dictation. A recording starting meanwhile takes the pill back via
         begin_show, which invalidates the pending hide.
+
+        And for the end of one: "Saved to clipboard" arrives straight after
+        the dictation's own "hide", while that pill is still fading out. It
+        used to be dropped for it - the pill was "quitting" - so the label
+        the daemon sent was never seen. A resident pill turns round from the
+        fade and carries the label instead, as it does for the next press.
         """
         text = (text or "").strip()
-        if not text or self._quitting:
+        if not text or (self._quitting and not self._resident):
             return False
         self._toast_token += 1
-        self._quit_gen += 1
+        self._quit_gen += 1         # the fade-out's backstop must not hide it
         token = self._toast_token
+        # The recording is over: its level file going away must not close
+        # the label (see _level_file_gone), and nothing it said is shown.
+        self.level_file = ""
+        self.waiting = False
         self.toast_text = text
         self._toast_w = self._toast_width(text)
         self.processing = False

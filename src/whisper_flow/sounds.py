@@ -5,32 +5,37 @@ lossy copy of somebody else's master, and a level we would have to adjust
 after the fact. These are drawn to measure, and each is written once to the
 config directory and played from there.
 
-What they are, and why. The first pair was a bright pluck at D5-A5
-(590-880Hz), and it was "too high pitched ... not satisfying". What the
-research says a satisfying UI sound is, and what this pair is drawn to:
+What they are, and why. The first pair, a bright pluck at D5-A5
+(590-880Hz), was "too high pitched ... not satisfying"; the second, a soft
+bubble at 260-430Hz, "still a little too high pitched"; and a third, lower
+pop "needs a little bit more depth, a little bit more detail. I just want
+to feel satisfied like pressing this button ... I'm starting something and
+I'm stopping something and I'm getting that feedback." So each sound is
+now what pressing a good physical button is: two events, the press and
+then the thing it did.
 
-- Low. Single tones are liked most from about 100 to 750Hz, and least
-  above it (Vitz 1972, and its reanalysis: flat to 500Hz, falling after);
-  a keyboard's "thock", the sound enthusiasts chase, has its energy at
-  200-600Hz where a "clack" sits above 2kHz. These sit at 260-430Hz, about
-  an octave under the first pair.
-- Not sharp. Zwicker's sensory pleasantness falls with loudness, roughness
-  and above all sharpness - high-frequency weight - and rises with
-  tonality. One clean tone, one soft second harmonic for laptop speakers
-  that cannot play the fundamental, nothing inharmonic, and a low-pass at
-  2kHz: about half the sharpness of the first pair.
-- Physical. The sounds people call satisfying - a bubble, a drop, a key
-  bottoming out - are something touching something. A bubble's pitch
-  chirps upward as it rings (Minnaert resonance), which is the start: a
-  "bloop" rising 290 to 430Hz in 30ms. Under it, the contact: 4ms of
-  noise, low-passed to a soft thock, and a sub-octave for weight. Stop is
-  the same drop falling, 400 to 270Hz - it lands lower than start began.
-- Short and soft. Under 100ms of body (practitioners' rule for anything
-  heard hundreds of times a session), 4ms raised-cosine onset, no reverb
-  and no tail: about 150ms from first sound to silence.
-- Quiet. Set by A-weighted loudness, not peak: a low tone needs more
-  level to be heard as loud as a high one. Both sit a little under the
-  first pair as heard.
+- The press: a low thump, 120Hz with its pitch dropping from 200Hz in the
+  first few milliseconds the way a struck body's does, gone in 22ms, with
+  a 1ms click of contact on top (band-limited, 0.9-3.2kHz). This is the
+  weight - the "I did something". It is the same press for start and stop.
+- The result: a small struck object, rung twice - once with the press,
+  quietly, and 55ms later, fully, at its answer. A fifth up for start,
+  196 then 294Hz (G3, D4), "it's on"; back down for stop, 294 then 196Hz,
+  "it's off", landing where start began. Each strike has detail: a struck
+  bar's inharmonic modes (1, 2, 2.76, 5.4 times the note), each dying at
+  its own rate, so the sound changes colour as it rings instead of being
+  one tone that fades.
+- Depth without a tail: three early reflections at 6.5, 11 and 17.5ms,
+  darker each time, the way a hard surface close by answers - a sense of
+  a real object in a real place, and nothing after it.
+- Low and warm. Tones are liked most under about 500-750Hz (Vitz 1972,
+  and its reanalysis), and a keyboard's prized "thock" lives at 200-600Hz;
+  sharpness - weight up high - is what Zwicker's pleasantness model
+  punishes most. Everything here is under 1kHz but the click, which is
+  under a tenth of a percent of the energy and low-passed at 3.5kHz.
+- Short and quiet: about 240ms, peaks 6-7dB under full scale, set by
+  A-weighted loudness rather than peak, because a low tone needs more
+  level to be heard as loud as a high one.
 """
 
 from __future__ import annotations
@@ -47,52 +52,96 @@ from .logging import log
 RATE = 48000
 # Part of the file name: changing how either sound is drawn changes this, and
 # the next play writes the new one instead of reusing the old file.
-VERSION = 2
+VERSION = 4
 
-# kind -> (glide from Hz, glide to Hz, peak dBFS)
+# kind -> (first strike Hz, answer Hz, peak dBFS)
 VOICES = {
-    "start": (290.0, 430.0, -8.0),     # a drop, rising
-    "stop": (400.0, 270.0, -8.5),      # the same drop, falling
+    "start": (196.0, 293.66, -6.5),    # G3 then D4: up a fifth, "on"
+    "stop": (293.66, 196.0, -7.0),     # D4 then G3: back down, "off"
 }
-LENGTH_MS = 200
-GLIDE_MS = 30
-DECAY_MS = 45          # the body's time constant: -30dB by 150ms
-ATTACK_MS = 4.0
-H2 = 0.25              # second harmonic, for speakers too small for the tone
-SUB = 0.2              # an octave under, for weight on ones that are not
-THOCK = 0.35           # the contact: noise, low-passed, 4ms
-THOCK_MS = 4.0
-THOCK_HZ = 1400.0
-LOWPASS_HZ = 2000.0
-SEED = 7               # the thock's noise, fixed, so every file is the same
+LENGTH_MS = 280
+ANSWER_MS = 55         # the answer, after the press
+# The press: a thump that drops into its pitch, and a click of contact.
+THUMP_HZ, THUMP_BEND, THUMP_MS = 120.0, 0.7, 22.0
+CLICK, CLICK_MS, CLICK_BAND = 0.35, 1.0, (900.0, 3200.0)
+# A struck bar's modes: (ratio to the note, level, decay as a share of the
+# strike's own).
+MODES = ((1.0, 1.0, 1.0), (2.0, 0.30, 0.5), (2.76, 0.18, 0.3),
+         (5.40, 0.06, 0.12))
+FIRST = (0.55, 45.0)   # the strike with the press: (level, decay ms)
+ANSWER = (0.85, 60.0)  # the answer
+# Early reflections: (delay ms, gain), each low-passed darker.
+REFLECTIONS = ((6.5, 0.22), (11.0, 0.14), (17.5, 0.08))
+LOWPASS_HZ = 3500.0
 
 
 def render(kind: str):
     """The sound as float samples at RATE, mono."""
     import numpy as np
 
-    f0, f1, peak_db = VOICES[kind]
+    first, answer, peak_db = VOICES[kind]
     n = int(RATE * LENGTH_MS / 1000)
+    x = (_press(n)
+         + _strike(n, first, 2.0, *FIRST, seed=1)
+         + _strike(n, answer, ANSWER_MS, *ANSWER, seed=2))
+    y = x.copy()
+    for ms, gain in REFLECTIONS:
+        d = int(RATE * ms / 1000)
+        y += gain * _lowpass(np.concatenate([np.zeros(d), x[:-d]]), 2500.0)
+    fade = int(RATE * 0.02)
+    y[-fade:] *= np.linspace(1.0, 0.0, fade) ** 2
+    y = _lowpass(y, LOWPASS_HZ)
+    return y / np.max(np.abs(y)) * 10 ** (peak_db / 20)
+
+
+def _band_noise(n: int, low: float, high: float, seed: int):
+    """Noise between two frequencies, seeded: every file is the same."""
+    import numpy as np
+
+    s = _lowpass(np.random.default_rng(seed).standard_normal(n), high)
+    return s - _lowpass(s, low)
+
+
+def _burst(n: int, at_ms: float, ms: float, band, seed: int):
+    """A band of noise under a short Hann window: a click with no step."""
+    import numpy as np
+
+    window = np.zeros(n)
+    start, length = int(RATE * at_ms / 1000), int(RATE * ms / 1000)
+    window[start:start + length] = np.hanning(length)[: n - start]
+    burst = _band_noise(n, *band, seed) * window
+    return burst / (np.max(np.abs(burst)) + 1e-12)
+
+
+def _press(n: int):
+    import numpy as np
+
     t = np.arange(n) / RATE
-    k = np.clip(t / (GLIDE_MS / 1000), 0.0, 1.0)
-    ease = 1.0 - (1.0 - k) ** 3            # moves at once, then settles
-    freq = f0 * (f1 / f0) ** ease
-    phase = 2 * np.pi * np.cumsum(freq) / RATE
-    tau = DECAY_MS / 1000
-    body = ((np.sin(phase) + H2 * np.sin(2 * phase) * np.exp(-t / (tau * 0.5)))
-            * np.exp(-t / tau))
-    sub = SUB * np.sin(phase / 2) * np.exp(-t / (tau * 0.6))
-    noise = np.random.default_rng(SEED).standard_normal(n)
-    noise = _lowpass(_lowpass(noise, THOCK_HZ), THOCK_HZ)
-    noise /= np.max(np.abs(noise[: RATE // 100]))
-    thock = THOCK * noise * np.exp(-t / (THOCK_MS / 1000))
-    x = body + sub + thock
-    a = int(RATE * ATTACK_MS / 1000)
-    x[:a] *= 0.5 - 0.5 * np.cos(np.linspace(0, np.pi, a))
-    fade = int(RATE * 0.015)
-    x[-fade:] *= np.linspace(1.0, 0.0, fade) ** 2
-    x = _lowpass(x, LOWPASS_HZ)
-    return x / np.max(np.abs(x)) * 10 ** (peak_db / 20)
+    freq = THUMP_HZ * (1 + THUMP_BEND * np.exp(-t / 0.006))
+    thump = np.sin(2 * np.pi * np.cumsum(freq) / RATE) * np.exp(
+        -t / (THUMP_MS / 1000))
+    a = int(RATE * 0.002)
+    thump[:a] *= 0.5 - 0.5 * np.cos(np.linspace(0, np.pi, a))
+    return 0.9 * thump + CLICK * _burst(n, 0.0, CLICK_MS, CLICK_BAND, 11)
+
+
+def _strike(n: int, note: float, at_ms: float, level: float, decay_ms: float,
+            seed: int):
+    import numpy as np
+
+    t = np.arange(n) / RATE
+    since = np.clip(t - at_ms / 1000, 0.0, None)
+    on = t >= at_ms / 1000
+    tau = decay_ms / 1000
+    x = np.zeros(n)
+    for ratio, amp, share in MODES:
+        x += amp * np.sin(2 * np.pi * note * ratio * since + seed) * np.exp(
+            -since / (tau * share))
+    x *= on
+    start, a = int(RATE * at_ms / 1000), int(RATE * 0.0025)
+    x[start:start + a] *= 0.5 - 0.5 * np.cos(np.linspace(0, np.pi, a))
+    return level * (x + 0.15 * _burst(n, at_ms, 0.8, (1200.0, 3000.0),
+                                      seed + 20))
 
 
 def _lowpass(x, cutoff: float):

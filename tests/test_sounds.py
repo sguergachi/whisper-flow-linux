@@ -26,8 +26,25 @@ def _spectrum(x):
 
 
 def _pitch(x):
-    freqs, spec = _spectrum(x * np.hanning(len(x)))
+    padded = np.concatenate([x * np.hanning(len(x)), np.zeros(RATE)])
+    freqs, spec = _spectrum(padded)
     return freqs[np.argmax(spec)]
+
+
+def _a_weighted_db(x):
+    freqs = np.fft.rfftfreq(len(x), 1 / RATE)
+    f2 = freqs ** 2
+    ra = (12194 ** 2 * f2 ** 2) / ((f2 + 20.6 ** 2) * np.sqrt(
+        (f2 + 107.7 ** 2) * (f2 + 737.9 ** 2)) * (f2 + 12194 ** 2) + 1e-30)
+    weighted = np.fft.irfft(np.fft.rfft(x) * ra, len(x))
+    return 10 * np.log10(np.mean(weighted ** 2))
+
+
+def _highpassed(x):
+    """Without the press's thump, which sits under every note."""
+    spec = np.fft.rfft(x)
+    spec[np.fft.rfftfreq(len(x), 1 / RATE) < 170] = 0
+    return np.fft.irfft(spec, len(x))
 
 
 @pytest.mark.parametrize("kind", ["start", "stop"])
@@ -42,9 +59,11 @@ def test_each_sound_is_short_and_quiet_with_no_click(kind):
     assert 20 * np.log10(tail / np.max(np.abs(x))) < -40
     assert abs(x[-1]) < 1e-4
     # No click: the first sample is silence and the first millisecond rises
-    # smoothly - no step a speaker would turn into a tick.
+    # without a step a speaker would turn into a tick. The press's contact
+    # is a 1ms snap under a Hann window - a step at this level would be ten
+    # times this.
     assert abs(x[0]) < 1e-3
-    assert np.max(np.abs(np.diff(x[: RATE // 1000]))) < 0.02
+    assert np.max(np.abs(np.diff(x[: RATE // 1000]))) < 0.05
 
 
 @pytest.mark.parametrize("kind", ["start", "stop"])
@@ -59,17 +78,47 @@ def test_nothing_reaches_the_band_where_a_sound_grates(kind):
 
 @pytest.mark.parametrize("kind", ["start", "stop"])
 def test_each_sound_is_low_and_warm_not_high_pitched(kind):
-    """"Too high pitched. It's not satisfying." Tones are liked most under
-    about 500-750Hz, and sharpness - weight up high - is what makes a sound
-    unpleasant. The tone sits at 250-450Hz, nearly all of the energy is
-    under 1kHz, and the spectrum's centre stays under 500Hz."""
+    """"Too high pitched. It's not satisfying" - and then "still a little
+    too high pitched". Tones are liked most under about 500-750Hz, and
+    sharpness - weight up high - is what makes a sound unpleasant. The
+    answer sits at 180-320Hz, nearly all of the energy is under 1kHz, and
+    the spectrum's centre stays under 400Hz."""
     x = render(kind)
     ms = RATE // 1000
-    assert 250 <= _pitch(x[:40 * ms]) <= 450
-    assert 250 <= _pitch(x[60 * ms:160 * ms]) <= 450
+    assert 180 <= _pitch(x[80 * ms:200 * ms]) <= 320
     freqs, spec = _spectrum(x)
     assert spec[freqs >= 1000].sum() / spec.sum() < 0.02
-    assert (freqs * spec).sum() / spec.sum() < 500
+    assert (freqs * spec).sum() / spec.sum() < 400
+
+
+def test_each_is_a_press_and_then_its_answer():
+    """"I'm pressing the button and I'm starting something": the press -
+    a thump below the notes - is there at once, and the answer arrives
+    after it, so the sound has two beats, not one."""
+    ms = RATE // 1000
+    for kind in ("start", "stop"):
+        x = render(kind)
+        freqs, spec = _spectrum(np.concatenate([x[:20 * ms], np.zeros(RATE)]))
+        assert freqs[np.argmax(spec)] < 180, f"{kind}: no low press first"
+        envelope = np.convolve(np.abs(x), np.ones(4 * ms) / (4 * ms), "same")
+        press = envelope[:30 * ms].max()
+        answer = envelope[55 * ms:110 * ms].max()
+        between = envelope[35 * ms:58 * ms].min()
+        assert answer >= 0.6 * press, f"{kind}: the answer is lost"
+        assert between <= 0.35 * answer, f"{kind}: one beat, not two"
+
+
+def test_each_has_an_edge_and_not_just_a_body():
+    """"It's just missing a little bit more": a sound with no edge has no
+    moment. The first two milliseconds carry a crisp snap - energy at
+    1-3kHz well above what the body alone has there - and yet it is a
+    snap, not a click: it does not start with a step."""
+    for kind in ("start", "stop"):
+        x = render(kind)
+        head = x[: 2 * RATE // 1000]
+        freqs, spec = _spectrum(np.concatenate([head, np.zeros(1024)]))
+        band = spec[(freqs >= 1000) & (freqs < 3000)].sum() / spec.sum()
+        assert band > 0.05, f"{kind}: no snap ({band:.3f})"
 
 
 def test_the_sounds_are_the_same_on_every_machine():
@@ -80,11 +129,16 @@ def test_the_sounds_are_the_same_on_every_machine():
 def test_start_rises_and_stop_falls_and_is_quieter():
     start, stop = render("start"), render("stop")
     ms = RATE // 1000
-    assert _pitch(start[100 * ms:200 * ms]) > _pitch(start[:30 * ms])
-    assert _pitch(stop[100 * ms:200 * ms]) < _pitch(stop[:30 * ms])
-    # And stop lands below where start began: closing, not answering.
-    assert _pitch(stop[100 * ms:200 * ms]) < _pitch(start[:30 * ms])
-    assert np.sqrt(np.mean(stop ** 2)) < np.sqrt(np.mean(start ** 2))
+    # The first strike, rung with the press, against the answer.
+    first = slice(5 * ms, 50 * ms)
+    answer = slice(80 * ms, 200 * ms)
+    assert _pitch(start[answer]) > 1.3 * _pitch(_highpassed(start[first]))
+    assert _pitch(stop[answer]) < 0.8 * _pitch(_highpassed(stop[first]))
+    # And stop lands where start began: lower than start's answer.
+    assert _pitch(stop[answer]) < 0.8 * _pitch(start[answer])
+    # Quieter as heard: A-weighted, since a lower note carries more energy
+    # for the same loudness.
+    assert _a_weighted_db(stop) < _a_weighted_db(start)
 
 
 def test_the_files_are_drawn_once_and_versioned(tmp_path):

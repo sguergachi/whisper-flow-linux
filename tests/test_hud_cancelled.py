@@ -34,46 +34,44 @@ def _render(shown, echo, lift=0.0):
     return surface
 
 
-def _grey_pixels(surface):
-    """Pixels in the cancelled grey, within the waveform's slot."""
-    want = [round(c * 255) for c in H.CANCELLED_RGB]
-    data = bytes(surface.get_data())
-    stride = surface.get_stride()
-    count = 0
-    for y in range(0, H.HEIGHT * Z):
-        for x in range(int(H.WAVE_L * Z), int(H.WAVE_R * Z)):
-            b, g, r, a = data[y * stride + 4 * x: y * stride + 4 * x + 4]
-            if a > 250 and all(abs(c - w) <= 6 for c, w in zip((r, g, b), want)):
-                count += 1
-    return count
+def _pixels(surface):
+    return bytes(surface.get_data())
+
+
+def _changed(a, b):
+    """Pixels that differ between two renders. Compared rather than matched
+    against the grey: a white bar's antialiased edge over the dark pill is
+    much the same grey, and on Windows' chrome it matched outright."""
+    pa, pb = _pixels(a), _pixels(b)
+    return sum(1 for i in range(0, len(pa), 4) if pa[i:i + 4] != pb[i:i + 4])
 
 
 VOICE = [0.2 + 0.4 * (i % 3) / 2 for i in range(H.BARS)]
+NONE = [0.0] * H.BARS
 
 
-def test_nothing_cancelled_draws_no_grey():
-    assert _grey_pixels(_render(VOICE, VOICE)) == 0
-    assert _grey_pixels(_render(VOICE, [0.0] * H.BARS)) == 0
+def test_nothing_cancelled_draws_nothing_extra():
+    plain = _render(VOICE, NONE)
+    assert _changed(plain, _render(VOICE, VOICE)) == 0
 
 
 def test_what_was_cancelled_shows_behind_the_bars():
     louder = [min(1.0, v + 0.4) for v in VOICE]
-    assert _grey_pixels(_render(VOICE, louder)) > 200
+    assert _changed(_render(VOICE, NONE), _render(VOICE, louder)) > 200
 
 
 def test_the_grey_stays_clear_of_the_voice_in_front():
     """The bars are partly see-through: grey under them muddied the voice.
-    Down the middle of a bar - its own height - there is no grey."""
-    louder = [1.0] * H.BARS
-    surface = _render([0.5] * H.BARS, louder)
-    want = [round(c * 255) for c in H.CANCELLED_RGB]
-    data = bytes(surface.get_data())
-    stride = surface.get_stride()
+    Down the middle of each bar, its own height, nothing changes."""
+    a, b = _render([0.5] * H.BARS, NONE), _render([0.5] * H.BARS, [1.0] * H.BARS)
+    stride = a.get_stride()
+    pa, pb = _pixels(a), _pixels(b)
     step = (H.WAVE_R - H.WAVE_L - H.BAR_W) / float(H.BARS - 1)
-    x = int((H.WAVE_L + H.BAR_W / 2 + 3 * step) * Z)
     y = int(H.HEIGHT / 2 * Z)
-    b, g, r, _ = data[y * stride + 4 * x: y * stride + 4 * x + 4]
-    assert not all(abs(c - w) <= 6 for c, w in zip((r, g, b), want))
+    for i in range(H.BARS):
+        x = int((H.WAVE_L + H.BAR_W / 2 + i * step) * Z)
+        at = y * stride + 4 * x
+        assert pa[at:at + 4] == pb[at:at + 4], i
 
 
 def test_the_levels_before_cancelling_are_read_as_they_arrive(tmp_path):

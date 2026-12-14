@@ -375,6 +375,23 @@ def test_a_locked_paste_goes_to_the_field_with_a_hop(locked_manager):
     assert fake.delivered == [("the whole thing", (4321, 777), True)]
 
 
+def test_a_locked_paste_that_cannot_reach_the_field_is_not_typed_elsewhere(
+        locked_manager, monkeypatch):
+    """What Windows did: the field's window would not come back, and the
+    whole transcript was typed into the window the user had moved to."""
+    manager, fake = locked_manager
+    fake.captured = (4321, 777)
+    manager.save_active_window()
+    fake.foreground = 9999
+    fake.deliver_result = False
+    copied = []
+    monkeypatch.setattr(fake, "copy_to_clipboard",
+                        lambda text: copied.append(text) or True)
+    assert manager.paste_text("the whole thing") is False
+    assert fake.typed == [] and fake.focused == []
+    assert copied == ["the whole thing"]
+
+
 def test_without_the_option_typing_is_as_it_was(windows_manager):
     manager, fake = windows_manager
     fake.foreground = 4321

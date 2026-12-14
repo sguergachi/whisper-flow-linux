@@ -165,6 +165,122 @@ def test_focus_is_restored_through_the_foreground_thread(system_win, monkeypatch
     assert user32.AttachThreadInput.call_args_list[0][0][2] is True
     assert user32.AttachThreadInput.call_args_list[-1][0][2] is False, (
         "the input queues were left attached")
+    user32.SendInput.assert_not_called()    # no key when none was needed
+
+
+def _refusing_user32(grant_after_key):
+    """user32 whose SetForegroundWindow is refused - the user's input was
+    last - until this process has sent a keystroke of its own."""
+    from unittest.mock import Mock
+
+    user32 = Mock()
+    user32.IsWindow.return_value = True
+    user32.IsIconic.return_value = False
+    foreground = [4321]
+    sent = []
+    user32.GetForegroundWindow.side_effect = lambda: foreground[0]
+    user32.GetWindowThreadProcessId.return_value = 77
+    user32.AttachThreadInput.return_value = 1
+
+    def send_input(count, events, size):
+        sent.append([events[i].union.ki.wVk for i in range(count)])
+        return count
+
+    def set_foreground(hwnd):
+        if grant_after_key and sent:
+            foreground[0] = 1234
+        return 1
+
+    user32.SendInput.side_effect = send_input
+    user32.SetForegroundWindow.side_effect = set_foreground
+    return user32, sent
+
+
+def test_a_refused_window_is_let_back_after_a_no_op_key(system_win,
+                                                        monkeypatch):
+    """Locked on, Windows refused to bring the field's window back - the
+    user's own input was the last - and the words went into the window
+    they had moved to. A keystroke of ours that types nothing lifts that."""
+    from unittest.mock import Mock
+
+    user32, sent = _refusing_user32(grant_after_key=True)
+    monkeypatch.setattr(system_win, "_user32", user32)
+    kernel32 = Mock()
+    kernel32.GetCurrentThreadId.return_value = 11
+    monkeypatch.setattr(system_win, "_kernel32", kernel32)
+    monkeypatch.setattr(system_win.time, "sleep", lambda s: None)
+
+    assert system_win.focus_window(1234) is True
+    assert user32.SetForegroundWindow.call_count == 2
+    # The no-op key, down and up, and nothing that types or opens a menu.
+    assert sent == [[system_win.VK_MENU_MASK, system_win.VK_MENU_MASK]]
+    user32.BringWindowToTop.assert_called_once()
+    assert user32.AttachThreadInput.call_args_list[-1][0][2] is False
+
+
+def test_a_window_still_refused_says_so(system_win, monkeypatch):
+    from unittest.mock import Mock
+
+    user32, _ = _refusing_user32(grant_after_key=False)
+    monkeypatch.setattr(system_win, "_user32", user32)
+    kernel32 = Mock()
+    kernel32.GetCurrentThreadId.return_value = 11
+    monkeypatch.setattr(system_win, "_kernel32", kernel32)
+    monkeypatch.setattr(system_win.time, "sleep", lambda s: None)
+    assert system_win.focus_window(1234) is False
+
+
+def test_the_field_itself_gets_the_focus_back(system_win, monkeypatch):
+    """Raising a window gives focus to the field it last had focused; the
+    user may have clicked another field in it since."""
+    from unittest.mock import Mock
+
+    user32 = Mock()
+    user32.IsWindow.return_value = True
+    user32.GetWindowThreadProcessId.return_value = 77
+    user32.AttachThreadInput.return_value = 1
+    focus = [555]
+    user32.SetFocus.side_effect = lambda h: focus.__setitem__(0, h.value)
+    monkeypatch.setattr(system_win, "_user32", user32)
+    kernel32 = Mock()
+    kernel32.GetCurrentThreadId.return_value = 11
+    monkeypatch.setattr(system_win, "_kernel32", kernel32)
+    monkeypatch.setattr(system_win, "focused_control", lambda: focus[0])
+
+    assert system_win.focus_control(1234, 777) is True
+    assert focus == [777]
+    assert [c[0][2] for c in user32.AttachThreadInput.call_args_list] == [
+        True, False]
+    # A page that is its own window, or a field that still has the focus:
+    # nothing to do.
+    user32.SetFocus.reset_mock()
+    assert system_win.focus_control(1234, 1234) is True
+    assert system_win.focus_control(1234, 777) is True
+    user32.SetFocus.assert_not_called()
+
+
+def test_a_hop_to_the_locked_window_puts_the_focus_on_its_field(
+        system_win, monkeypatch):
+    calls = []
+    monkeypatch.setattr(system_win, "target_alive", lambda t: True)
+    monkeypatch.setattr(system_win, "foreground_window", lambda: 9999)
+    monkeypatch.setattr(system_win, "_is_edit_control", lambda h: False)
+    monkeypatch.setattr(system_win, "focus_window",
+                        lambda h: calls.append(("window", h)) or True)
+    monkeypatch.setattr(system_win, "focus_control",
+                        lambda w, c: calls.append(("field", w, c)) or True)
+    monkeypatch.setattr(system_win, "type_text",
+                        lambda t: calls.append(("type", t)) or True)
+    monkeypatch.setattr(system_win.time, "sleep", lambda s: None)
+    from unittest.mock import Mock
+    user32 = Mock()
+    user32.IsWindow.return_value = True
+    monkeypatch.setattr(system_win, "_user32", user32)
+
+    assert system_win.deliver_to_target("hi", (4321, 777), hop=True) is True
+    assert calls[:3] == [("window", 4321), ("field", 4321, 777),
+                         ("type", "hi")]
+    assert calls[3] == ("window", 9999)      # and back where the user was
 
 
 def test_a_window_already_in_front_is_left_alone(system_win, monkeypatch):

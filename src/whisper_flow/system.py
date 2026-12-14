@@ -588,6 +588,16 @@ class SystemManager:
                 locked = self._locked_delivery(sanitized, hop=True)
                 if locked:
                     return True
+                if locked is False:
+                    # Locked on, and the field could not be reached. Typing
+                    # it wherever focus is now is the one thing locking on
+                    # exists to prevent - it is what Windows did, the whole
+                    # transcript landing in the window the user had moved
+                    # to. Kept on the clipboard instead, as on Linux.
+                    log("[PASTE] the locked field could not be reached; "
+                        "the text is on the clipboard, not typed elsewhere")
+                    system_win.copy_to_clipboard(sanitized)
+                    return False
                 # Not refused when the window will not come back: this is the
                 # closing transcript and there is no next pass to hold it for.
                 self._restore_saved_focus()

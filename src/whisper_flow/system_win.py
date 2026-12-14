@@ -217,6 +217,10 @@ try:
         wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
     _user32.GetFocus.restype = wintypes.HWND
     _user32.GetFocus.argtypes = []
+    _user32.SetFocus.restype = wintypes.HWND
+    _user32.SetFocus.argtypes = [wintypes.HWND]
+    _user32.IsIconic.argtypes = [wintypes.HWND]
+    _user32.BringWindowToTop.argtypes = [wintypes.HWND]
     _user32.GetClassNameW.restype = ctypes.c_int
     _user32.GetClassNameW.argtypes = [
         wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -520,30 +524,81 @@ def focus_window(hwnd: int) -> bool:
     try:
         if not _user32.IsWindow(wintypes.HWND(hwnd)):
             return False
-        current = foreground_window()
-        if current == hwnd:
+        if foreground_window() == hwnd:
             return True
+        if _ask_for_foreground(hwnd, polls=10):
+            return True
+        # Refused. Windows hands the foreground only to the process that
+        # sent the last input, and by the time a transcript is ready that is
+        # the user, typing or clicking in another window - so locked on, the
+        # words went to that window instead of back where they were
+        # dictated. A keystroke of our own makes us that process: the no-op
+        # key, which types nothing and which our own listener ignores (the
+        # dummy keystroke Chromium and Signal use for the same refusal).
+        _note("sent the no-op key to be let back to the front")
+        _send(_spoil_events())
+        handle = wintypes.HWND(hwnd)
+        if _user32.IsIconic(handle):
+            _user32.ShowWindow(handle, 9)       # SW_RESTORE
+        _user32.BringWindowToTop(handle)
+        if _ask_for_foreground(hwnd, polls=25):
+            return True
+        log(f"[WIN] Windows would not give {hwnd} the foreground back")
+        return False
+    except Exception as e:
+        log(f"[WIN] could not restore focus to {hwnd}: {e}")
+        return False
 
+
+def _ask_for_foreground(hwnd: int, polls: int) -> bool:
+    """SetForegroundWindow from the foreground's own input queue, then wait
+    up to `polls` x 10ms for it to land."""
+    current = foreground_window()
+    ours = int(_kernel32.GetCurrentThreadId())
+    theirs = _window_thread(current) if current else 0
+    attached = bool(
+        theirs and theirs != ours
+        and _user32.AttachThreadInput(ours, theirs, True))
+    try:
+        _user32.SetForegroundWindow(wintypes.HWND(hwnd))
+    finally:
+        if attached:
+            _user32.AttachThreadInput(ours, theirs, False)
+    # Focus changes are asynchronous; typing into a window that has not
+    # taken it yet loses the first characters.
+    for _ in range(polls):
+        if foreground_window() == hwnd:
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def focus_control(window: int, control: int) -> bool:
+    """Give the keyboard focus back to `control` inside `window`, which is
+    in front. Raising a window restores the field *it* last had focused,
+    and when the user clicked another field in that same window since, the
+    words would go there. SetFocus works only from the window's own input
+    queue, so join it for the call."""
+    if not control or control == window:
+        return True
+    try:
+        if not _user32.IsWindow(wintypes.HWND(control)):
+            return False
+        if focused_control() == control:
+            return True
         ours = int(_kernel32.GetCurrentThreadId())
-        theirs = _window_thread(current) if current else 0
+        theirs = _window_thread(window)
         attached = bool(
             theirs and theirs != ours
             and _user32.AttachThreadInput(ours, theirs, True))
         try:
-            _user32.SetForegroundWindow(wintypes.HWND(hwnd))
+            _user32.SetFocus(wintypes.HWND(control))
         finally:
             if attached:
                 _user32.AttachThreadInput(ours, theirs, False)
-
-        # Focus changes are asynchronous; typing into a window that has not
-        # taken it yet loses the first characters.
-        for _ in range(10):
-            if foreground_window() == hwnd:
-                return True
-            time.sleep(0.01)
-        return False
+        return focused_control() == control
     except Exception as e:
-        log(f"[WIN] could not restore focus to {hwnd}: {e}")
+        log(f"[WIN] could not put the focus back on the field: {e}")
         return False
 
 
@@ -629,6 +684,9 @@ def deliver_to_target(text: str, target, *, hop: bool = True) -> bool:
         log("[WIN] the locked window would not come to the front; holding "
             "the text")
         return False
+    if not focus_control(window, control):
+        log("[WIN] the locked field would not take the focus back; typing "
+            "where its window put it")
     try:
         return type_text(text)
     finally:

@@ -797,3 +797,38 @@ def test_a_microphone_that_goes_away_mid_dictation_is_opened_again(monkeypatch):
     import wave
     with wave.open(path) as wf:
         assert wf.getnframes() >= 480 * 24       # before and after the loss
+
+
+def test_a_press_during_a_rescan_waits_for_the_rebuilt_audio_system(monkeypatch):
+    """The rescan checked nobody was capturing, then spent tens of ms closing
+    streams before terminating: a press in that gap opened on None, or on
+    an instance being torn down."""
+    import threading
+    import time
+
+    import whisper_flow.audio as audio_module
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    machine = _Machine(["Headset"], "Headset")
+    fake, _ = _portaudio(machine)
+    monkeypatch.setattr(audio_module, "pyaudio", fake)
+    recorder = _recorders_on(fake, count=1)[0]
+    in_rescan = threading.Event()
+    slow_drop = recorder.drop_warm_stream
+
+    def drop():
+        in_rescan.set()
+        time.sleep(0.2)
+        slow_drop()
+
+    recorder.drop_warm_stream = drop
+    seen = []
+    recorder._record_push_to_talk = lambda *a, **k: seen.append(recorder.pa)
+    rescan = threading.Thread(
+        target=audio_module.rescan_capture_hardware, args=([recorder],))
+    rescan.start()
+    in_rescan.wait(2)
+    recorder.record_push_to_talk("super")       # the press, mid-rescan
+    rescan.join(2)
+    assert seen and seen[0] is not None
+    assert seen[0] is recorder.pa              # the rebuilt one

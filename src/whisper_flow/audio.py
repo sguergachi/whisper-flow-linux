@@ -457,6 +457,16 @@ def capture_endpoints_fingerprint(winreg=None):
     return tuple(sorted(endpoints))
 
 
+# PortAudio is one per process, so its teardown and rebuild (a rescan) and
+# a recording or a priming open deciding to use it must not interleave. The
+# rescan used to check "is anyone capturing?" and then spend tens of
+# milliseconds closing warm streams before terminating: a press in that gap
+# opened on a None (a lost dictation) or on an instance being terminated,
+# whose freed streams PyAudio then read.
+_AUDIO_SYSTEM_LOCK = threading.RLock()
+RESCAN_WAIT_S = 0.5
+
+
 def rescan_capture_hardware(recorders) -> bool:
     """Make PortAudio look at the microphones again, for the whole process.
 
@@ -482,6 +492,15 @@ def rescan_capture_hardware(recorders) -> bool:
             unique.append(recorder)
     if not unique:
         return False
+    if not _AUDIO_SYSTEM_LOCK.acquire(timeout=RESCAN_WAIT_S):
+        return False                # a recording is starting; next pass
+    try:
+        return _rescan_locked(unique)
+    finally:
+        _AUDIO_SYSTEM_LOCK.release()
+
+
+def _rescan_locked(unique) -> bool:
     if any(getattr(r, "_capturing", False) is True for r in unique):
         return False
     try:
@@ -1397,6 +1416,10 @@ class AudioRecorder:
         press that arrives meanwhile waits for the open it would have made
         itself rather than racing it. Never raises.
         """
+        with _AUDIO_SYSTEM_LOCK:    # not while a rescan rebuilds the system
+            self._prime_locked()
+
+    def _prime_locked(self) -> None:
         if pyaudio is None or self.pa is None:
             return
         if getattr(self, "_capturing", False):
@@ -1667,7 +1690,8 @@ class AudioRecorder:
         Marks the recorder as capturing for the whole of it, so a device
         rescan or a priming open cannot swap the audio system underneath.
         """
-        self._capturing = True
+        with _AUDIO_SYSTEM_LOCK:        # never in the middle of a rescan
+            self._capturing = True
         self._reset_resampler()
         try:
             return self._record_push_to_talk(*args, **kwargs)
@@ -1863,7 +1887,8 @@ class AudioRecorder:
 
     def record_until_silence(self, *args, **kwargs):
         """Record until silence; see _record_until_silence."""
-        self._capturing = True
+        with _AUDIO_SYSTEM_LOCK:        # never in the middle of a rescan
+            self._capturing = True
         self._reset_resampler()
         try:
             return self._record_until_silence(*args, **kwargs)

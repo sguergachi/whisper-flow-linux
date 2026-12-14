@@ -48,7 +48,7 @@ def test_a_running_daemon_is_stopped_then_respawned(monkeypatch):
     monkeypatch.setattr(restart.os, "kill", kill)
     popen = Mock()
     monkeypatch.setattr(restart.subprocess, "Popen", popen)
-    monkeypatch.setattr(restart, "_replacement_is_up", lambda old_pid: True)
+    monkeypatch.setattr(restart, "_replacement_is_up", lambda old_pid, proc=None: True)
     monkeypatch.setattr(sys, "frozen", False, raising=False)
     # Source path: command[0] is this interpreter, which exists.
     monkeypatch.setattr(restart, "respawn_command", lambda: [
@@ -107,7 +107,7 @@ def test_restart_resolves_binary_before_killing_daemon(monkeypatch, tmp_path):
         lambda pid, sig: order.append(("kill", pid)))
     popen = Mock(side_effect=lambda *a, **k: order.append("popen"))
     monkeypatch.setattr(restart.subprocess, "Popen", popen)
-    monkeypatch.setattr(restart, "_replacement_is_up", lambda old_pid: True)
+    monkeypatch.setattr(restart, "_replacement_is_up", lambda old_pid, proc=None: True)
 
     ok, _ = restart.restart_daemon()
 
@@ -127,7 +127,7 @@ def test_restart_fails_clearly_when_binary_is_gone(monkeypatch):
     monkeypatch.setattr(restart.os, "kill", kill)
     popen = Mock()
     monkeypatch.setattr(restart.subprocess, "Popen", popen)
-    monkeypatch.setattr(restart, "_replacement_is_up", lambda old_pid: True)
+    monkeypatch.setattr(restart, "_replacement_is_up", lambda old_pid, proc=None: True)
 
     ok, detail = restart.restart_daemon()
 
@@ -146,7 +146,7 @@ def test_respawn_hides_the_console_on_windows(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     popen = Mock()
     monkeypatch.setattr(restart.subprocess, "Popen", popen)
-    monkeypatch.setattr(restart, "_replacement_is_up", lambda old_pid: True)
+    monkeypatch.setattr(restart, "_replacement_is_up", lambda old_pid, proc=None: True)
     monkeypatch.setattr(restart, "respawn_command", lambda: [sys.executable])
 
     ok, _detail = restart.restart_daemon()
@@ -163,7 +163,7 @@ def test_no_running_daemon_just_starts_one(monkeypatch):
     monkeypatch.setattr(restart.os, "kill", kill)
     popen = Mock()
     monkeypatch.setattr(restart.subprocess, "Popen", popen)
-    monkeypatch.setattr(restart, "_replacement_is_up", lambda old_pid: True)
+    monkeypatch.setattr(restart, "_replacement_is_up", lambda old_pid, proc=None: True)
     monkeypatch.setattr(restart, "respawn_command", lambda: [
         sys.executable, "-m", "whisper_flow.cli", "daemon", "--foreground"])
 
@@ -187,7 +187,7 @@ def test_a_stubborn_daemon_still_gets_a_replacement(monkeypatch):
     monkeypatch.setattr(restart.os, "kill", Mock())
     popen = Mock()
     monkeypatch.setattr(restart.subprocess, "Popen", popen)
-    monkeypatch.setattr(restart, "_replacement_is_up", lambda old_pid: True)
+    monkeypatch.setattr(restart, "_replacement_is_up", lambda old_pid, proc=None: True)
     monkeypatch.setattr(sys, "frozen", False, raising=False)
     monkeypatch.setattr(restart, "respawn_command", lambda: [
         sys.executable, "-m", "whisper_flow.cli", "daemon", "--foreground"])
@@ -243,7 +243,7 @@ def test_a_replacement_that_never_comes_up_is_reported_not_claimed(monkeypatch):
     monkeypatch.setattr(restart.os, "kill", Mock())
     popen = Mock()
     monkeypatch.setattr(restart.subprocess, "Popen", popen)
-    monkeypatch.setattr(restart, "_replacement_is_up", lambda old_pid: False)
+    monkeypatch.setattr(restart, "_replacement_is_up", lambda old_pid, proc=None: False)
     monkeypatch.setattr(restart, "respawn_command", lambda: [
         sys.executable, "-m", "whisper_flow.cli", "daemon", "--foreground"])
 
@@ -320,3 +320,84 @@ def test_starting_after_a_failed_update_never_raises(monkeypatch):
     monkeypatch.setattr(restart.subprocess, "Popen",
                         Mock(side_effect=OSError("gone")))
     assert restart.start_daemon() is False
+
+
+# ------------------------------------------- a slow start is not a failed one
+class _Clock:
+    """time.monotonic and time.sleep for restart, with no real waiting."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class _Proc:
+    def __init__(self, clock, exits_at=None):
+        self.clock, self.exits_at = clock, exits_at
+
+    def poll(self):
+        if self.exits_at is not None and self.clock.now >= self.exits_at:
+            return 1
+        return None
+
+
+def _slow_daemon(monkeypatch, pid_at, old_pid=4321, new_pid=9876):
+    """A replacement whose pid file appears `pid_at` seconds in."""
+    clock = _Clock()
+    monkeypatch.setattr(restart.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(restart.time, "sleep", clock.sleep)
+    monkeypatch.setattr(
+        restart, "daemon_pid",
+        lambda: new_pid if pid_at is not None and clock.now >= pid_at
+        else old_pid)
+    monkeypatch.setattr(restart, "_pid_alive", lambda pid: pid == new_pid)
+    return clock
+
+
+def test_a_daemon_that_takes_twelve_seconds_to_start_is_up(monkeypatch):
+    """Issue #27: the frozen build, scanned by endpoint protection, wrote
+    its pid twelve seconds in. The tray came back; Save said it had not."""
+    clock = _slow_daemon(monkeypatch, pid_at=12.0)
+    assert restart._replacement_is_up(4321, _Proc(clock)) is True
+
+
+def test_a_replacement_that_exits_is_reported_at_once(monkeypatch):
+    """Met the mutex, failed the platform check, crashed at import: the
+    process is gone, and waiting the full timeout for it would only make
+    the failure slower to say."""
+    clock = _slow_daemon(monkeypatch, pid_at=None)
+    assert restart._replacement_is_up(4321, _Proc(clock, exits_at=1.0)) is False
+    assert clock.now < 3.0
+
+
+def test_a_replacement_still_starting_at_the_deadline_is_not_a_failure(
+        monkeypatch):
+    clock = _slow_daemon(monkeypatch, pid_at=None)
+    assert restart._replacement_is_up(4321, _Proc(clock), timeout=10.0) is True
+
+
+def test_with_nothing_to_watch_a_missing_pid_is_still_a_failure(monkeypatch):
+    _slow_daemon(monkeypatch, pid_at=None)
+    assert restart._replacement_is_up(4321, None, timeout=10.0) is False
+
+
+def test_the_spawned_process_is_what_restart_watches(monkeypatch):
+    monkeypatch.setattr(restart, "systemd_unit_active", lambda: False)
+    monkeypatch.setattr(restart, "daemon_pid", lambda: 4321)
+    monkeypatch.setattr(restart, "_wait_for_exit",
+                        lambda pid, timeout=10.0: True)
+    monkeypatch.setattr(restart.os, "kill", Mock())
+    proc = Mock()
+    monkeypatch.setattr(restart.subprocess, "Popen", Mock(return_value=proc))
+    seen = []
+    monkeypatch.setattr(restart, "_replacement_is_up",
+                        lambda old_pid, p=None: seen.append(p) or True)
+    monkeypatch.setattr(restart, "respawn_command", lambda: [
+        sys.executable, "-m", "whisper_flow.cli", "daemon", "--foreground"])
+    assert restart.restart_daemon()[0] is True
+    assert seen == [proc]

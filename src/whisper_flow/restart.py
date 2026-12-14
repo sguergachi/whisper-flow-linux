@@ -287,13 +287,13 @@ def _restart_daemon() -> tuple[bool, str]:
                 "starting a replacement anyway")
 
     try:
-        _spawn(cmd)
+        proc = _spawn(cmd)
     except Exception as e:
         return False, f"could not start the daemon: {e}"
     # Popen succeeding only means a process started, not that the daemon
     # stayed up: an instant exit (stale mutex, platform check) used to be
     # reported as success while the tray never returned.
-    if _replacement_is_up(pid):
+    if _replacement_is_up(pid, proc):
         return True, "daemon restarted"
     return False, ("the daemon did not stay up after restart "
                    "(tray missing?) — launch WhisperFlow once by hand, "
@@ -319,14 +319,14 @@ def stop_daemon(timeout: float = 3.0) -> bool:
     return True
 
 
-def _spawn(cmd: list[str]) -> None:
+def _spawn(cmd: list[str]) -> subprocess.Popen:
     """Start `cmd` detached from this process, with no console."""
     # CREATE_NO_WINDOW: a source checkout respawns python.exe; without
     # this a Save-triggered restart flashes a console on Windows.
     flags = 0
     if sys.platform == "win32":
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-    subprocess.Popen(
+    return subprocess.Popen(
         cmd,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         stdin=subprocess.DEVNULL,
@@ -345,8 +345,25 @@ def start_daemon() -> bool:
         return False
 
 
-def _replacement_is_up(old_pid, timeout: float = 6.0) -> bool:
-    """Whether the pid file now points at a different, living process."""
+# How long a replacement that is still running may take to write its pid.
+# A fixed six seconds was read as "did not stay up" on a laptop where the
+# frozen build took longer than that just to unpack and be scanned by the
+# endpoint protection - the daemon came up, with its tray, while the
+# settings window was saying it had not (issue #27).
+REPLACEMENT_START_S = 45.0
+
+
+def _replacement_is_up(old_pid, proc=None,
+                       timeout: float = REPLACEMENT_START_S) -> bool:
+    """Whether the daemon just started came up.
+
+    Up is the pid file naming a different, living process. Not up is the
+    process we started having exited: a second copy that met the mutex, a
+    platform check, a crash at import - each said at once, not after a
+    timeout. A process still running at the deadline is still starting,
+    and is not reported as a failure: the slow machine is the one where
+    that message is both wrong and alarming.
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         new_pid = daemon_pid()
@@ -356,5 +373,21 @@ def _replacement_is_up(old_pid, timeout: float = 6.0) -> bool:
             time.sleep(1.0)
             if _pid_alive(daemon_pid() or 0):
                 return True
+        if proc is not None and _exited(proc):
+            # A last look: it may have handed over to the daemon and gone.
+            new_pid = daemon_pid()
+            return bool(new_pid and new_pid != old_pid
+                        and _pid_alive(new_pid))
         time.sleep(0.25)
+    if proc is not None and not _exited(proc):
+        log(f"[SETTINGS] the new daemon is still starting after "
+            f"{timeout:.0f}s; leaving it to finish")
+        return True
     return False
+
+
+def _exited(proc) -> bool:
+    try:
+        return proc.poll() is not None
+    except Exception:
+        return False

@@ -8,7 +8,7 @@ and an adaptive filter learns how that sound arrives at the microphone
 (the leak, its delay, its colouring) and subtracts its prediction, frame by
 frame, as the recording is made.
 
-Three parts:
+Five parts:
 
 - The reference. Windows: a WASAPI loopback capture of the default output,
   through COM by ctypes, which is what loopback is in every Windows audio
@@ -31,6 +31,18 @@ Three parts:
   the reference is silent and is clipped when the near end speaks, so a
   voice does not train the filter to cancel itself, and a filter that has
   diverged is reset rather than allowed to add sound.
+- The delay (DelayEstimator). Bluetooth output and a Bluetooth microphone
+  can put the echo further back than the filter's 360ms reaches, and then it
+  cancels nothing. The delay is found by cross-correlating the microphone
+  with the reference, and the reference read moved so the span covers it.
+- What is left (ResidualSuppressor). A filter takes a podcast's leak 10-20dB
+  down and the rest is still words, which Boost voice levels back up and
+  Whisper writes down. Per frequency, wherever the microphone still moves
+  with what is playing, it is taken down to the room; where a voice is, it
+  is kept.
+
+Behind Windows' own canceller as well (audio.py): Windows saying it cancels
+is not Windows cancelling.
 
 Pure numpy, like the rest of the audio path: the Windows build runs on
 MSYS2's Python, where a compiled echo canceller would have no wheel.
@@ -53,7 +65,7 @@ from .logging import log
 PARTITIONS = 12
 # NLMS step. Under 1 for stability; this converges in a second or two of
 # music and still tracks a headset being moved.
-STEP = 0.4
+STEP = 0.7
 # How far either side of "the reference arrived when the microphone did" the
 # filter is centred, in seconds: the reference is read this much later than
 # the microphone frame it is paired with, so an echo up to this much
@@ -71,14 +83,44 @@ PLAYING_HOLD_S = 0.5
 RESYNC_S = 0.012
 # Robustness to the near end speaking: per-bin error clipped to this many
 # times its running scale before it drives the update.
-CLIP = 2.5
+CLIP = 5.0
 # How fast that running scale follows the error. Fast enough that a filter
 # still converging - its error growing as a delayed echo first arrives -
 # outruns the clipping in a fraction of a second; slow enough that a word is
 # over before the scale has risen to let it through.
-SCALE_RATE = 0.1
+SCALE_RATE = 0.3
 # Ring buffer length, seconds. Far longer than any delay or hold-back.
 RING_S = 8.0
+# Finding the delay. The filter spans 360ms; Bluetooth headphones' output
+# latency and a Bluetooth microphone's input latency can add up to more, and
+# then the filter cannot reach the echo at all and cancels nothing. The
+# microphone is cross-correlated with the reference (GCC-PHAT) over this
+# much audio, for lags up to DELAY_MAX_S, every DELAY_EVERY frames while
+# something plays; the reference read is then moved so the filter's span
+# starts DELAY_MARGIN_S before the echo.
+DELAY_WINDOW_S = 1.0
+DELAY_MAX_S = 0.8
+# No output reaches a microphone sooner: an audio engine's buffers alone
+# take longer. A peak nearer than this is the correlation's edge - it was
+# found at exactly 0ms in a window of room noise - not an echo.
+DELAY_MIN_S = 0.005
+DELAY_EVERY = 8
+DELAY_MARGIN_S = 0.045
+# A cross-correlation peak counts when it stands this many times above the
+# mean of the rest, and when two estimates in a row agree to DELAY_AGREE_S;
+# one that stands DELAY_SURE times above is taken at once.
+DELAY_CONFIDENCE = 8.0
+DELAY_SURE = 30.0
+DELAY_AGREE_S = 0.003
+# The residual suppressor. Cancelling leaves some echo - 10-20dB down is
+# typical of a real room - and a quiet leftover of a podcast is still words:
+# Whisper writes them down, after Boost voice has levelled them back up.
+# Where the microphone's spectrum still moves with what is playing (its
+# coherence with the filter's estimate of the echo), it is taken down to
+# what is not echo; where a voice is, the coherence falls and it is kept.
+SUPPRESS_SMOOTH = 0.8        # per 15ms half-frame
+SUPPRESS_FLOOR = 0.01        # -40dB, the most any bin is taken down
+SUPPRESS_EXPONENT = 2.0      # >1 takes an echo bin further below the room
 # What the filter learned of the echo path is kept between recordings for
 # this long. Fresh from zero it cancels 1-9dB in its first second, which
 # is the first words of every dictation; the path - speakers, room,
@@ -193,6 +235,26 @@ class Canceller:
         self.s_back = self.s_fore = 0.0
         self.better = 0
         self.louder = 0
+        # The foreground's estimate of the echo in the last block, for the
+        # residual suppressor; None when the block was passed through.
+        self.echo = None
+
+    def shift(self, blocks: int) -> None:
+        """The reference read has moved `blocks` frames further into the
+        past: the echo path sits that many partitions earlier in the
+        filter. The history of the reference is no longer in step and is
+        dropped; it refills in PARTITIONS blocks."""
+        if blocks == 0:
+            return
+        for W in (self.W, self.Wf):
+            rolled = np.roll(W, -blocks, axis=0)
+            if blocks > 0:
+                rolled[-blocks:] = 0
+            else:
+                rolled[:-blocks] = 0
+            W[:] = rolled
+        self.X[:] = 0
+        self.x_prev = np.zeros(self.L)
 
     def learned(self):
         """The weights, to start a later recording from. None before the
@@ -227,6 +289,7 @@ class Canceller:
         yb = np.fft.irfft((self.W * self.X).sum(axis=0), self.N)[L:]
         yf = np.fft.irfft((self.Wf * self.X).sum(axis=0), self.N)[L:]
         eb, e = d - yb, d - yf
+        self.echo = yf
 
         mic_energy = float(np.dot(d, d))
         out_energy = float(np.dot(e, e))
@@ -239,6 +302,7 @@ class Canceller:
             # under the filter (headphones taken off, output switched), and
             # it starts over.
             self.louder += 1
+            self.echo = None
             if self.louder >= self.RESET_BLOCKS:
                 self.W[:] = 0
                 self.Wf[:] = 0
@@ -290,6 +354,159 @@ class Canceller:
         self.W += self.step * np.fft.rfft(g, axis=1)
 
 
+class DelayEstimator:
+    """How long after the reference the microphone hears it, in samples.
+
+    GCC-PHAT: the cross-spectrum of the last DELAY_WINDOW_S of microphone
+    and of the reference that could have reached it, whitened (most of the
+    way: music's strongest tones would otherwise make every lag look
+    alike), back to a correlation over lags 0..DELAY_MAX_S. A peak that
+    stands clear of the rest, found twice in a row, is the delay.
+    """
+
+    def __init__(self, rate: int):
+        self.rate = rate
+        self.window = int(DELAY_WINDOW_S * rate)
+        self.max_lag = int(DELAY_MAX_S * rate)
+        self.min_lag = int(DELAY_MIN_S * rate)
+        n = 1
+        while n < 2 * self.window + self.max_lag:
+            n *= 2
+        self.n = n
+        self.mic = np.zeros(self.window)
+        self.filled = 0
+        self.delay = None
+        self._candidate = None
+        self.agree = int(DELAY_AGREE_S * rate)
+
+    def push(self, frame) -> None:
+        n = len(frame)
+        self.mic = np.concatenate([self.mic[n:], frame])
+        self.filled = min(self.window, self.filled + n)
+
+    def estimate(self, ref):
+        """ref: the reference from window + max_lag samples before the end
+        of the pushed microphone up to that end. The accepted delay, which
+        may be one found earlier, or None."""
+        if self.filled < self.window:
+            return self.delay
+        ref = np.asarray(ref, dtype=np.float64)
+        live = ref[-self.window:]
+        if (np.sqrt(np.mean(live * live)) < REF_SILENT_RMS * 4
+                or not self.mic.any()):
+            return self.delay
+        cross = (np.fft.rfft(ref, self.n)
+                 * np.conj(np.fft.rfft(self.mic, self.n)))
+        cross /= np.abs(cross) ** 0.85 + 1e-9
+        # Index k is a lag of max_lag - k: the nearest lags are not looked at.
+        corr = np.fft.irfft(cross, self.n)[:self.max_lag + 1 - self.min_lag]
+        mag = np.abs(corr)
+        k = int(np.argmax(mag))
+        rest = np.mean(mag) + 1e-12
+        if mag[k] < DELAY_CONFIDENCE * rest:
+            self._candidate = None
+            return self.delay
+        lag = self.max_lag - k
+        if mag[k] >= DELAY_SURE * rest or (
+                self._candidate is not None
+                and abs(lag - self._candidate) <= self.agree):
+            self.delay = lag
+        self._candidate = lag
+        return self.delay
+
+
+class ResidualSuppressor:
+    """Takes down, bin by bin, the echo the linear filter left behind.
+
+    Weighted overlap-add over half-frames with root-Hann windows, so a gain
+    of one everywhere gives back the input exactly - 15ms late, which is
+    the price of a window that overlaps. The gain in a bin is the share of
+    it that is not echo: the microphone's power there times one minus its
+    coherence with the filter's echo estimate, against the filter's output,
+    raised to SUPPRESS_EXPONENT. A bin the voice fills is barely coherent
+    with the echo and keeps its gain; a bin only the leak fills is
+    coherent, and goes down to the room under it.
+    """
+
+    def __init__(self, frame_len: int):
+        self.L = frame_len
+        self.H = frame_len // 2
+        self.N = 2 * self.H
+        n = np.arange(self.N)
+        self.win = np.sqrt(0.5 - 0.5 * np.cos(2 * np.pi * n / self.N))
+        bins = self.H + 1
+        self.d = np.zeros(self.N)
+        self.e = np.zeros(self.N)
+        self.y = np.zeros(self.N)
+        self.x = np.zeros(self.N)
+        self.ola = np.zeros(self.N)
+        self.Syy = np.zeros(bins)
+        self.Sdd = np.zeros(bins)
+        self.Syd = np.zeros(bins, dtype=np.complex128)
+        self.Sxx = np.zeros(bins)
+        self.Sxd = np.zeros(bins, dtype=np.complex128)
+        self.gain = np.ones(bins)
+        self.taken = 0.0        # energy removed, for the recording's report
+
+    # Coherence measured over a short average reads above zero for two
+    # unrelated signals - by about one over the number of frames averaged,
+    # (1 - a) / (1 + a) for this smoothing - and that much of a voice would
+    # be taken for echo. Measured from there instead.
+    BIAS = (1 - SUPPRESS_SMOOTH) / (1 + SUPPRESS_SMOOTH)
+
+    @classmethod
+    def _coherence(cls, Sab, Saa, Sbb):
+        raw = (Sab.real ** 2 + Sab.imag ** 2) / (Saa * Sbb + 1e-9)
+        return np.clip((raw - cls.BIAS) / (1 - cls.BIAS), 0.0, 1.0)
+
+    def process(self, d, e, y, x=None):
+        """One frame in, one frame out, H samples behind: the microphone,
+        the filter's output, its estimate of the echo (None when there was
+        none) and the reference moved by the echo's delay (None until the
+        delay is known). The filter's estimate is exact once it has
+        learned, and nothing before; the reference is right from the moment
+        the delay is found, learned or not. The stronger says."""
+        H = self.H
+        out = np.empty(self.L)
+        for j in range(0, self.L, H):
+            self.d = np.concatenate([self.d[H:], d[j:j + H]])
+            self.e = np.concatenate([self.e[H:], e[j:j + H]])
+            self.y = np.concatenate(
+                [self.y[H:], np.zeros(H) if y is None else y[j:j + H]])
+            self.x = np.concatenate(
+                [self.x[H:], np.zeros(H) if x is None else x[j:j + H]])
+            E = np.fft.rfft(self.win * self.e)
+            if not (self.y.any() or self.x.any()):
+                gain = np.ones_like(self.gain)
+            else:
+                D = np.fft.rfft(self.win * self.d)
+                Y = np.fft.rfft(self.win * self.y)
+                X = np.fft.rfft(self.win * self.x)
+                a = SUPPRESS_SMOOTH
+                self.Sdd = a * self.Sdd + (1 - a) * (D.real ** 2 + D.imag ** 2)
+                self.Syy = a * self.Syy + (1 - a) * (Y.real ** 2 + Y.imag ** 2)
+                self.Syd = a * self.Syd + (1 - a) * (np.conj(Y) * D)
+                self.Sxx = a * self.Sxx + (1 - a) * (X.real ** 2 + X.imag ** 2)
+                self.Sxd = a * self.Sxd + (1 - a) * (np.conj(X) * D)
+                coherence = np.maximum(
+                    self._coherence(self.Syd, self.Syy, self.Sdd),
+                    self._coherence(self.Sxd, self.Sxx, self.Sdd))
+                near = (D.real ** 2 + D.imag ** 2) * (1.0 - coherence)
+                left = E.real ** 2 + E.imag ** 2
+                share = np.minimum(1.0, near / (left + 1e-9))
+                gain = np.maximum(SUPPRESS_FLOOR, share ** (SUPPRESS_EXPONENT / 2))
+            # Down at once - speech is onsets, and a gain that took 50ms to
+            # come down let every syllable's start through - and back up
+            # half-way each half-frame, so it does not flutter.
+            self.gain = np.minimum(gain, 0.5 * self.gain + 0.5 * gain)
+            kept = self.gain * E
+            self.taken += float(np.sum(np.abs(E) ** 2 - np.abs(kept) ** 2))
+            self.ola += np.fft.irfft(kept, self.N) * self.win
+            out[j:j + H] = self.ola[:H]
+            self.ola = np.concatenate([self.ola[H:], np.zeros(H)])
+        return out
+
+
 class EchoSession:
     """One recording's echo cancelling: a reference source and a filter.
 
@@ -305,7 +522,13 @@ class EchoSession:
         self.L = frame_len
         self.dt = frame_len / rate
         self.filter = Canceller(frame_len)
-        self.warm = _resume(self.filter, rate, frame_len)
+        self.delays = DelayEstimator(rate)
+        self.suppressor = ResidualSuppressor(frame_len)
+        # Whole frames the reference read sits further back than "arrived
+        # with the microphone", once the delay is known (DelayEstimator).
+        self.bulk = 0
+        self._delay_tried = -DELAY_EVERY
+        self.warm = _resume(self, rate, frame_len)
         self._played = 0
         self._mic_energy = 0.0
         self._out_energy = 0.0
@@ -366,22 +589,53 @@ class EchoSession:
             # arrival, per frame, of the recent run is the best estimate.
             end = min(self.recent) + k * self.dt
             target = (int(round((end - self.ring.t0) * self.rate))
-                      + self.lookahead - self.L)
+                      + self.lookahead - self.L - self.bulk * self.L)
             if self.read_pos is None or abs(self.read_pos - target) > self.resync:
                 self.read_pos = target
             ref = self.ring.read(self.read_pos, self.L).astype(np.float64)
+            # Where this frame ends on the reference's clock, at no delay.
+            mic_end = self.read_pos + self.L - self.lookahead + self.bulk * self.L
             self.read_pos += self.L
-            out = self.filter.process(mic, ref)
+            linear = self.filter.process(mic, ref)
+            delay = self.delays.delay
+            aligned = (None if delay is None else self.ring.read(
+                mic_end - self.L - delay, self.L).astype(np.float64))
+            out = self.suppressor.process(mic, linear, self.filter.echo,
+                                          aligned)
             if ref.size and float(np.sqrt(np.mean(ref * ref))) > REF_SILENT_RMS:
                 self._heard_at = k
                 self._played += 1
                 self._mic_energy += float(np.dot(mic, mic))
-                self._out_energy += float(np.dot(out, out))
+                self._out_energy += float(np.dot(linear, linear))
+            self._follow_delay(k, mic, mic_end)
             return np.clip(np.round(out), -32768, 32767).astype("<i2").tobytes()
         except Exception as e:
             log(f"[ECHO] cancelling failed; passing the microphone through: {e}")
             self.failed = True
             return buf
+
+    def _follow_delay(self, k: int, mic, mic_end: int) -> None:
+        """Every DELAY_EVERY frames while something plays, find the echo's
+        delay, and move the reference read so the filter's span covers it."""
+        est = self.delays
+        est.push(mic)
+        # At the first frame with something playing once DELAY_EVERY have
+        # passed - not on a fixed beat, which speech's pauses kept missing.
+        if k - self._delay_tried < DELAY_EVERY or self._heard_at != k:
+            return
+        self._delay_tried = k
+        ref = self.ring.read(mic_end - est.window - est.max_lag,
+                             est.window + est.max_lag)
+        delay = est.estimate(ref)
+        if delay is None:
+            return
+        bulk = max(0, (delay - int(DELAY_MARGIN_S * self.rate)) // self.L)
+        if bulk != self.bulk:
+            log(f"[ECHO] the echo arrives {delay * 1000 // self.rate}ms "
+                f"after the sound plays; following it")
+            self.filter.shift(bulk - self.bulk)
+            self.bulk = bulk
+            self.read_pos = None
 
     def close(self) -> None:
         try:
@@ -394,7 +648,8 @@ class EchoSession:
             except Exception:
                 learned = None
             if learned is not None:
-                _learned[(self.rate, self.L)] = (time.monotonic(), learned)
+                _learned[(self.rate, self.L)] = (
+                    time.monotonic(), learned, self.bulk, self.delays.delay)
         self._report()
 
     def _report(self) -> None:
@@ -410,8 +665,12 @@ class EchoSession:
             return
         taken = (10 * np.log10(self._mic_energy / self._out_energy)
                  if self._out_energy > 0 and self._mic_energy > 0 else 0.0)
+        delay = self.delays.delay
         log(f"[ECHO] playing in {self._played}/{self.k} frames; "
-            f"{taken:.1f}dB taken out while it played"
+            f"{taken:.1f}dB cancelled while it played, then "
+            f"{10 * np.log10(1 + self.suppressor.taken / max(self._out_energy, 1.0)):.1f}dB "
+            f"suppressed; echo delay "
+            f"{'not found' if delay is None else f'{delay * 1000 // self.rate}ms'}"
             f"{'; started warm' if self.warm else ''}"
             f"{f'; reset {f.resets}x' if f.resets else ''}")
 
@@ -421,18 +680,22 @@ class EchoSession:
 _learned: dict = {}
 
 
-def _resume(canceller: Canceller, rate: int, frame_len: int) -> bool:
+def _resume(session: "EchoSession", rate: int, frame_len: int) -> bool:
     kept = _learned.get((rate, frame_len))
     if kept is None:
         return False
-    when, learned = kept
+    when, learned, bulk, delay = kept
     if time.monotonic() - when > WARM_S:
         _learned.pop((rate, frame_len), None)
         return False
     try:
-        return canceller.resume(learned)
+        if not session.filter.resume(learned):
+            return False
     except Exception:
         return False
+    session.bulk = bulk
+    session.delays.delay = delay
+    return True
 
 
 # ------------------------------------------------------------------ sources

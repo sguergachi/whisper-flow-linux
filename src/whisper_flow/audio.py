@@ -1838,10 +1838,11 @@ class AudioRecorder:
         """How loud the frame just handed back was before echo cancelling -
         the app's own canceller's input, or the plain meter Windows' stream
         keeps beside it - or None where nothing is cancelling."""
-        if aec is not None:
-            value = getattr(aec, "in_rms", None)
-        elif getattr(stream, "native_aec", False) is True:
+        if getattr(stream, "native_aec", False) is True:
+            # Before both cancellers: the meter beside Windows' call.
             value = getattr(stream, "raw_rms", None)
+        elif aec is not None:
+            value = getattr(aec, "in_rms", None)
         else:
             return None
         # Cancelling, but no reading for this frame: UNMEASURED keeps the
@@ -2570,11 +2571,13 @@ class AudioRecorder:
     def _start_echo(self, chunk: int, stream=None):
         """This recording's echo session (echo.py), or None. Never raises.
 
-        None too when the stream is Windows' communications capture, which
-        has had the echo taken out before it got here (aec_win.py).
+        Behind Windows' own canceller too (aec_win.py). It used to stand
+        down there, on Windows' word that the echo was being taken out -
+        and on a microphone whose cancelling did nothing, a headset's bleed
+        went through untouched: "it just spits out exactly what's bleeding
+        from the headphones". Behind a canceller that works there is little
+        left that moves with the reference, and this one takes little out.
         """
-        if getattr(stream, "native_aec", False) is True:
-            return None
         try:
             session = echo.start(self.config, chunk)
         except Exception as e:
@@ -2604,18 +2607,18 @@ class AudioRecorder:
     def _close_echo(self, aec) -> None:
         if aec is not None:
             aec.close()     # echo.py logs its own account
-        else:
-            self._report_native_echo()
+        self._report_echo()
 
-    def _report_native_echo(self) -> None:
-        """Windows' canceller, in one line per recording: the microphone
-        before it (the meter beside the call) against what it handed over.
-        echo.py's session says the same of its own."""
+    def _report_echo(self) -> None:
+        """All the cancelling, in one line per recording: the microphone
+        before it (on Windows the meter beside the call, so Windows' part
+        counts) against what was kept. echo.py's session says what its own
+        stages did."""
         tally = self.__dict__.pop("_echo_tally", None)
         if not tally or tally[0] == 0 or tally[2] <= 0:
             return
         frames, before, after = tally
-        log(f"[ECHO] Windows took out {10 * np.log10(before / after):.1f}dB "
+        log(f"[ECHO] in all, {10 * np.log10(before / after):.1f}dB taken out "
             f"over {frames} frames (before {np.sqrt(before / frames):.0f}, "
             f"after {np.sqrt(after / frames):.0f} RMS)")
 

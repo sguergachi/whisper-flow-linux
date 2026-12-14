@@ -213,7 +213,10 @@ def test_the_session_holds_one_frame_and_loses_none():
         assert len(got) == (0 if i == 0 else 1)
         out += got
     out += session.flush()
-    assert out == frames            # nothing playing: passed through, in order
+    # Nothing playing: passed through, in order, every frame there - half a
+    # frame late, the residual suppressor's overlapping window.
+    assert len(out) == len(frames)
+    assert b"".join(out) == (bytes(L) + b"".join(frames))[:L * 2 * 5]
     assert session.flush() == []
 
 
@@ -318,7 +321,8 @@ def test_the_recorder_keeps_every_frame_through_a_session():
     for buf in sent:
         frames += AudioRecorder._cancel_echo(session, buf)
     recorder._end_echo(session, frames, None)
-    assert frames == sent
+    assert len(frames) == len(sent)
+    assert b"".join(frames) == (bytes(L) + b"".join(sent))[:L * 2 * 4]
     assert AudioRecorder._cancel_echo(None, sent[0]) == [sent[0]]
 
 
@@ -423,3 +427,143 @@ def test_no_output_device_ends_the_thread_and_says_why(monkeypatch):
     source = echo.LoopbackReference(RATE)
     source.thread.join(1.0)
     assert not source.thread.is_alive() and not source.opened.is_set()
+
+
+# ------------------------------------------- headphone bleed of a voice
+# "It still just spits out exactly what's bleeding from the headphones into
+# the mic." A podcast in the headphones, loud enough to leak, through a
+# wired output's delay and through Bluetooth's; nobody speaking, then a
+# whisper over it.
+def _talker(n, rng, amp=6000):
+    """Speech-like: a voiced, gliding pitch, syllables and pauses between
+    words - the start-stop signal that held the filter back."""
+    t = np.arange(n) / RATE
+    syllables = np.clip(np.sin(2 * np.pi * 4 * t + rng.uniform(0, 6)), 0, None) ** 1.5
+    words = np.sin(2 * np.pi * 0.35 * t + rng.uniform(0, 6)) > -0.4
+    phase = 2 * np.pi * np.cumsum(120 * (1 + 0.1 * np.sin(2 * np.pi * 0.7 * t))) / RATE
+    voiced = sum(np.sin(h * phase) / h for h in range(1, 25))
+    voiced += 0.3 * np.convolve(rng.standard_normal(n), np.ones(4) / 4, "same")
+    x = np.convolve(voiced, np.hanning(9), "same") * syllables * words
+    return x / np.abs(x).max() * amp
+
+
+def _bleed(delay_ms, seconds, whisper_from, seed=0):
+    rng = np.random.default_rng(seed)
+    n = RATE * seconds
+    played = _talker(n, rng)
+    path = rng.standard_normal(300) * np.exp(-np.arange(300) / 40)
+    path *= 0.6 / np.abs(path).sum()
+    leaked = np.convolve(np.concatenate(
+        [np.zeros(int(RATE * delay_ms / 1000)), played]), path)[:n]
+    near = _whisper(n, rng)
+    near[:RATE * whisper_from] = 0
+    room = rng.standard_normal(n) * 4
+    return played, leaked, near, leaked + near + room, room
+
+
+def _through_a_session(played, mic, session=None, seed=3):
+    """Real time: reference packets every 10ms, microphone frames every
+    30ms, each arriving a little late. The output, put back in step (the
+    residual suppressor hands it back half a frame late)."""
+    rng = np.random.default_rng(seed)
+    source = _FakeSource()
+    session = session or EchoSession(source, RATE, L)
+    session.source = source
+    session.ring = source.ring
+    t0 = source.ring.t0
+    out, sent, chunk = [], 0, RATE // 100
+    for k in range(len(mic) // L):
+        while (sent + chunk) / RATE <= (k + 1) * L / RATE:
+            source.ring.write(played[sent:sent + chunk],
+                              t0 + (sent + chunk) / RATE + rng.uniform(0, 0.003))
+            sent += chunk
+        pcm = np.clip(mic[k * L:(k + 1) * L], -32768, 32767).astype("<i2")
+        out += session.feed(pcm.tobytes(),
+                            t0 + (k + 1) * L / RATE + rng.uniform(0.001, 0.008))
+    out += session.flush()
+    got = np.frombuffer(b"".join(out), dtype="<i2").astype(float)[L // 2:]
+    return np.concatenate([got, np.zeros(len(mic) - len(got))]), session
+
+
+@pytest.mark.parametrize("delay_ms", [40, 200, 450, 650])
+def test_a_voice_bleeding_from_the_headphones_is_taken_down_to_the_room(
+        delay_ms):
+    """The filter alone left a podcast 1-12dB down - still words, which
+    Boost voice levelled back up and Whisper wrote down. Past 360ms it could
+    not reach the echo at all. Found by its delay and suppressed where it is
+    still the podcast, nothing is left above the room."""
+    played, leaked, near, mic, room = _bleed(delay_ms, 9, whisper_from=9)
+    got, session = _through_a_session(played, mic)
+    assert session.delays.delay == pytest.approx(delay_ms * RATE / 1000,
+                                                 abs=RATE * 0.004)
+    settled = slice(RATE * 3, RATE * 9)
+    to_room = 10 * np.log10(np.mean(mic[settled] ** 2) / np.mean(room[settled] ** 2))
+    assert _db(mic[settled], got[settled]) >= to_room - 2
+
+
+@pytest.mark.parametrize("delay_ms", [40, 450])
+def test_a_whisper_over_the_bleed_is_kept_and_the_bleed_is_not(delay_ms):
+    played, leaked, near, mic, room = _bleed(delay_ms, 12, whisper_from=6)
+    got, _ = _through_a_session(played, mic)
+    speech = slice(RATE * 7, RATE * 12)
+    # The whisper loses under 2dB ...
+    kept = np.dot(got[speech], near[speech]) / np.dot(near[speech], near[speech])
+    assert kept >= 10 ** (-2 / 20)
+    # ... and what was 4dB under it is now more than 8dB under it.
+    left = got[speech] - near[speech] - room[speech]
+    assert _db(near[speech], left) >= 8
+    assert _db(near[speech], leaked[speech]) < 5
+
+
+def test_the_delay_is_remembered_for_the_next_dictation():
+    played, _, _, mic, _ = _bleed(450, 6, whisper_from=6)
+    _, first = _through_a_session(played, mic)
+    first.close()
+    nxt = EchoSession(_FakeSource(), RATE, L)
+    assert nxt.warm and nxt.delays.delay == first.delays.delay
+    assert nxt.bulk == first.bulk > 0
+
+
+def test_the_delay_is_not_invented_from_unrelated_sound():
+    """A microphone that hears something else entirely: no delay."""
+    rng = np.random.default_rng(5)
+    est = echo.DelayEstimator(RATE)
+    for _ in range(3):
+        est.push(rng.standard_normal(est.window) * 300)
+        est.estimate(_talker(est.window + est.max_lag, rng))
+    assert est.delay is None
+
+
+def test_the_suppressor_changes_nothing_where_nothing_plays():
+    rng = np.random.default_rng(6)
+    s = echo.ResidualSuppressor(L)
+    voice = _whisper(RATE * 2, rng)
+    out = np.concatenate([s.process(voice[i:i + L], voice[i:i + L], None)
+                          for i in range(0, len(voice) - L + 1, L)])
+    assert np.allclose(out[L // 2:], voice[:len(out) - L // 2], atol=1e-6)
+
+
+def test_the_suppressor_keeps_a_voice_the_playback_has_nothing_to_do_with():
+    """Music plays, none of it reaches the microphone (closed headphones),
+    and a whisper comes through as it was."""
+    rng = np.random.default_rng(7)
+    s = echo.ResidualSuppressor(L)
+    voice = _whisper(RATE * 3, rng)
+    music = _music(RATE * 3, rng)
+    out = np.concatenate([
+        s.process(voice[i:i + L], voice[i:i + L], None, music[i:i + L])
+        for i in range(0, len(voice) - L + 1, L)])
+    tail = slice(RATE, len(out))
+    ref = voice[:len(out) - L // 2][RATE - L // 2:]
+    assert _db(ref, out[tail][:len(ref)]) <= 1.0
+
+
+def test_a_moved_reference_moves_the_filter_with_it():
+    c = Canceller(L)
+    c.W[3] = 1.0
+    c.Wf[3] = 2.0
+    c.shift(2)
+    assert c.W[1].real.max() == 1.0 and c.Wf[1].real.max() == 2.0
+    assert not c.W[3].any() and not c.W[-2:].any()
+    c.shift(-1)
+    assert c.W[2].real.max() == 1.0 and not c.W[0].any()

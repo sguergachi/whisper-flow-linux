@@ -3,7 +3,8 @@
 The COM calls themselves run only on Windows (the last tests here, on the
 Windows CI job). What runs everywhere is the deciding: when the recorder
 asks Windows to cancel echo, what it does when Windows cannot, and that
-the app's own canceller stands down when Windows has done the job.
+the app's own canceller still runs behind Windows' - a microphone whose
+cancelling did nothing let a headset's bleed straight through.
 """
 
 import sys
@@ -68,8 +69,12 @@ def test_on_windows_the_microphone_opens_as_a_call(recorder, monkeypatch):
     # Windows converts to the recorder's rate: nothing left to resample.
     assert recorder._capture_rate == 16000 and recorder._capture_channels == 1
     recorder.pa.open.assert_not_called()
-    # And the app's own canceller stands down for it.
-    assert recorder._start_echo(480, stream) is None
+    # And the app's own canceller still runs behind it: Windows saying it
+    # cancels is not Windows cancelling.
+    started = []
+    monkeypatch.setattr(audio_module.echo, "start",
+                        lambda config, chunk: started.append(chunk) or "session")
+    assert recorder._start_echo(480, stream) == "session"
 
 
 def test_priming_asks_for_it_unstarted(recorder, monkeypatch):

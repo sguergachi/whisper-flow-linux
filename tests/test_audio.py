@@ -180,8 +180,8 @@ def test_windows_cancelling_is_accounted_for_once_per_recording(
         recorder._write_level(str(path), _frame_at(100), 1000.0)
     recorder._write_level(str(path), _frame_at(100), UNMEASURED)
     recorder._close_echo(None)
-    line = [x for x in said if x.startswith("[ECHO] Windows")]
-    assert len(line) == 1 and "took out 20.0dB over 4 frames" in line[0]
+    line = [x for x in said if x.startswith("[ECHO] in all")]
+    assert len(line) == 1 and "20.0dB taken out over 4 frames" in line[0]
     recorder._close_echo(None)                  # said once, not again
     assert len([x for x in said if x.startswith("[ECHO]")]) == 1
 
@@ -221,6 +221,8 @@ def test_the_level_before_cancelling_comes_from_whichever_canceller_runs():
     windows = SimpleNamespace(native_aec=True, raw_rms=640.0)
     assert before(None, windows) == 640.0
     assert before(None, SimpleNamespace(native_aec=True)) == UNMEASURED
+    # Both running: before both, from the meter beside Windows' call.
+    assert before(SimpleNamespace(in_rms=300.0), windows) == 640.0
     # PortAudio, nothing cancelling: no second file at all.
     assert before(None, Mock()) is None
 

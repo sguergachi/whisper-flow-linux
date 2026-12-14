@@ -350,10 +350,18 @@ def window_process_name(hwnd: int) -> str:
         pid = wintypes.DWORD()
         _user32.GetWindowThreadProcessId(wintypes.HWND(hwnd),
                                          ctypes.byref(pid))
-        if not pid.value:
-            return ""
+        return process_name(pid.value)
+    except Exception:
+        return ""
+
+
+def process_name(pid: int) -> str:
+    """Lowercased executable name of a process, "" if unknown."""
+    if not pid:
+        return ""
+    try:
         handle = _kernel32.OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+            PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return ""
         try:
@@ -651,10 +659,31 @@ def capture_target() -> tuple[int, int] | None:
     field = None
     try:
         from . import uia_win
-        field = uia_win.FieldCapture()
+        field = uia_win.FieldCapture(reject=_not_the_users_field)
     except Exception as e:
         log(f"[WIN] could not start reading the focused field: {e}")
     return Target(window, focused_control() or window, field)
+
+
+def _not_the_users_field(pid: int) -> bool:
+    """Whether a focused element read at the press belongs to us or the
+    shell rather than to where the user was typing.
+
+    The read runs in the background and the first one can take a while
+    (UI Automation starting, a browser building its accessibility tree);
+    our own pill, or the Start menu, can have the focus by the time it
+    answers, and locking on to that would send the words there. Our own
+    executable covers the pill, which runs as a child of the same
+    interpreter.
+    """
+    import os
+    import sys
+
+    if not pid or pid == os.getpid():
+        return True
+    name = process_name(pid)
+    own = os.path.basename(sys.executable or "").lower()
+    return name in START_MENU_PROCESSES or bool(own and name == own)
 
 
 def release_target(target) -> None:

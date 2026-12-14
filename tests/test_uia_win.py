@@ -83,3 +83,21 @@ def test_reading_the_focus_never_raises():
     if field is not None:
         assert uia_win.is_focused(field, timeout=10) in (True, False, None)
         uia_win.release(field)
+
+
+def test_a_field_read_after_the_pill_took_the_focus_is_not_locked_on(monkeypatch):
+    """The read is in the background; by the time it answers, our pill or
+    the Start menu may have the focus. Locking on to that sent the words
+    there."""
+    released = []
+    monkeypatch.setattr(uia_win, "focused_field",
+                        lambda timeout=1.5: uia_win.Field(5, "pill", pid=42))
+    monkeypatch.setattr(uia_win, "release", released.append)
+    capture = uia_win.FieldCapture(reject=lambda pid: pid == 42)
+    assert capture.field(timeout=2) is None
+    assert released and released[0].describe == "pill"
+
+    monkeypatch.setattr(uia_win, "focused_field",
+                        lambda timeout=1.5: uia_win.Field(6, "box", pid=7))
+    capture = uia_win.FieldCapture(reject=lambda pid: pid == 42)
+    assert capture.field(timeout=2).describe == "box"

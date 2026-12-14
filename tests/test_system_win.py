@@ -1579,3 +1579,17 @@ def test_a_new_dictation_lets_go_of_the_last_field(system_win):
     system_win.release_target(system_win.Target(1, 1, capture))
     assert capture.released
     system_win.release_target((1, 1))                # a plain pair: nothing
+
+
+def test_our_own_pill_and_the_shell_are_never_the_users_field(system_win, monkeypatch):
+    import os
+    import sys as _sys
+
+    own = os.path.basename(_sys.executable).lower()
+    names = {1: "chrome.exe", 2: "startmenuexperiencehost.exe", 3: own}
+    monkeypatch.setattr(system_win, "process_name", lambda pid: names.get(pid, ""))
+    assert system_win._not_the_users_field(1) is False
+    assert system_win._not_the_users_field(2) is True
+    assert system_win._not_the_users_field(3) is True
+    assert system_win._not_the_users_field(os.getpid()) is True
+    assert system_win._not_the_users_field(0) is True

@@ -51,9 +51,10 @@ FOCUS_SETTLE_S = 0.3
 class Field:
     """A UIA element, held (AddRef'd) until released on the worker."""
 
-    def __init__(self, pointer: int, describe: str = ""):
+    def __init__(self, pointer: int, describe: str = "", pid: int = 0):
         self.pointer = pointer
         self.describe = describe
+        self.pid = pid
 
     def __repr__(self):
         return f"Field({self.describe or hex(self.pointer)})"
@@ -223,7 +224,13 @@ def focused_field(timeout: float = CALL_TIMEOUT_S) -> Field | None:
     say. Never raises."""
     def job(automation):
         pointer = _focused(automation)
-        return Field(pointer, _describe(pointer)) if pointer else None
+        if not pointer:
+            return None
+        try:
+            pid = _int_property(pointer, PROCESS_ID)
+        except Exception:
+            pid = 0
+        return Field(pointer, _describe(pointer), pid)
     try:
         return _get_worker().call(job, timeout)
     except Exception as e:
@@ -300,17 +307,29 @@ class FieldCapture:
     milliseconds this takes.
     """
 
-    def __init__(self):
+    def __init__(self, reject=None):
         self._done = threading.Event()
         self._field = None
+        self._reject = reject
         threading.Thread(target=self._read, daemon=True,
                          name="uia-capture").start()
 
     def _read(self):
         try:
-            self._field = focused_field()
-            if self._field is not None:
-                log(f"[UIA] locked on to {self._field.describe}")
+            field = focused_field()
+            if field is not None and self._reject is not None:
+                try:
+                    refused = self._reject(field.pid)
+                except Exception:
+                    refused = False
+                if refused:
+                    log(f"[UIA] the focus had moved to {field.describe} "
+                        f"before it was read; not locking on to it")
+                    release(field)
+                    field = None
+            self._field = field
+            if field is not None:
+                log(f"[UIA] locked on to {field.describe}")
         finally:
             self._done.set()
 

@@ -183,13 +183,20 @@ def test_the_window_icon_is_cheaper_than_the_full_set(tmp_path):
     # of these and would land entirely on whichever runs first.
     icon.write_ico(str(tmp_path / "warm.ico"), sizes=(16,))
 
-    started = time.perf_counter()
-    icon.write_ico(str(tmp_path / "window.ico"), sizes=icon.WINDOW_ICO_SIZES)
-    window = time.perf_counter() - started
+    # The best of five each, interleaved. One timing of each was a coin
+    # toss on a shared CI runner: a single scheduler pause landing in the
+    # window icon's write made it 61ms against 71ms and failed the build.
+    # The fastest run is the cost of the work; the rest is the machine.
+    window = everything = float("inf")
+    for _ in range(5):
+        started = time.perf_counter()
+        icon.write_ico(str(tmp_path / "window.ico"),
+                       sizes=icon.WINDOW_ICO_SIZES)
+        window = min(window, time.perf_counter() - started)
 
-    started = time.perf_counter()
-    icon.write_ico(str(tmp_path / "app.ico"))
-    everything = time.perf_counter() - started
+        started = time.perf_counter()
+        icon.write_ico(str(tmp_path / "app.ico"))
+        everything = min(everything, time.perf_counter() - started)
 
     assert window < everything / 2, (
         f"the window icon costs {window*1000:.0f}ms against "

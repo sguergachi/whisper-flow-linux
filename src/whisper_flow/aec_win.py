@@ -69,6 +69,13 @@ EFFECT_NAMES = {AEC_EFFECT: "echo cancelling", NS_EFFECT: "noise suppression",
 LEVELLERS = (NS_EFFECT, AGC_EFFECT, DNS_EFFECT, DRC_EFFECT)
 SUPPRESSORS = (NS_EFFECT, DNS_EFFECT)
 PKEY_FRIENDLY_NAME = ("{A45C254E-DF1C-4EFD-8020-67D146A850E0}", 14)
+# What a microphone is, rather than what it is called: the endpoint's first
+# connector leads to the device node that drives it, whose instance ID names
+# the bus it hangs off - BTHENUM\ for Bluetooth, BTHHFENUM\ for its
+# hands-free audio, BTHLE... for LE Audio; USB\, HDAUDIO\ and the rest are
+# not. Chromium's GetAudioControllerID walks the same way.
+IID_DEVICE_TOPOLOGY = "{2A07407E-6497-4A18-9787-32F79BD0D98F}"
+PKEY_DEVICE_INSTANCE_ID = ("{78C34FC8-104A-4ACA-9EA4-524D52996E57}", 256)
 
 E_RENDER, E_CAPTURE = 0, 1
 E_CONSOLE = 0
@@ -173,13 +180,18 @@ def _service(client, iid: str):
 
 # ----------------------------------------------------------------- endpoints
 def _friendly_name(device) -> str:
+    return _string_property(device, PKEY_FRIENDLY_NAME)
+
+
+def _string_property(device, pkey) -> str:
+    """A text property of an IMMDevice, or "" where it is not text."""
     store = ctypes.c_void_p()
     _call(device, 4, [ctypes.c_ulong, ctypes.POINTER(ctypes.c_void_p)],
           0, ctypes.byref(store), what="OpenPropertyStore")   # STGM_READ
     try:
         key = (ctypes.c_byte * 20)()
-        ctypes.memmove(key, _guid(PKEY_FRIENDLY_NAME[0]), 16)
-        ctypes.c_uint32.from_buffer(key, 16).value = PKEY_FRIENDLY_NAME[1]
+        ctypes.memmove(key, _guid(pkey[0]), 16)
+        ctypes.c_uint32.from_buffer(key, 16).value = pkey[1]
         value = (ctypes.c_byte * 24)()                      # PROPVARIANT
         _call(store, 5, [ctypes.c_void_p, ctypes.c_void_p],
               ctypes.byref(key), ctypes.byref(value), what="GetValue")
@@ -192,6 +204,66 @@ def _friendly_name(device) -> str:
             ctypes.windll.ole32.PropVariantClear(ctypes.byref(value))
     finally:
         _release(store)
+
+
+def is_bluetooth_instance(instance_id: str) -> bool:
+    """Whether a device node's instance ID is on a Bluetooth bus."""
+    return (instance_id or "").upper().startswith("BTH")
+
+
+def _controller_instance(enumerator, device) -> str:
+    """The instance ID of the device node behind an endpoint."""
+    topology, connector, node = (ctypes.c_void_p(), ctypes.c_void_p(),
+                                 ctypes.c_void_p())
+    connected = ctypes.c_void_p()
+    try:
+        _call(device, 3, [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p,
+                          ctypes.POINTER(ctypes.c_void_p)],
+              ctypes.byref(_guid(IID_DEVICE_TOPOLOGY)), CLSCTX_ALL, None,
+              ctypes.byref(topology), what="Activate(IDeviceTopology)")
+        _call(topology, 4, [ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p)],
+              0, ctypes.byref(connector), what="GetConnector")
+        _call(connector, 10, [ctypes.POINTER(ctypes.c_void_p)],
+              ctypes.byref(connected), what="GetDeviceIdConnectedTo")
+        node_id = ctypes.wstring_at(connected.value) if connected.value else ""
+        if not node_id:
+            return ""
+        _call(enumerator, 5, [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_void_p)],
+              node_id, ctypes.byref(node), what="GetDevice")
+        return _string_property(node, PKEY_DEVICE_INSTANCE_ID)
+    finally:
+        if connected.value:
+            ctypes.windll.ole32.CoTaskMemFree(connected)
+        for obj in (node, connector, topology):
+            _release(obj)
+
+
+def capture_is_bluetooth(wanted: str | None, same) -> bool | None:
+    """Whether the chosen capture endpoint (None: the default) is a
+    Bluetooth device, by the bus it is on rather than by its name. None when
+    Windows cannot say. Never raises."""
+    was_ready = getattr(_local, "ready", False)
+    enumerator, device = ctypes.c_void_p(), None
+    try:
+        _co_init()
+        hr = ctypes.windll.ole32.CoCreateInstance(
+            ctypes.byref(_guid(CLSID_ENUMERATOR)), None, CLSCTX_ALL,
+            ctypes.byref(_guid(IID_ENUMERATOR)), ctypes.byref(enumerator))
+        if hr < 0:
+            raise OSError(f"CoCreateInstance failed: 0x{hr & 0xFFFFFFFF:08X}")
+        device = _open_device(enumerator, wanted, same)
+        instance = _controller_instance(enumerator, device)
+        if not instance:
+            return None
+        return is_bluetooth_instance(instance)
+    except Exception as e:
+        log(f"[AUDIO] could not tell what bus {wanted or 'the default'} "
+            f"is on: {e}")
+        return None
+    finally:
+        _release(device)
+        _release(enumerator)
+        _co_release_if_borrowed(was_ready)
 
 
 def match_endpoint(names: list[str], wanted: str | None, same) -> int | None:

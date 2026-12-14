@@ -47,13 +47,76 @@ def test_a_bluetooth_headset_microphone_is_never_held(monkeypatch):
 
 
 def test_a_wired_or_usb_microphone_is_held_as_before(monkeypatch):
+    from whisper_flow import aec_win
     monkeypatch.setattr(audio_module.sys, "platform", "win32")
+    monkeypatch.setattr(aec_win, "capture_is_bluetooth", lambda *a: False)
     for name in ("Microphone (USB Audio Device)", "Headset Microphone (Jabra Evolve 40)",
                  "Microphone Array (Realtek(R) Audio)"):
         rec = _recorder(name)
         stream = Stream()
         rec._store_warm_locked(stream, 480, (1, name))
         assert rec._warm_stream is stream and not stream.closed, name
+
+
+def test_a_bluetooth_microphone_with_a_plain_name_is_not_held(monkeypatch):
+    """Windows 11 gives a Bluetooth headset one endpoint for both profiles,
+    named plainly: "Headset (WH-1000XM4)". The bus it is on says what the
+    name does not - and is asked once, not on every dictation."""
+    from whisper_flow import aec_win
+    monkeypatch.setattr(audio_module.sys, "platform", "win32")
+    asked = []
+
+    def on_bluetooth(wanted, same):
+        asked.append(wanted)
+        return True
+
+    monkeypatch.setattr(aec_win, "capture_is_bluetooth", on_bluetooth)
+    name = "Headset (WH-1000XM4)"
+    rec = _recorder(name)
+    for _ in range(2):
+        stream = Stream()
+        rec._store_warm_locked(stream, 480, (3, name))
+        assert rec._warm_stream is None and stream.closed
+    assert asked == [name]
+
+
+def test_the_default_microphone_is_asked_about_as_the_default(monkeypatch):
+    from whisper_flow import aec_win
+    monkeypatch.setattr(audio_module.sys, "platform", "win32")
+    asked = []
+    monkeypatch.setattr(aec_win, "capture_is_bluetooth",
+                        lambda wanted, same: asked.append(wanted) or False)
+    rec = _recorder("Microphone (USB Audio Device)")
+    held = Stream()
+    rec._store_warm_locked(held, 480, (None, "default"))
+    assert rec._warm_stream is held
+    assert asked == [None]
+
+
+def test_a_bus_that_cannot_be_read_leaves_the_microphone_held(monkeypatch):
+    from whisper_flow import aec_win
+    monkeypatch.setattr(audio_module.sys, "platform", "win32")
+
+    def broken(*a):
+        raise OSError("no topology")
+
+    monkeypatch.setattr(aec_win, "capture_is_bluetooth", broken)
+    rec = _recorder("Microphone (USB Audio Device)")
+    held = Stream()
+    rec._store_warm_locked(held, 480, (1, "Microphone (USB Audio Device)"))
+    assert rec._warm_stream is held
+
+
+def test_the_bus_is_read_from_the_instance_id():
+    from whisper_flow import aec_win
+    for bluetooth in (r"BTHENUM\{0000111e-0000-1000-8000-00805f9b34fb}_VID&0001",
+                      r"BTHHFENUM\BthHFPAudio\8&2a3c1b0e&0&97",
+                      r"BTHLEDEVICE\{0000184e-0000-1000-8000-00805f9b34fb}",
+                      r"bthenum\lowercase"):
+        assert aec_win.is_bluetooth_instance(bluetooth), bluetooth
+    for wired in (r"USB\VID_046D&PID_0A87&MI_00\7&1f2", r"HDAUDIO\FUNC_01&VEN_10EC",
+                  r"INTELAUDIO\CTLR_DEV_A0C8", r"SWD\MMDEVAPI\{0.0.1.00000000}", ""):
+        assert not aec_win.is_bluetooth_instance(wired), wired
 
 
 def test_a_meeting_makes_the_recorder_let_go_until_it_ends(monkeypatch):

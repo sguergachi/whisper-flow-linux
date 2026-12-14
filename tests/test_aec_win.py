@@ -386,3 +386,14 @@ def test_the_default_microphone_without_it_is_asked_again_later(
     now[0] += audio_module.NATIVE_ECHO_DEFAULT_RETRY_S + 1
     recorder._open_fresh_stream(480)
     assert len(asked) == 2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="WASAPI is Windows'")
+def test_the_bus_question_is_answered_or_declined_on_this_machine():
+    """The CI runner may have no microphone: then None, never an exception.
+    Where it has one, the COM walk to its device node runs for real."""
+    answer = aec_win.capture_is_bluetooth(None, lambda a, b: a == b)
+    assert answer in (True, False, None)
+    # And for a name nothing is called: declined, not raised.
+    assert aec_win.capture_is_bluetooth("no such microphone",
+                                        lambda a, b: a == b) is None

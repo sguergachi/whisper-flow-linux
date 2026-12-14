@@ -1,6 +1,7 @@
 """Unit tests for the WhisperFlow application class."""
 
 import tempfile
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
@@ -1002,3 +1003,43 @@ def test_the_words_are_not_held_up_by_the_debug_capture(monkeypatch, tmp_path):
     landed.set()
     audio_debug.wait_for_capture(5)
     assert finalized and finalized[0]["transcript"] == "Twenty-four characters!!"
+
+
+def test_a_boost_that_heard_nothing_is_not_run_twice(tmp_path):
+    """With Boost voice off the file handed in is the raw capture trimmed:
+    boosting it after the raw capture's own boost came back blank was the
+    same audio decoded again, a whole extra pass before giving up."""
+    import wave
+
+    import numpy as np
+
+    from whisper_flow import app as app_module
+
+    rng = np.random.default_rng(4)
+    quiet = (rng.normal(0, 1, 32000) * 300).astype(np.int16)
+    last = tmp_path / "audio-debug" / "last"
+    last.mkdir(parents=True)
+    audio = tmp_path / "audio_file.wav"
+    for path in (audio, last / "sent.wav", last / "raw_untrimmed.wav"):
+        with wave.open(str(path), "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(16000)
+            f.writeframes(quiet.tobytes())
+
+    passes = []
+
+    class Service:
+        def transcribe_audio(self, path, **kw):
+            passes.append(Path(path).name)
+            return None
+
+    flow = app_module.WhisperFlow.__new__(app_module.WhisperFlow)
+    flow.config = Mock(config_dir=tmp_path, smart_voice_amplification=False)
+    flow.transcription_service = Service()
+    flow._retry_cafe_rescue = lambda p: None
+    flow._retry_steered_under_music = lambda p, t: None
+    flow._finalize_audio_debug = lambda **kw: None
+
+    assert flow._transcribe_allowing_for_a_whisper(str(audio)) is None
+    assert passes == ["audio_file.wav", "audio_file.wav.boosted.wav"]

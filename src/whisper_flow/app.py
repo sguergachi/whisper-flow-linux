@@ -77,6 +77,7 @@ class WhisperFlow:
         Retries cost one extra pass each and only run on the closing
         transcription.
         """
+        self._raw_boost_tried = False
         text = self.transcription_service.transcribe_audio(audio_file)
         if text:
             # A confident transcript is not proof it is the speech: under a
@@ -120,7 +121,12 @@ class WhisperFlow:
         boost_gain = None
         boost_text = None
         louder = f"{audio_file}.louder.wav"
-        gain = boost_wav(audio_file, louder)
+        # Once the raw capture has been boosted and heard nothing, boosting
+        # this file is the same audio again: with Boost voice off it is the
+        # raw capture trimmed, and with it on it is already at full level, so
+        # boost_wav declines. Only a raw boost that never ran leaves it to do.
+        gain = (None if getattr(self, "_raw_boost_tried", False)
+                else boost_wav(audio_file, louder))
         if gain:
             try:
                 boost_text = self.transcription_service.transcribe_audio(louder)
@@ -215,6 +221,7 @@ class WhisperFlow:
                 gain = boost_wav(clean_path, louder)
                 if not gain:
                     return None
+                self._raw_boost_tried = True
                 text = self.transcription_service.transcribe_audio(louder)
                 self._copy_debug_wav(louder, "boosted.wav")
                 if text:

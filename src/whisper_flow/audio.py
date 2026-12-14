@@ -95,8 +95,12 @@ HOT_MIC_ANYWHERE = False
 # A Bluetooth headset's microphone is never held. Windows switches the headset
 # into its hands-free profile - mono, call quality - while any app has that
 # microphone open, so holding it between dictations would leave music and
-# meeting audio at call quality the whole time. Windows names those endpoints
-# "Headset (... Hands-Free AG Audio)"; a wired or USB headset is held as usual.
+# meeting audio at call quality the whole time. Windows 10 names those
+# endpoints "Headset (... Hands-Free AG Audio)"; Windows 11 gives a headset
+# one plain "Headset (WH-1000XM4)" endpoint for both profiles, and a user can
+# rename either. So the name is the quick answer and the bus the device is
+# on (aec_win.capture_is_bluetooth) the sure one. A wired or USB headset is
+# held as usual.
 _BLUETOOTH_MIC = re.compile(r"hands-?free|bluetooth|\bAG Audio\b", re.IGNORECASE)
 
 # When a microphone's own echo cancelling could not be opened, how long
@@ -1566,7 +1570,7 @@ class AudioRecorder:
         if getattr(self, "_yielded", False):
             return False
         name = self._device_label(device)
-        if _BLUETOOTH_MIC.search(name):
+        if self._is_bluetooth(device, name):
             if not getattr(self, "_bluetooth_noted", False):
                 self._bluetooth_noted = True
                 log(f"[AUDIO] {name} is a Bluetooth headset microphone; not "
@@ -1574,6 +1578,27 @@ class AudioRecorder:
                     f"headset in hands-free mode)")
             return False
         return True
+
+    def _is_bluetooth(self, device, name: str) -> bool:
+        """Whether `device` is a Bluetooth microphone: by its name, or on
+        Windows by the bus it is on. Asked once per name; Windows' answer
+        takes a few COM calls and does not change for a device."""
+        if _BLUETOOTH_MIC.search(name):
+            return True
+        if sys.platform != "win32":
+            return False
+        known = self.__dict__.setdefault("_bluetooth_by_name", {})
+        if name not in known:
+            index = device[0] if isinstance(device, tuple) else device
+            try:
+                from . import aec_win
+                found = aec_win.capture_is_bluetooth(
+                    name if index is not None else None, _same_device)
+            except Exception as e:
+                log(f"[AUDIO] could not check whether {name} is Bluetooth: {e}")
+                found = None
+            known[name] = found is True
+        return known[name]
 
     def yield_microphone(self) -> None:
         """Let go of the held stream while another app uses the microphone.

@@ -85,14 +85,65 @@ def test_cohere_transcribe_2_is_recommended_wherever_its_worker_is(monkeypatch):
     assert recommended_model("cuda12", parakeet=True, cohere=True) == c
     # No worker for it: the tiers it would have replaced.
     assert recommended_model("cuda12", parakeet=True) == "ggml-large-v3-turbo"
-    # Too few cores, too little memory, or no room right now: step down.
+    # Too few cores, too little memory, or no room right now: step down -
+    # to its Nano, the next most accurate, rather than past it.
+    nano = backend_module.COHERE_NANO_MODEL
     _machine(monkeypatch, 2, 16)
-    assert recommended_model("cpu", cohere=True) == "ggml-tiny.en-q8_0"
+    assert recommended_model("cpu", cohere=True) == nano
     _machine(monkeypatch, 8, 4)
-    assert recommended_model("cpu", parakeet=True, cohere=True) != c
+    assert recommended_model("cpu", parakeet=True, cohere=True) == nano
     _machine(monkeypatch, 8, 16, free=2.0)          # 1.6GB x 1.5 headroom
+    assert recommended_model("cpu", parakeet=True, cohere=True) == nano
+
+
+def test_less_to_spare_recommends_a_lighter_model_that_is_still_accurate(
+        monkeypatch):
+    """Lots free: Cohere 2. Less: its Nano, ahead of turbo and Parakeet,
+    which it beats on accuracy at half their memory. Too little even for
+    the Nano, or one core: what fits, the Whisper tiers."""
+    c, nano = backend_module.COHERE_MODEL, backend_module.COHERE_NANO_MODEL
+    for free, wanted in ((16.0, c), (2.5, c), (2.3, nano), (1.2, nano)):
+        _machine(monkeypatch, 8, 16, free=free)
+        assert recommended_model("cuda12", parakeet=True, cohere=True) == \
+            wanted, free
+    _machine(monkeypatch, 8, 16, free=1.0)          # 0.75GB x 1.5 headroom
+    assert recommended_model("cuda12", parakeet=True, cohere=True) == \
+        "ggml-large-v3-turbo"
     assert recommended_model("cpu", parakeet=True, cohere=True) == \
-        backend_module.PARAKEET_MODEL
+        "ggml-small.en-q8_0"
+    _machine(monkeypatch, 1, 16)
+    assert recommended_model("cpu", cohere=True) == "ggml-tiny.en-q8_0"
+    _machine(monkeypatch, 8, 3)
+    assert recommended_model("cpu", cohere=True) == "ggml-tiny.en-q8_0"
+
+
+def test_the_running_models_memory_counts_as_free(monkeypatch):
+    """Free memory is read with the app's model loaded; switching hands it
+    back. Cohere 2 running in 1.6GB on a machine with 1.5GB left is a
+    machine with room for Cohere 2."""
+    c = backend_module.COHERE_MODEL
+    _machine(monkeypatch, 8, 16, free=1.5)
+    assert recommended_model("cpu", cohere=True) != c
+    assert recommended_model("cpu", cohere=True, held_gb=1.59) == c
+    # Free memory it will not report stays "will not say", not 1.59GB.
+    _machine(monkeypatch, 8, 16, free=0.0)
+    monkeypatch.setattr(backend_module, "available_ram_gb", lambda: 0.0)
+    assert recommended_model("cpu", cohere=True, held_gb=1.59) == c
+
+
+def test_the_inventory_credits_the_running_models_memory(monkeypatch,
+                                                         tmp_path):
+    from whisper_flow import restart
+    from whisper_flow.backend import LocalBackend
+    c = backend_module.COHERE_MODEL
+    on_gpu = {c: False}
+    monkeypatch.setattr(restart, "daemon_pid", lambda: 4242)
+    assert LocalBackend._memory_held_gb(c, on_gpu) == 1.59
+    assert LocalBackend._memory_held_gb(c, {c: True}) == 0.56
+    assert LocalBackend._memory_held_gb("hand-placed", on_gpu) == 0.0
+    assert LocalBackend._memory_held_gb(None, on_gpu) == 0.0
+    monkeypatch.setattr(restart, "daemon_pid", lambda: None)
+    assert LocalBackend._memory_held_gb(c, on_gpu) == 0.0
 
 
 def test_a_busy_machine_steps_down_to_what_fits_in_free_memory(monkeypatch):

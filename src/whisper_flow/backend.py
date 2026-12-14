@@ -757,14 +757,24 @@ def _fits_now(model: str, available_gb: float) -> bool:
 
 
 def recommended_model(accelerator: str, parakeet: bool = False,
-                      cohere: bool = False) -> str:
+                      cohere: bool = False, held_gb: float = 0.0) -> str:
     """The best model this machine can run now without falling behind speech.
+
+    The most accurate model the machine has room for, so a machine with a
+    lot to spare is offered the best and a busy or modest one the next best
+    that still fits - rather than falling straight to the Whisper tiers.
+    `held_gb` is memory the running app's model holds now: switching models
+    hands it back, so it counts as free.
 
     In order:
       Cohere 2        where its worker is installed (`cohere`): 4+ cores,
                       8GB, and room for it in free memory. The most accurate
                       in the list, and it keeps up on a CPU (eight times
                       speech on six cores), so it comes before the GPU tier.
+      Cohere 2 Nano   the same worker, on 2+ cores and 4GB with room for it
+                      (about 1.1GB free). Next in accuracy - ahead of turbo
+                      and Parakeet - at under half the memory of either,
+                      and twenty times speech on six cores.
       large-v3-turbo  an NVIDIA GPU with GPU_MIN_VRAM_GB of video memory
       Parakeet        where our worker is installed (`parakeet`): 4+ cores,
                       8GB, and room for it in free memory
@@ -779,9 +789,14 @@ def recommended_model(accelerator: str, parakeet: bool = False,
     cores = usable_cores()
     ram = total_ram_gb()
     free = available_ram_gb()
+    if free and held_gb > 0:
+        free += held_gb
     if (cohere and cores >= 4 and (not ram or ram >= 8)
             and _fits_now(COHERE_MODEL, free)):
         return COHERE_MODEL
+    if (cohere and cores >= 2 and (not ram or ram >= 4)
+            and _fits_now(COHERE_NANO_MODEL, free)):
+        return COHERE_NANO_MODEL
 
     if accelerator.startswith("cuda"):
         vram = gpu_vram_gb()
@@ -2125,11 +2140,12 @@ class LocalBackend:
         bundled), whether it is the one in use, and whether it is the one
         this machine would be recommended.
         """
-        recommended = recommended_model(
-            detect_accelerator(), parakeet=self.worker_exe() is not None,
-            cohere=self.worker_exe("cohere") is not None)
         current = self.working_model()
         on_gpu = {name: self.model_on_gpu(name) for name in MODELS}
+        recommended = recommended_model(
+            detect_accelerator(), parakeet=self.worker_exe() is not None,
+            cohere=self.worker_exe("cohere") is not None,
+            held_gb=self._memory_held_gb(current, on_gpu))
 
         def memory(name):
             """(VRAM, RAM) in MB as it would run here; VRAM None on a CPU."""
@@ -2183,6 +2199,26 @@ class LocalBackend:
                 "accelerated": self.model_on_gpu(current),
             })
         return rows
+
+    @staticmethod
+    def _memory_held_gb(current: str | None, on_gpu: dict) -> float:
+        """Main memory the running app's model holds now, in GB.
+
+        Free memory is read with the app running, its model loaded: without
+        this, a machine running Cohere 2 found too little free to recommend
+        it, and recommended a lesser model for the one it already runs.
+        Nothing is held when the app is not running.
+        """
+        if current not in MODELS:
+            return 0.0
+        try:
+            from .restart import daemon_pid
+            if daemon_pid() is None:
+                return 0.0
+        except Exception:
+            return 0.0
+        _, cpu_ram, (_, gpu_ram) = MODELS[current]
+        return (gpu_ram if on_gpu.get(current) else cpu_ram) / 1000
 
     def chosen_model(self) -> str | None:
         """The model last asked for, read from disk rather than from memory.

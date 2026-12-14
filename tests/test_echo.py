@@ -236,13 +236,90 @@ def test_the_resampler_keeps_the_pitch_and_the_rate():
 
 @pytest.mark.skipif(sys.platform != "win32", reason="WASAPI is Windows'")
 def test_the_loopback_starts_or_says_why_not():
-    """A runner may have no output device; then it must fail cleanly, as a
-    RuntimeError the session start turns into 'no echo cancelling'."""
+    """A runner may have no output device; then it must fail cleanly - the
+    thread ends, nothing is left running, the microphone passes through."""
+    source = echo.LoopbackReference(RATE)
     try:
-        source = echo.LoopbackReference(RATE)
-    except RuntimeError:
-        return
-    try:
-        time.sleep(0.2)
+        time.sleep(0.5)
     finally:
         source.close()
+    assert not source.thread.is_alive()
+
+
+def test_talking_over_the_music_does_not_undo_the_cancelling():
+    """The voice drags an adapting filter off the echo path; measured, the
+    leak removed fell from 35dB to 13dB once someone spoke over it. The
+    foreground filter keeps what was learned before the voice came in."""
+    played, leaked, near, mic = _scene(120, seconds=12, whisper_from=6,
+                                       leak=0.3)
+    near_loud = near * 25                      # talking, not whispering
+    mic = mic - near + near_loud
+    out = _run(Canceller(L), mic, played)
+    talk = slice(RATE * 8, RATE * 12)
+    residual = out[talk] - near_loud[talk]
+    assert _db(leaked[talk], residual) >= 15
+
+
+class _SlowLoopback:
+    opened = 0
+
+    def __init__(self):
+        type(self).opened += 1
+        time.sleep(0.3)
+        self.rate = 48000
+
+    def read(self):
+        return None
+
+    def close(self):
+        pass
+
+
+def test_the_loopback_does_not_hold_up_the_microphone(monkeypatch):
+    """The constructor waited up to 2s for the output device after the
+    microphone had started; nothing read the microphone meanwhile."""
+    monkeypatch.setattr(echo, "_WasapiLoopback", _SlowLoopback)
+    started = time.monotonic()
+    source = echo.LoopbackReference(RATE)
+    assert time.monotonic() - started < 0.1
+    assert not source.ring.read(0, 10).any()      # silence: pass-through
+    source.close()
+
+
+def test_an_output_device_that_goes_away_is_opened_again(monkeypatch):
+    class Unplugged:
+        opened = 0
+
+        def __init__(self):
+            type(self).opened += 1
+            self.rate = RATE
+            self.reads = 0
+
+        def read(self):
+            self.reads += 1
+            if type(self).opened == 1 and self.reads > 2:
+                raise OSError("COM method 5 failed: 0x88890004")
+            return np.ones(160)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(echo, "_WasapiLoopback", Unplugged)
+    monkeypatch.setattr(echo.LoopbackReference, "REOPEN_WAIT_S", 0.01)
+    source = echo.LoopbackReference(RATE)
+    deadline = time.monotonic() + 2
+    while Unplugged.opened < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    source.close()
+    assert Unplugged.opened == 2
+    assert not source.thread.is_alive()
+
+
+def test_no_output_device_ends_the_thread_and_says_why(monkeypatch):
+    def none():
+        raise OSError("GetDefaultAudioEndpoint failed: 0x80070490")
+
+    monkeypatch.setattr(echo, "_WasapiLoopback", none)
+    source = echo.LoopbackReference(RATE)
+    source.thread.join(1.0)
+    assert not source.thread.is_alive() and not source.opened.is_set()

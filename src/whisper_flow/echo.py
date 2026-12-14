@@ -134,7 +134,31 @@ class ReferenceRing:
 
 
 class Canceller:
-    """Partitioned-block frequency-domain NLMS: one block per frame."""
+    """Partitioned-block frequency-domain NLMS, one block per frame, in two
+    paths.
+
+    The background filter adapts on every block the reference plays. The
+    foreground filter is the one whose output is used, and it takes the
+    background's weights only once they have proved better - a lower error
+    over consecutive blocks. Talking while something plays is what this is
+    for: the voice drags the adapting filter off the echo path (error
+    clipping slows that but does not stop it; measured, cancelling fell from
+    35dB to 13dB once a voice joined), and in the same blocks the voice
+    raises the background's error as much as the foreground's, so nothing
+    is copied and the foreground goes on cancelling with what it learned
+    before. A background that has wandered far worse than the foreground is
+    put back to it.
+    """
+
+    # The background replaces the foreground when its error energy is under
+    # this fraction of the foreground's for COPY_BLOCKS blocks in a row.
+    COPY_RATIO = 0.85
+    COPY_BLOCKS = 2
+    # It is put back to the foreground when its error is this many times
+    # worse.
+    RESTORE_RATIO = 4.0
+    # Smoothing of the two error energies, per block.
+    ERR_SMOOTH = 0.5
 
     def __init__(self, block: int, partitions: int = PARTITIONS,
                  step: float = STEP):
@@ -144,6 +168,7 @@ class Canceller:
         self.step = step
         bins = block + 1
         self.W = np.zeros((partitions, bins), dtype=np.complex128)
+        self.Wf = np.zeros((partitions, bins), dtype=np.complex128)
         self.X = np.zeros((partitions, bins), dtype=np.complex128)
         self.x_prev = np.zeros(block)
         self.err_scale = np.zeros(bins)
@@ -151,6 +176,9 @@ class Canceller:
         self.delta = self.N * REF_SILENT_RMS ** 2
         self.blocks = 0
         self.resets = 0
+        self.copies = 0
+        self.s_back = self.s_fore = 0.0
+        self.better = 0
 
     def process(self, mic, ref):
         """Mic and reference blocks (float, int16 scale) -> echo removed."""
@@ -161,8 +189,9 @@ class Canceller:
         self.x_prev = x
         self.X = np.roll(self.X, 1, axis=0)
         self.X[0] = Xf
-        y = np.fft.irfft((self.W * self.X).sum(axis=0), self.N)[L:]
-        e = d - y
+        yb = np.fft.irfft((self.W * self.X).sum(axis=0), self.N)[L:]
+        yf = np.fft.irfft((self.Wf * self.X).sum(axis=0), self.N)[L:]
+        eb, e = d - yb, d - yf
 
         mic_energy = float(np.dot(d, d))
         out_energy = float(np.dot(e, e))
@@ -171,29 +200,51 @@ class Canceller:
             # filter (headphones taken off, output switched). Start over
             # rather than make it worse.
             self.W[:] = 0
+            self.Wf[:] = 0
             self.err_scale[:] = 0
+            self.s_back = self.s_fore = 0.0
+            self.better = 0
             self.resets += 1
             return d
 
         self.blocks += 1
+        a = self.ERR_SMOOTH
+        self.s_back = (1 - a) * self.s_back + a * float(np.dot(eb, eb))
+        self.s_fore = (1 - a) * self.s_fore + a * out_energy
         if np.sqrt(np.mean(x * x)) >= REF_SILENT_RMS:
-            Ef = np.fft.rfft(np.concatenate([np.zeros(L), e]))
-            mag = np.abs(Ef)
-            # Clip what the near end adds: an error far past its usual size
-            # is a voice, not a misfit, and must not drag the filter.
-            if self.err_scale.any():
-                limit = CLIP * self.err_scale + 1e-9
-                Ef = np.where(mag > limit, Ef * (limit / (mag + 1e-12)), Ef)
-                self.err_scale = ((1 - SCALE_RATE) * self.err_scale
-                                  + SCALE_RATE * np.minimum(mag, limit))
+            if self.s_back < self.COPY_RATIO * self.s_fore:
+                self.better += 1
+                if self.better >= self.COPY_BLOCKS:
+                    self.Wf[:] = self.W
+                    self.s_fore = self.s_back
+                    self.copies += 1
             else:
-                self.err_scale = mag.copy()
-            norm = (np.abs(self.X) ** 2).sum(axis=0) + self.delta
-            G = np.conj(self.X) * (Ef / norm)
-            g = np.fft.irfft(G, self.N, axis=1)
-            g[:, L:] = 0.0        # the gradient constraint: linear, not circular
-            self.W += self.step * np.fft.rfft(g, axis=1)
+                self.better = 0
+            if self.s_back > self.RESTORE_RATIO * self.s_fore + L * 16.0:
+                self.W[:] = self.Wf
+                self.err_scale[:] = 0
+                self.s_back = self.s_fore
+            self._adapt(eb)
         return e
+
+    def _adapt(self, e) -> None:
+        L = self.L
+        Ef = np.fft.rfft(np.concatenate([np.zeros(L), e]))
+        mag = np.abs(Ef)
+        # Clip what the near end adds: an error far past its usual size
+        # is a voice, not a misfit, and must not drag the filter.
+        if self.err_scale.any():
+            limit = CLIP * self.err_scale + 1e-9
+            Ef = np.where(mag > limit, Ef * (limit / (mag + 1e-12)), Ef)
+            self.err_scale = ((1 - SCALE_RATE) * self.err_scale
+                              + SCALE_RATE * np.minimum(mag, limit))
+        else:
+            self.err_scale = mag.copy()
+        norm = (np.abs(self.X) ** 2).sum(axis=0) + self.delta
+        G = np.conj(self.X) * (Ef / norm)
+        g = np.fft.irfft(G, self.N, axis=1)
+        g[:, L:] = 0.0        # the gradient constraint: linear, not circular
+        self.W += self.step * np.fft.rfft(g, axis=1)
 
 
 class EchoSession:
@@ -352,44 +403,56 @@ class LoopbackReference:
     Raw COM through ctypes: IMMDeviceEnumerator -> default render endpoint ->
     IAudioClient initialised shared, with AUDCLNT_STREAMFLAGS_LOOPBACK, at
     the engine's mix format -> IAudioCaptureClient, polled every 5ms.
+
+    Opened on its own thread, and the constructor does not wait for it. It
+    used to, for up to two seconds, after the microphone had started and the
+    pill had said "speak": nothing read the microphone meanwhile, and a slow
+    output device (Bluetooth, one waking up) cost the first words. Until the
+    loopback is up the ring is silence, which is "pass the microphone
+    through" - the same as nothing playing. A device that goes away under it
+    (AUDCLNT_E_DEVICE_INVALIDATED: headphones unplugged, the output switched)
+    is opened again on the new default.
     """
+
+    REOPENS = 3
+    REOPEN_WAIT_S = 0.2
 
     def __init__(self, rate: int):
         self.ring = ReferenceRing(rate)
         self.rate = rate
         self._stop = threading.Event()
-        self._ready = threading.Event()
-        self._error = None
+        self.opened = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True,
                                        name="echo-reference")
         self.thread.start()
-        if not self._ready.wait(2.0):
-            raise RuntimeError("loopback capture did not start")
-        if self._error is not None:
-            raise RuntimeError(f"loopback capture: {self._error}")
 
     def _run(self) -> None:
-        try:
-            capture = _WasapiLoopback()
-        except Exception as e:
-            self._error = e
-            self._ready.set()
-            return
-        self._ready.set()
-        resample = StreamResampler(capture.rate, self.rate)
-        try:
-            while not self._stop.is_set():
-                got = capture.read()
-                if got is not None and len(got):
-                    out = resample(got)
-                    if len(out):
-                        self.ring.write(out * 32767.0, time.monotonic())
-                    continue
-                time.sleep(0.005)
-        except Exception as e:
-            log(f"[ECHO] loopback capture stopped: {e}")
-        finally:
-            capture.close()
+        failures = 0
+        while not self._stop.is_set() and failures <= self.REOPENS:
+            try:
+                capture = _WasapiLoopback()
+            except Exception as e:
+                log(f"[ECHO] cannot hear what the computer plays: {e}")
+                return
+            self.opened.set()
+            resample = StreamResampler(capture.rate, self.rate)
+            try:
+                while not self._stop.is_set():
+                    got = capture.read()
+                    if got is not None and len(got):
+                        out = resample(got)
+                        if len(out):
+                            self.ring.write(out * 32767.0, time.monotonic())
+                        continue
+                    time.sleep(0.005)
+                return
+            except Exception as e:
+                failures += 1
+                log(f"[ECHO] loopback capture stopped ({e}); "
+                    f"{'opening it again' if failures <= self.REOPENS else 'giving up'}")
+            finally:
+                capture.close()
+            self._stop.wait(self.REOPEN_WAIT_S)
 
     def close(self) -> None:
         self._stop.set()
@@ -408,14 +471,28 @@ class _WasapiLoopback:
 
     def __init__(self):
         import ctypes
-        from ctypes import wintypes
 
         self.ct = ctypes
         ole32 = ctypes.windll.ole32
         self.ole32 = ole32
-        ole32.CoInitializeEx(None, 0)       # multithreaded, this thread only
-        self._uninit = True
+        # Multithreaded, this thread only. Balanced in close() only when this
+        # call is what initialised it (S_OK or S_FALSE, not a mode clash).
+        self._uninit = ole32.CoInitializeEx(None, 0) >= 0
         self.objects = []
+        self.started = False
+        try:
+            self._open()
+        except Exception:
+            # Every recording with no output device came here, and left the
+            # enumerator, the device and COM itself behind each time.
+            self.close()
+            raise
+
+    def _open(self) -> None:
+        ctypes = self.ct
+        from ctypes import wintypes
+
+        ole32 = self.ole32
 
         def guid(text):
             g = (ctypes.c_byte * 16)()
@@ -444,13 +521,17 @@ class _WasapiLoopback:
         fmt = ctypes.c_void_p()
         self._call(client, 8, [ctypes.POINTER(ctypes.c_void_p)],
                    ctypes.byref(fmt))                   # GetMixFormat
-        raw = ctypes.string_at(fmt, 40)
+        # WAVEFORMATEX is 18 bytes; the extensible tail past it exists only
+        # when cbSize says so.
+        head = ctypes.string_at(fmt, 18)
+        extra = int.from_bytes(head[16:18], "little")
+        raw = ctypes.string_at(fmt, 18 + min(extra, 22)) if extra else head
         tag = int.from_bytes(raw[0:2], "little")
         self.channels = int.from_bytes(raw[2:4], "little")
         self.rate = int.from_bytes(raw[4:8], "little")
         self.block_align = int.from_bytes(raw[12:14], "little")
         bits = int.from_bytes(raw[14:16], "little")
-        if tag == 0xFFFE:                               # WAVEFORMATEXTENSIBLE
+        if tag == 0xFFFE and len(raw) >= 28:            # WAVEFORMATEXTENSIBLE
             tag = int.from_bytes(raw[24:28], "little")  # SubFormat.Data1
         self.is_float = tag == 3 and bits == 32
         if not self.is_float and not (tag == 1 and bits in (16, 32)):

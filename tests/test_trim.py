@@ -198,3 +198,34 @@ def test_a_key_click_is_not_mistaken_for_a_word():
 def test_digital_silence_is_never_above_the_room():
     frames = _frames(50)
     assert len(_trim(frames, voiced=range(20, 25))) == 5
+
+
+# ------------------------------------------------------ a whispered clip
+def test_a_whispered_clip_is_kept_whole():
+    """A whisper can sit at its room's own level, where loudness cannot tell
+    a word from the silence around it: a real one kept 0.39s of 1.2s. Under
+    thirty seconds the trim saves nothing, so a whisper is not trimmed."""
+    recorder = _recorder()
+    recorder._new_vad = lambda: Vad(range(40, 45))  # hears one syllable
+    frames = _noise_frames(30, 12, 1) + _noise_frames(40, 30, 2) \
+        + _noise_frames(30, 12, 3)
+    assert recorder.trim_frames(frames) is frames
+
+
+def test_a_spoken_clip_is_still_trimmed():
+    recorder = _recorder()
+    recorder._new_vad = lambda: Vad(range(30, 50))
+    frames = _room_frames(30) + _tone_frames(20) + _room_frames(30)
+    assert len(recorder.trim_frames(frames)) < len(frames)
+
+
+def test_a_long_whisper_is_still_trimmed():
+    """Past thirty seconds the silence costs a chunk of decoding each."""
+    from whisper_flow.audio import WHISPER_UNTRIMMED_SECONDS
+
+    recorder = _recorder()
+    room = int(WHISPER_UNTRIMMED_SECONDS * 1000 / FRAME_MS)
+    recorder._new_vad = lambda: Vad(range(room, room + 40))
+    frames = (_noise_frames(room, 12, 1) + _noise_frames(40, 30, 2)
+              + _noise_frames(30, 12, 3))
+    assert len(recorder.trim_frames(frames)) < len(frames)

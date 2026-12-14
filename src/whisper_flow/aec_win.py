@@ -52,8 +52,22 @@ AEC_EFFECT = "{6F64ADBE-8211-11E2-8C70-2C27D7F001FA}"
 # left for the boost to lift.
 NS_EFFECT = "{6F64ADBF-8211-11E2-8C70-2C27D7F001FA}"
 AGC_EFFECT = "{6F64ADC0-8211-11E2-8C70-2C27D7F001FA}"
+# Windows 11 24H2's machine-learning noise suppression (Voice Clarity), and
+# dynamic range compression: the same two jobs again, done harder. The deep
+# one is the surest to take a whisper for noise. GUIDs from ksmedia.h, as
+# listed in Microsoft's "Audio signal processing modes".
+DNS_EFFECT = "{6F64ADD0-8211-11E2-8C70-2C27D7F001FA}"
+DRC_EFFECT = "{6F64ADCE-8211-11E2-8C70-2C27D7F001FA}"
 EFFECT_NAMES = {AEC_EFFECT: "echo cancelling", NS_EFFECT: "noise suppression",
-                AGC_EFFECT: "gain control"}
+                AGC_EFFECT: "gain control",
+                DNS_EFFECT: "deep noise suppression",
+                DRC_EFFECT: "range compression"}
+# What Boost voice switches off. The suppressors are the ones it cannot do
+# without: a whisper is voiceless, so noise-like, and what they take out of
+# it is not there to lift. Gain and compression only level it, which the
+# boost does again anyway.
+LEVELLERS = (NS_EFFECT, AGC_EFFECT, DNS_EFFECT, DRC_EFFECT)
+SUPPRESSORS = (NS_EFFECT, DNS_EFFECT)
 PKEY_FRIENDLY_NAME = ("{A45C254E-DF1C-4EFD-8020-67D146A850E0}", 14)
 
 E_RENDER, E_CAPTURE = 0, 1
@@ -78,6 +92,12 @@ READ_TIMEOUT_S = 0.5
 
 class NoNativeEcho(RuntimeError):
     """This microphone has no echo cancelling of its own to offer."""
+
+
+class StripsWhispers(NoNativeEcho):
+    """Its echo cancelling comes with noise suppression that cannot be
+    switched off, and Boost voice is on: the app's own canceller, which
+    takes the echo out and leaves a whisper alone, does better."""
 
 
 # ------------------------------------------------------------------ COM glue
@@ -237,17 +257,26 @@ def plan_effects(effects, leave_level: bool):
     Echo cancelling is "on", "switch on" (listed off, and the endpoint lets
     it be switched), "off" (listed off for good) or None (not listed - the
     list does not say). `effects` is (GUID string, can be set, on) per
-    effect. With `leave_level` - Boost voice on - noise suppression and gain
-    control are switched off where the endpoint allows.
+    effect. With `leave_level` - Boost voice on - the LEVELLERS are switched
+    off where the endpoint allows.
     """
     aec, switch_off, stuck = None, [], []
     for guid, can_set, on in effects:
         guid = guid.upper()
         if guid == AEC_EFFECT:
             aec = "on" if on else ("switch on" if can_set else "off")
-        elif leave_level and on and guid in (NS_EFFECT, AGC_EFFECT):
+        elif leave_level and on and guid in LEVELLERS:
             (switch_off if can_set else stuck).append(guid)
     return aec, switch_off, stuck
+
+
+def refuse_if_it_strips_whispers(stuck) -> None:
+    """StripsWhispers if any of the effects left on is a noise suppressor."""
+    stripping = [EFFECT_NAMES[g] for g in stuck if g in SUPPRESSORS]
+    if stripping:
+        raise StripsWhispers(
+            f"its {' and '.join(stripping)} cannot be switched off, and "
+            f"would take a whisper out before Boost voice hears it")
 
 
 def _guid_text(raw: bytes) -> str:
@@ -262,7 +291,10 @@ def _settle_effects(client, leave_level: bool):
     """Read the endpoint's effects, switch off what Boost voice must do
     itself, switch echo cancelling on if it is listed off and may be, and
     say where echo cancelling stands: "on", "off", or None where the list
-    does not say (before Windows 11, or not listed)."""
+    does not say (before Windows 11, or not listed).
+
+    Raises StripsWhispers when Boost voice is on and a noise suppressor on
+    this endpoint stays on."""
     manager = _service(client, IID_EFFECTS_MANAGER)
     if manager is None:
         if leave_level:
@@ -298,9 +330,11 @@ def _settle_effects(client, leave_level: bool):
                     f"Boost voice does that itself")
             except OSError as e:
                 log(f"[AUDIO] could not switch off {EFFECT_NAMES[guid]}: {e}")
+                stuck.append(guid)
         for guid in stuck:
             log(f"[AUDIO] this microphone's {EFFECT_NAMES[guid]} cannot be "
                 f"switched off; it runs before Boost voice")
+        refuse_if_it_strips_whispers(stuck)
         if aec == "switch on":
             # Turned off by the user or the maker's audio software. The
             # control interface being there only says it is supported.

@@ -121,6 +121,25 @@ TRIM_ENERGY_RATIO = 2.5
 TRIM_ENERGY_MIN = 6.0
 TRIM_RUN_FRAMES = 3
 
+# A whispered clip is not trimmed at all, up to a whisper window's length.
+# Under thirty seconds trimming saves nothing (see trim_silence), and a
+# whisper can sit at the room's own level, where no measure of loudness tells
+# a word from the silence around it: a real one, 1.5-2.5x its room, kept 0.39s
+# of 1.2s. What the trim gains there is nothing; what it risks is the words.
+# Whispered means the speech peaks under WHISPER_PEAK - about -24 dBFS, where
+# a spoken word on any microphone this has been measured on is louder.
+WHISPER_PEAK = 2000
+WHISPER_UNTRIMMED_SECONDS = 30.0
+
+# Auto-stop listens for a whisper as well as a voice: webrtcvad goes by
+# loudness and hears only a whisper's loudest syllables, so a whispered
+# dictation stopped mid-sentence, or was dropped as "no voice heard". With
+# Boost voice on, frames that stand clear of the room the way the trim's do
+# (TRIM_ENERGY_RATIO, TRIM_RUN_FRAMES) count as speech - judged over the last
+# ROOM_WINDOW_S, and only after ROOM_SETTLE_FRAMES of it.
+ROOM_WINDOW_S = 3.0
+ROOM_SETTLE_FRAMES = 10
+
 # The HUD's level file is a stream of packed int32s, so it has to be opened as
 # bytes. os.open on Windows defaults to text mode, where the CRT puts a \r in
 # front of every \n it is handed - and one byte of a packed level is 0x0A about
@@ -383,6 +402,33 @@ def trim_silence(frames: list, vad, sample_rate: int, frame_ms: int,
         first, last = min(first, above[0]), max(last, above[1])
     pad = int(pad_ms / frame_ms) if frame_ms else 0
     return frames[max(0, first - pad):last + pad + 1]
+
+
+class RoomGate:
+    """Whether the microphone stands clear of the room, frame by frame.
+
+    The streaming form of _above_the_room: the room is the quietest tenth
+    of the last few seconds, and speech is a run of frames well over it.
+    """
+
+    def __init__(self, frames_per_second: float):
+        import collections
+        self.levels = collections.deque(
+            maxlen=max(ROOM_SETTLE_FRAMES, int(ROOM_WINDOW_S * frames_per_second)))
+        self.run = 0
+
+    def update(self, frame: bytes) -> bool:
+        x = np.frombuffer(frame, dtype=np.int16).astype(np.float64)
+        if x.size == 0:
+            return False
+        level = float(np.sqrt(np.mean((x - x.mean()) ** 2)))
+        self.levels.append(level)
+        if len(self.levels) < ROOM_SETTLE_FRAMES:
+            return False
+        floor = float(np.percentile(self.levels, 10))
+        loud = level > max(floor * TRIM_ENERGY_RATIO, TRIM_ENERGY_MIN)
+        self.run = self.run + 1 if loud else 0
+        return self.run >= TRIM_RUN_FRAMES
 
 
 def _above_the_room(frames: list, expected: int):
@@ -1371,8 +1417,13 @@ class AudioRecorder:
         if not self._wants_native_echo():
             return None
         key = name if device is not None else None
+        leave_level = getattr(self.config, "smart_voice_amplification",
+                              True) is True
+        # And by Boost voice: with it on, a microphone may be refused for
+        # suppression it cannot switch off, which is no reason to refuse it
+        # once Boost voice is off.
         tried = self.__dict__.setdefault("_no_native_echo", {})
-        until = tried.get(key)
+        until = tried.get((key, leave_level))
         if until is not None and time.monotonic() < until:
             return None
         try:
@@ -1380,14 +1431,14 @@ class AudioRecorder:
             stream = aec_win.CommsCapture(
                 self.config.sample_rate,
                 wanted_name=key, same=_same_device, start=start,
-                leave_level=getattr(self.config, "smart_voice_amplification",
-                                    True) is True)
+                leave_level=leave_level)
         except Exception as e:
-            tried[key] = time.monotonic() + self._native_echo_retry(key, e)
+            tried[(key, leave_level)] = (
+                time.monotonic() + self._native_echo_retry(key, e))
             log(f"[AUDIO] Windows echo cancelling unavailable on {name} "
                 f"({e}); using the app's own")
             return None
-        tried.pop(key, None)
+        tried.pop((key, leave_level), None)
         return stream
 
     def _native_echo_retry(self, key, error) -> float:
@@ -1963,6 +2014,11 @@ class AudioRecorder:
             # Per recording, not per recorder: this one adapts to the room as
             # it listens, and the room it adapted to last time is not this one.
             vad = self._new_vad()
+            # A whisper, which the voice detector does not hear; see
+            # ROOM_WINDOW_S. Only with Boost voice: it is the whisper setting.
+            room = (RoomGate(1000.0 / self.config.frame_ms)
+                    if getattr(self.config, "smart_voice_amplification",
+                               True) is True else None)
             started_at = time.monotonic()
             last_voice_time = started_at
             stop_flag = {"stop": False}
@@ -2021,6 +2077,13 @@ class AudioRecorder:
                     except Exception as e:
                         log(f"[AUDIO] VAD skipped a frame: {e}")
                         voiced = False
+                    if room is not None:
+                        whispered = room.update(buf)
+                        # What the speakers leave behind after cancelling is
+                        # over a whisper's room too; it is not a voice.
+                        if (whispered and not voiced
+                                and getattr(aec, "playing", False) is not True):
+                            voiced = True
 
                     if voiced:
                         last_voice_time = time.monotonic()
@@ -2088,6 +2151,8 @@ class AudioRecorder:
         """
         if not self.config.trim_silence or not frames:
             return frames
+        if self._whispered(frames):
+            return frames
         trimmed = trim_silence(
             frames, self._new_vad(), self.config.sample_rate,
             self.config.frame_ms)
@@ -2097,6 +2162,24 @@ class AudioRecorder:
             log(f"[AUDIO] trimmed {len(frames) - len(trimmed)} silent frames "
                 f"({(len(frames) - len(trimmed)) * self.config.frame_ms / 1000:.2f}s)")
         return trimmed
+
+    def _whispered(self, frames: list) -> bool:
+        """A clip short enough to leave whole, whose speech is a whisper."""
+        seconds = len(frames) * self.config.frame_ms / 1000
+        if seconds > WHISPER_UNTRIMMED_SECONDS:
+            return False
+        try:
+            samples = np.frombuffer(b"".join(frames), dtype=np.int16)
+            peak = speech_peak(samples, self.config.sample_rate)
+        except Exception:
+            return False
+        if not DEAD_PEAK <= peak < WHISPER_PEAK:
+            return False
+        if not getattr(self, "_whisper_trim_noted", False):
+            self._whisper_trim_noted = True
+            log(f"[AUDIO] whispered clip (speech peak {peak:.0f}); "
+                f"kept whole rather than trimmed")
+        return True
 
     def _skip_cold_open_silence(self, frames: list) -> list:
         """Drop the digital silence a freshly started capture stream opens with.
@@ -2135,6 +2218,7 @@ class AudioRecorder:
         self._rescue_latched = False
         self._latched_floor = None
         self._live_prepare_light_logged = False
+        self._whisper_trim_noted = False
 
     def _plain_boost(self, audio: bytes) -> bytes:
         """High-pass and peak-normalise: the conditioning a dictation is sent in.

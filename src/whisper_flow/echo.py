@@ -62,6 +62,10 @@ STEP = 0.4
 LOOKAHEAD_S = 0.015
 # Reference this quiet is nothing playing: no adaptation on it (int16 RMS).
 REF_SILENT_RMS = 4.0
+# How long after the reference last had sound in it the speakers still
+# count as playing, in seconds: the room's echo tail, and the gap between
+# two notes.
+PLAYING_HOLD_S = 0.5
 # Re-place the reference read if it drifts this far from where the
 # microphone's clock says it should be, in seconds.
 RESYNC_S = 0.012
@@ -269,6 +273,18 @@ class EchoSession:
         self.lookahead = int(round(LOOKAHEAD_S * rate))
         self.resync = int(round(RESYNC_S * rate))
         self.failed = False
+        self._heard_at = None
+        self._hold = max(1, int(round(PLAYING_HOLD_S / self.dt)))
+
+    @property
+    def playing(self) -> bool:
+        """Whether the computer has been playing anything just now.
+
+        What is left of the echo after cancelling is quiet, but it is not
+        silence, and it is louder than a whisper's room: a level-based
+        "someone is speaking" has to stand down while it is there.
+        """
+        return self._heard_at is not None and self.k - self._heard_at <= self._hold
 
     def feed(self, buf: bytes, arrival: float | None = None) -> list[bytes]:
         if arrival is None:
@@ -305,6 +321,8 @@ class EchoSession:
                 self.read_pos = target
             ref = self.ring.read(self.read_pos, self.L).astype(np.float64)
             self.read_pos += self.L
+            if ref.size and float(np.sqrt(np.mean(ref * ref))) > REF_SILENT_RMS:
+                self._heard_at = k
             out = self.filter.process(mic, ref)
             return np.clip(np.round(out), -32768, 32767).astype("<i2").tobytes()
         except Exception as e:

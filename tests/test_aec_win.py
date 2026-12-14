@@ -178,6 +178,49 @@ def test_what_cannot_be_switched_off_is_said_and_what_is_off_is_left():
     assert switch_off == [] and stuck == [aec_win.NS_EFFECT]
 
 
+def test_with_boost_on_the_deep_suppression_and_compression_go_too():
+    """Windows 11 24H2's Voice Clarity: machine-learning noise suppression,
+    the surest of all to take a whisper for noise."""
+    effects = [(aec_win.AEC_EFFECT, False, True),
+               (aec_win.DNS_EFFECT, True, True),
+               (aec_win.DRC_EFFECT, True, True)]
+    _, switch_off, stuck = aec_win.plan_effects(effects, leave_level=True)
+    assert switch_off == [aec_win.DNS_EFFECT, aec_win.DRC_EFFECT]
+    assert stuck == []
+
+
+def test_a_suppressor_that_stays_on_hands_over_to_the_apps_canceller():
+    """It would take the whisper out before the boost could lift it. Gain
+    control left on only levels it, which the boost does again anyway."""
+    aec_win.refuse_if_it_strips_whispers([aec_win.AGC_EFFECT,
+                                          aec_win.DRC_EFFECT])
+    for suppressor in (aec_win.NS_EFFECT, aec_win.DNS_EFFECT):
+        with pytest.raises(aec_win.StripsWhispers):
+            aec_win.refuse_if_it_strips_whispers([suppressor])
+    assert issubclass(aec_win.StripsWhispers, aec_win.NoNativeEcho)
+
+
+def test_refused_for_the_boost_is_asked_again_once_the_boost_is_off(
+        recorder, monkeypatch):
+    asked = []
+
+    def strips(*a, leave_level=False, **k):
+        asked.append(leave_level)
+        if leave_level:
+            raise aec_win.StripsWhispers("its noise suppression stays on")
+        return _Comms(*a, leave_level=leave_level, **k)
+
+    monkeypatch.setattr(aec_win, "CommsCapture", strips)
+    portaudio = Mock()
+    recorder.pa.open.return_value = portaudio
+    assert recorder._open_fresh_stream(480) is portaudio
+    assert recorder._open_fresh_stream(480) is portaudio
+    assert asked == [True]                  # not on every press
+    recorder.config.smart_voice_amplification = False
+    assert isinstance(recorder._open_fresh_stream(480), _Comms)
+    assert asked == [True, False]
+
+
 def test_with_boost_off_the_call_processing_is_left_alone():
     effects = [(aec_win.AEC_EFFECT, True, True),
                (aec_win.NS_EFFECT, True, True), (aec_win.AGC_EFFECT, True, True)]

@@ -189,6 +189,64 @@ def test_a_pause_keeps_the_green_it_had():
     assert hud_anim.hearing([20.0] * 80, boost=True) == (None, None)
 
 
+# A real whisper, frame by frame (fail-20261017-211930): 22-39 RMS over a
+# room of 15-17, after the key's click. Under VOICE_MIN_RMS throughout.
+REAL_WHISPER = [149, 62, 37, 27, 27, 22, 15, 15, 16, 18, 17, 21, 24, 29, 30,
+                19, 17, 19, 16, 17, 18, 19, 22, 36, 39, 33, 18, 16, 15, 18,
+                16, 15, 18, 18, 25, 26, 17, 16, 15, 15]
+
+
+def _colours(levels, boost):
+    """The pill's (risk, lift) after each level, as the overlay keeps them:
+    a None leaves what the last words earned."""
+    risk = lift = 0.0
+    out = []
+    for i in range(4, len(levels) + 1):
+        r, g = hud_anim.hearing(levels[max(0, i - hud_anim.RMS_HISTORY):i],
+                                boost)
+        risk = risk if r is None else r
+        lift = lift if g is None else g
+        out.append((risk, lift))
+    return out
+
+
+def test_the_boost_is_seen_lifting_a_real_whisper():
+    """It never was: no frame of a whisper reached VOICE_MIN_RMS, so the
+    pill never saw a voice to lift, and Boost voice looked like it was off.
+    This one is 7-8 dB over its room, which is a real risk once the room has
+    been measured - amber then, not green - but it is green until then."""
+    colours = _colours(REAL_WHISPER, boost=True)
+    assert colours[-1][1] == 1.0
+    assert any(lift == 1.0 and risk < hud_anim.RISK_YELLOW_AT
+               for risk, lift in colours)
+
+
+def test_a_clear_whisper_stays_green():
+    """Twelve dB and more over a quiet room's hiss: the boost has this."""
+    whisper = [10.0, 11.0, 9.0, 10.0] * 8 + [40.0, 55.0, 48.0, 36.0, 12.0] * 10
+    risk, lift = _colours(whisper, boost=True)[-1]
+    assert lift == 1.0 and risk < hud_anim.RISK_YELLOW_AT
+    assert hud_anim.hearing_rgb(risk, lift) == pytest.approx(
+        hud_anim.BOOST_RGB, abs=0.02)
+
+
+def test_without_boost_a_whisper_is_never_green():
+    assert all(lift == 0.0 for _, lift in _colours(REAL_WHISPER, boost=False))
+
+
+def test_a_quiet_room_and_its_key_clicks_are_not_a_whisper():
+    room = [10.0, 11.0, 9.0, 10.0, 12.0, 10.0, 9.0, 11.0] * 10
+    room[5] = room[40] = 900.0          # the key, down and up
+    assert all(lift == 0.0 for _, lift in _colours(room, boost=True))
+
+
+def test_a_whisper_drowned_by_a_loud_room_is_still_a_warning():
+    """The easier SNR is for a quiet room's hiss, not for music or talk."""
+    room = [300.0] * 30 + [480.0, 560.0, 620.0, 540.0, 470.0] * 10
+    risk, _ = hud_anim.hearing(room, boost=True)
+    assert risk >= hud_anim.RISK_RED_AT
+
+
 def test_the_daemon_marks_a_boosted_recording_and_clears_it(tmp_path):
     from whisper_flow import hud as hud_module
     level = str(tmp_path / "x.levels")

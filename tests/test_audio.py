@@ -832,3 +832,101 @@ def test_a_press_during_a_rescan_waits_for_the_rebuilt_audio_system(monkeypatch)
     rescan.join(2)
     assert seen and seen[0] is not None
     assert seen[0] is recorder.pa              # the rebuilt one
+
+
+# ------------------------------------------------- auto-stop and a whisper
+def _auto_stop_on(levels, monkeypatch, boost=True, playing=False):
+    """Run auto-stop over frames of noise at `levels` (RMS, one per 30ms
+    frame), on a clock that moves one frame per read."""
+    import threading
+    import types
+
+    import whisper_flow.audio as audio_module
+
+    clock = {"t": 1000.0}
+
+    class _Time:
+        def __getattr__(self, name):
+            import time as real
+            return getattr(real, name)
+
+        def monotonic(self):
+            return clock["t"]
+
+    monkeypatch.setattr(audio_module, "time", _Time())
+    recorder = _live_recorder(rate=16000)
+    recorder.config.max_recording_duration = 60.0
+    recorder.config.trim_silence = False
+    recorder.config.smart_voice_amplification = boost
+    recorder.config.echo_cancellation = False
+    recorder.config.config_dir = None
+    rng = np.random.default_rng(5)
+    frames = [rng.normal(0, level, 480).astype(np.int16).tobytes()
+              for level in levels]
+    reads = {"n": 0}
+    stream = Mock()
+    stream.is_active.return_value = True
+
+    def read(n, *a, **k):
+        clock["t"] += 0.03
+        i = reads["n"]
+        reads["n"] += 1
+        return frames[min(i, len(frames) - 1)]
+
+    stream.read.side_effect = read
+    recorder.pa.open.return_value = stream
+    if playing:
+        session = types.SimpleNamespace(
+            playing=True, feed=lambda buf, t: [buf], flush=lambda: [],
+            close=lambda: None)
+        recorder._start_echo = lambda chunk, stream: session
+    recorder._save_wav_file = lambda path, frames: None
+    # What webrtcvad makes of a whisper: nothing. (Real webrtcvad hears
+    # speech in synthetic noise, which is not the case being tested.)
+    deaf = Mock()
+    deaf.is_speech.return_value = False
+    recorder._new_vad = lambda: deaf
+    try:
+        path = recorder.record_until_silence(
+            1.0, stop_event=threading.Event(), max_duration=20.0)
+    finally:
+        _cancel_warm_timer(recorder)
+    return path, reads["n"]
+
+
+WHISPERED = [10.0] * 20 + [40.0] * 50 + [10.0] * 400
+
+
+def test_auto_stop_hears_a_whisper_through_to_its_end(monkeypatch):
+    """webrtcvad does not hear a whisper, so a whispered dictation was
+    dropped as "no voice heard" - or stopped in its middle."""
+    path, reads = _auto_stop_on(WHISPERED, monkeypatch)
+    assert path is not None
+    # It ran to the whisper's end plus the second of silence, and stopped.
+    assert 70 + 30 <= reads < 70 + 45
+
+
+def test_without_boost_auto_stop_listens_as_before(monkeypatch):
+    path, _ = _auto_stop_on(WHISPERED, monkeypatch, boost=False)
+    assert path is None                 # the detector heard no voice
+
+
+def test_what_the_speakers_leave_behind_is_not_a_whisper(monkeypatch):
+    path, _ = _auto_stop_on(WHISPERED, monkeypatch, playing=True)
+    assert path is None
+
+
+def test_the_room_gate_wants_a_run_over_the_room():
+    from whisper_flow.audio import RoomGate
+
+    rng = np.random.default_rng(9)
+
+    def frame(level):
+        return rng.normal(0, level, 480).astype(np.int16).tobytes()
+
+    gate = RoomGate(1000 / 30)
+    assert not any(gate.update(frame(10)) for _ in range(40))   # the room
+    assert not gate.update(frame(3000))                        # a click
+    assert not any(gate.update(frame(10)) for _ in range(5))
+    heard = [gate.update(frame(40)) for _ in range(5)]
+    assert heard[:2] == [False, False] and all(heard[2:])

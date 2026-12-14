@@ -172,6 +172,23 @@ def test_the_session_lines_the_two_clocks_up_and_cancels_in_real_time():
     assert _db(mic[settled], got[settled]) >= 10
 
 
+def test_the_session_says_while_the_computer_is_playing():
+    """Auto-stop must not take what is left of the echo for a whisper."""
+    source = _FakeSource()
+    session = EchoSession(source, RATE, L)
+    t0 = source.ring.t0
+    silent = np.zeros(L, dtype="<i2").tobytes()
+    assert session.playing is False
+    source.ring.write(np.full(RATE, 3000.0), t0 + 1.0)      # a second of music
+    for k in range(10):
+        session.feed(silent, t0 + (k + 1) * L / RATE)
+    assert session.playing is True
+    # Then it stops, and half a second later so does "playing".
+    for k in range(10, 60):
+        session.feed(silent, t0 + (k + 1) * L / RATE)
+    assert session.playing is False
+
+
 def test_a_broken_filter_passes_the_microphone_through(monkeypatch):
     session = EchoSession(_FakeSource(), RATE, L)
     monkeypatch.setattr(session.filter, "process",

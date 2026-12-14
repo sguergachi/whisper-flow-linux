@@ -63,6 +63,19 @@ VOICE_MIN_FRAMES = 5
 # looking fine. Captures whisper came back blank on peaked at 40-170.
 FAINT_GOOD_RMS = 160.0
 FAINT_BAD_RMS = 70.0
+# With Boost voice on, a whisper is what the pill is there to see, and a
+# whisper is under VOICE_MIN_RMS: real ones measured 22-40 RMS over a room of
+# 9-16, so the pill never once counted one as a voice and never went green
+# for it. Boost listens down to this much over the room instead, by the
+# median of those frames, so a key click among a few syllables is not taken
+# for how loud the voice is. A whisper is close to its room, so in a quiet
+# one - under QUIET_ROOM_RMS, the microphone's own steady hiss rather than
+# voices or music - the boost's words are judged risky only at a lower SNR.
+WHISPER_OVER_FLOOR = 1.8
+WHISPER_MIN_RMS = 12.0
+QUIET_ROOM_RMS = 40.0
+BOOST_SNR_GOOD_DB = 12.0
+BOOST_SNR_BAD_DB = 5.0
 # Risk score 0..1: white → yellow → red.
 RISK_YELLOW_AT = 0.40
 RISK_RED_AT = 0.78
@@ -164,14 +177,18 @@ def hearing(rms_history, boost: bool = False):
     settled = len(values) >= RMS_HISTORY // 2
     room = max(room_risk * 0.85, flatness * 0.9) if settled else 0.0
 
-    gate = max(floor * VOICE_OVER_FLOOR, VOICE_MIN_RMS)
+    if boost:
+        gate = max(floor * WHISPER_OVER_FLOOR, WHISPER_MIN_RMS)
+    else:
+        gate = max(floor * VOICE_OVER_FLOOR, VOICE_MIN_RMS)
     voiced = [v for v in values if v > gate]
     if len(voiced) < VOICE_MIN_FRAMES:
         return (room if room > 0.0 else None), None
 
     # How loud the words themselves are: the upper quartile of the voiced
-    # frames - a syllable's body, not one click's spike.
-    voice = _percentile(voiced, 75)
+    # frames - a syllable's body, not one click's spike. With the boost, the
+    # median: a whisper gives few frames, and a click is a larger share.
+    voice = _percentile(voiced, 50 if boost else 75)
 
     # SNR of those words over the room. Not of the last half-second: just
     # after a sentence that is silence, and silence over silence is 0 dB.
@@ -184,7 +201,10 @@ def hearing(rms_history, boost: bool = False):
             snr_db = 40.0
         else:
             snr_db = 20.0 * math.log10(max(voice, 1e-3) / floor)
-        snr_risk = _band(snr_db, SNR_GOOD_DB, SNR_BAD_DB)
+        if boost and floor < QUIET_ROOM_RMS:
+            snr_risk = _band(snr_db, BOOST_SNR_GOOD_DB, BOOST_SNR_BAD_DB)
+        else:
+            snr_risk = _band(snr_db, SNR_GOOD_DB, SNR_BAD_DB)
 
     # In dB, so the band is even to the ear.
     faint_risk = _band(20.0 * math.log10(max(voice, 1.0)),

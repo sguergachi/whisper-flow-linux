@@ -746,3 +746,54 @@ def test_digital_silence_before_the_signal_is_still_cut(monkeypatch):
 
     kept = rec._skip_cold_open_silence([frame(0)] * 6 + [frame(900)] * 2)
     assert kept == [frame(900)] * 2
+
+
+def test_a_microphone_that_goes_away_mid_dictation_is_opened_again(monkeypatch):
+    """Sleep and resume, a Bluetooth mic reconnecting: WASAPI invalidates the
+    stream and it never reads again. The recording retried the dead stream
+    until it gave up, and what was said was lost."""
+    import threading
+
+    import whisper_flow.audio as audio_module
+
+    monkeypatch.setattr(audio_module, "READ_ERROR_PAUSE_S", 0)
+    recorder = _live_recorder(rate=16000)
+    recorder.config.max_recording_duration = 300.0
+    recorder.config.trim_silence = False
+    recorder.config.smart_voice_amplification = False
+    loud = (np.zeros(480, dtype=np.int16) + 2000).tobytes()
+    reads = {"dead": 0, "fresh": 0}
+
+    dead = Mock()
+    dead.is_active.return_value = True
+
+    def dead_read(n, *a, **k):
+        reads["dead"] += 1
+        if reads["dead"] > 5:
+            raise OSError("[Errno -9999] Unanticipated host error")
+        return loud
+
+    dead.read.side_effect = dead_read
+    stop = threading.Event()
+    fresh = Mock()
+    fresh.is_active.return_value = True
+
+    def fresh_read(n, *a, **k):
+        reads["fresh"] += 1
+        if reads["fresh"] >= 20:
+            stop.set()
+        return loud
+
+    fresh.read.side_effect = fresh_read
+    recorder.pa.open.side_effect = [dead, fresh, Mock()]
+    try:
+        path = recorder.record_push_to_talk(
+            "super+alt", stop_event=stop, max_duration=5)
+    finally:
+        _cancel_warm_timer(recorder)
+    assert path is not None
+    dead.close.assert_called()
+    assert reads["fresh"] >= 20                   # carried on, on the new one
+    import wave
+    with wave.open(path) as wf:
+        assert wf.getnframes() >= 480 * 24       # before and after the loss

@@ -72,6 +72,10 @@ MAX_READ_ERRORS = 25
 # than anything it picked up. See _skip_cold_open_silence.
 DIGITAL_SILENCE_LEVEL = 0.5
 READ_ERROR_PAUSE_S = 0.02
+# Failed reads in a row after which the stream is opened afresh (see
+# _reopen_capture), and how often per recording.
+REOPEN_AFTER_ERRORS = 3
+MAX_REOPENS = 2
 
 # The longest single recording, whatever the configured ceiling says. The
 # resident speech worker refuses more than ten minutes of audio outright, and
@@ -90,6 +94,12 @@ HOT_MIC_ANYWHERE = False
 # meeting audio at call quality the whole time. Windows names those endpoints
 # "Headset (... Hands-Free AG Audio)"; a wired or USB headset is held as usual.
 _BLUETOOTH_MIC = re.compile(r"hands-?free|bluetooth|\bAG Audio\b", re.IGNORECASE)
+
+# When a microphone's own echo cancelling could not be opened, how long
+# before it is asked again: the default microphone (which the user may change)
+# and a passing failure (busy, not ready after waking), doubling per failure.
+NATIVE_ECHO_DEFAULT_RETRY_S = 600.0
+NATIVE_ECHO_RETRY_S = 15.0
 
 # Kept either side of the speech when silence is trimmed. A voice detector
 # marks the frame a word becomes audible, not the frame it began, so cutting
@@ -1234,21 +1244,43 @@ class AudioRecorder:
         if not self._wants_native_echo():
             return None
         key = name if device is not None else None
-        tried = self.__dict__.setdefault("_no_native_echo", set())
-        if key in tried:
+        tried = self.__dict__.setdefault("_no_native_echo", {})
+        until = tried.get(key)
+        if until is not None and time.monotonic() < until:
             return None
         try:
             from . import aec_win
-            return aec_win.CommsCapture(
+            stream = aec_win.CommsCapture(
                 self.config.sample_rate,
                 wanted_name=key, same=_same_device, start=start,
                 leave_level=getattr(self.config, "smart_voice_amplification",
                                     True) is True)
         except Exception as e:
-            tried.add(key)
+            tried[key] = time.monotonic() + self._native_echo_retry(key, e)
             log(f"[AUDIO] Windows echo cancelling unavailable on {name} "
                 f"({e}); using the app's own")
             return None
+        tried.pop(key, None)
+        return stream
+
+    def _native_echo_retry(self, key, error) -> float:
+        """How long before a refused microphone is asked again, in seconds.
+
+        A microphone with no echo cancelling of its own will not grow one:
+        never, for the one the user picked. The default is a different
+        microphone once the user changes it in Windows, so that is asked
+        again after a while. Anything else - the device busy in another
+        app's exclusive mode, an endpoint not yet ready after waking or
+        being plugged in - is passing, and used to switch Windows' echo
+        cancelling off for the whole session; it is tried again soon, and
+        only a run of failures puts it off for longer.
+        """
+        from . import aec_win
+        if isinstance(error, aec_win.NoNativeEcho):
+            return NATIVE_ECHO_DEFAULT_RETRY_S if key is None else float("inf")
+        fails = self.__dict__.setdefault("_native_echo_fails", {})
+        fails[key] = fails.get(key, 0) + 1
+        return NATIVE_ECHO_RETRY_S * (2 ** min(fails[key] - 1, 6))
 
     def _mic_hot(self) -> bool:
         """Whether the microphone is to be kept initialised between recordings.
@@ -1427,6 +1459,26 @@ class AudioRecorder:
         if stream is not None:
             log("[AUDIO] releasing the microphone after idle")
             self._close_stream(stream)
+
+    def _reopen_capture(self, stream, chunk: int):
+        """A fresh stream for one that has stopped reading, mid-recording.
+
+        Sleep and resume, a Bluetooth microphone reconnecting, a USB one
+        re-enumerated, a warm stream whose device went away while it was
+        held: WASAPI says AUDCLNT_E_DEVICE_INVALIDATED and that stream never
+        reads again. The recording used to retry it until it gave up, and
+        what was said was lost; a fresh open finds the device again (or the
+        new default), and the recording carries on. None when it cannot.
+        """
+        log("[AUDIO] the microphone stopped delivering; opening it again")
+        self._close_stream(stream)
+        try:
+            fresh = self._open_fresh_stream(chunk)
+        except Exception as e:
+            log(f"[AUDIO] could not open the microphone again: {e}")
+            return None
+        self._read_failed = False
+        return fresh
 
     @staticmethod
     def _close_stream(stream) -> None:
@@ -1608,6 +1660,7 @@ class AudioRecorder:
                 max_duration = min(max_duration, MAX_UTTERANCE_SECONDS)
             started_at = time.monotonic()
             read_errors = 0
+            reopens = 0
             try:
                 while not stop_flag["stop"]:
                     # Check if stop event is set (for daemon control)
@@ -1628,6 +1681,14 @@ class AudioRecorder:
                         # A read that raises is not retried flat out: see
                         # MAX_READ_ERRORS.
                         read_errors += 1
+                        if (read_errors == REOPEN_AFTER_ERRORS
+                                and reopens < MAX_REOPENS):
+                            reopens += 1
+                            fresh = self._reopen_capture(stream, chunk)
+                            if fresh is not None:
+                                stream = fresh
+                                read_errors = 0
+                                continue
                         if read_errors >= MAX_READ_ERRORS:
                             log(f"[AUDIO] {read_errors} failed reads in a row; "
                                 f"ending this recording with what it has")
@@ -1774,6 +1835,7 @@ class AudioRecorder:
             stop_flag = {"stop": False}
             recording_started = False
             read_errors = 0
+            reopens = 0
 
             try:
                 while not stop_flag["stop"]:
@@ -1794,6 +1856,14 @@ class AudioRecorder:
                         # A read that raises is not retried flat out: see
                         # MAX_READ_ERRORS.
                         read_errors += 1
+                        if (read_errors == REOPEN_AFTER_ERRORS
+                                and reopens < MAX_REOPENS):
+                            reopens += 1
+                            fresh = self._reopen_capture(stream, chunk)
+                            if fresh is not None:
+                                stream = fresh
+                                read_errors = 0
+                                continue
                         if read_errors >= MAX_READ_ERRORS:
                             log(f"[AUDIO] {read_errors} failed reads in a row; "
                                 f"ending this recording with what it has")

@@ -64,8 +64,16 @@ CATEGORY_COMMUNICATIONS = 3
 AUTOCONVERTPCM = 0x80000000
 SRC_DEFAULT_QUALITY = 0x08000000
 BUFFER_SILENT = 0x2
-BUFFER_HNS = 2_000_000          # 200ms of engine buffer, in 100ns units
-READ_TIMEOUT_S = 2.0
+BUFFER_DISCONTINUITY = 0x1
+# A second of engine buffer, in 100ns units. Shared-mode capture that is
+# polled costs no latency for a bigger buffer - packets are taken as soon as
+# they are there - and 200ms overflowed whenever Python stalled that long
+# (a live transcription pass holding the GIL, a collection), dropping audio.
+BUFFER_HNS = 10_000_000
+# How long a read waits for audio before calling the stream stalled. A
+# stalled read also holds off noticing the key come up, so short; the
+# recorder opens the microphone again after a few in a row.
+READ_TIMEOUT_S = 0.5
 
 
 class NoNativeEcho(RuntimeError):
@@ -206,21 +214,23 @@ def _open_device(enumerator, wanted: str | None, same):
 
 
 def plan_effects(effects, leave_level: bool):
-    """What to do with the endpoint's effects: (echo cancelling is on, the
-    effects to switch off, those that are on and cannot be switched off).
+    """What to do with the endpoint's effects: (echo cancelling, the effects
+    to switch off, those that are on and cannot be switched off).
 
-    `effects` is (GUID string, can be set, on) per effect. With
-    `leave_level` - Boost voice on - noise suppression and gain control are
-    switched off where the endpoint allows, and the echo cancelling kept.
+    Echo cancelling is "on", "switch on" (listed off, and the endpoint lets
+    it be switched), "off" (listed off for good) or None (not listed - the
+    list does not say). `effects` is (GUID string, can be set, on) per
+    effect. With `leave_level` - Boost voice on - noise suppression and gain
+    control are switched off where the endpoint allows.
     """
-    aec_on, switch_off, stuck = False, [], []
+    aec, switch_off, stuck = None, [], []
     for guid, can_set, on in effects:
         guid = guid.upper()
-        if guid == AEC_EFFECT and on:
-            aec_on = True
+        if guid == AEC_EFFECT:
+            aec = "on" if on else ("switch on" if can_set else "off")
         elif leave_level and on and guid in (NS_EFFECT, AGC_EFFECT):
             (switch_off if can_set else stuck).append(guid)
-    return aec_on, switch_off, stuck
+    return aec, switch_off, stuck
 
 
 def _guid_text(raw: bytes) -> str:
@@ -231,16 +241,17 @@ def _guid_text(raw: bytes) -> str:
     return f"{{{d1:08X}-{d2:04X}-{d3:04X}-{rest[:4]}-{rest[4:]}}}"
 
 
-def _settle_effects(client, leave_level: bool) -> bool:
+def _settle_effects(client, leave_level: bool):
     """Read the endpoint's effects, switch off what Boost voice must do
-    itself, and say whether echo cancelling is on. False where Windows
-    cannot be asked (before Windows 11)."""
+    itself, switch echo cancelling on if it is listed off and may be, and
+    say where echo cancelling stands: "on", "off", or None where the list
+    does not say (before Windows 11, or not listed)."""
     manager = _service(client, IID_EFFECTS_MANAGER)
     if manager is None:
         if leave_level:
             log("[AUDIO] cannot see this microphone's call processing; "
                 "its noise suppression and gain control stay as they are")
-        return False
+        return None
     try:
         effects = ctypes.c_void_p()
         count = ctypes.c_uint32()
@@ -257,7 +268,7 @@ def _settle_effects(client, leave_level: bool) -> bool:
                                int.from_bytes(raw[20:24], "little") == 1))
         finally:
             ctypes.windll.ole32.CoTaskMemFree(effects)
-        aec_on, switch_off, stuck = plan_effects(listed, leave_level)
+        aec, switch_off, stuck = plan_effects(listed, leave_level)
         names = ", ".join(f"{EFFECT_NAMES.get(g, g)}{'' if on else ' (off)'}"
                           for g, _, on in listed)
         log(f"[AUDIO] the microphone's call processing: {names or 'none'}")
@@ -273,9 +284,22 @@ def _settle_effects(client, leave_level: bool) -> bool:
         for guid in stuck:
             log(f"[AUDIO] this microphone's {EFFECT_NAMES[guid]} cannot be "
                 f"switched off; it runs before Boost voice")
-        return aec_on
+        if aec == "switch on":
+            # Turned off by the user or the maker's audio software. The
+            # control interface being there only says it is supported.
+            try:
+                _call(manager, 6, [ctypes.c_void_p, ctypes.c_int],
+                      ctypes.byref(_guid(AEC_EFFECT)), 1,
+                      what="SetAudioEffectState")
+                log("[AUDIO] switched Windows' echo cancelling on for this "
+                    "recording")
+                aec = "on"
+            except OSError as e:
+                log(f"[AUDIO] could not switch echo cancelling on: {e}")
+                aec = "off"
+        return aec
     except OSError:
-        return False
+        return None
     finally:
         _release(manager)
 
@@ -314,6 +338,8 @@ class CommsCapture:
         self._objects = []
         self._active = False
         self._lock = threading.Lock()
+        self._gaps = 0
+        self._started_reading = False
         try:
             self._open(wanted_name, same)
             if start:
@@ -361,6 +387,11 @@ class CommsCapture:
         # Before the AEC check, so its answer can count as one, and so a
         # whisper reaches Boost voice untouched by the rest of the chain.
         effect_aec = _settle_effects(client, self.leave_level)
+        if effect_aec == "off":
+            # Listed, and off for good: the control interface would still be
+            # there, and trusting it said "Windows is cancelling echo" over
+            # a microphone where nothing was.
+            raise NoNativeEcho(f"{self.name}'s echo cancelling is switched off")
         control = _service(client, IID_AEC_CONTROL)
         if control is not None:
             try:
@@ -373,7 +404,7 @@ class CommsCapture:
             finally:
                 _release(control)
             how = "with the output as its reference"
-        elif effect_aec:
+        elif effect_aec == "on":
             how = "with Windows choosing its reference"
         else:
             raise NoNativeEcho(f"{self.name} has no echo cancelling of its own")
@@ -392,6 +423,9 @@ class CommsCapture:
         if not self._active:
             _call(self._client, 10, [], what="Start")
             self._active = True
+            # The first packet after a start is flagged discontinuous by
+            # design; it is not a gap.
+            self._started_reading = False
 
     def stop_stream(self) -> None:
         _co_init()
@@ -445,6 +479,14 @@ class CommsCapture:
                   ctypes.byref(data), ctypes.byref(frames), ctypes.byref(flags),
                   None, None, what="GetBuffer")
             n = frames.value
+            if flags.value & BUFFER_DISCONTINUITY and self._started_reading:
+                # Audio was lost before this packet: the engine's buffer ran
+                # over while nothing read it. Rare; worth one line when it is.
+                self._gaps += 1
+                if self._gaps in (1, 10, 100):
+                    log(f"[AUDIO] the microphone's audio had a gap "
+                        f"({self._gaps} so far) - the app fell behind reading it")
+            self._started_reading = True
             try:
                 if flags.value & BUFFER_SILENT or not data.value:
                     chunk = bytes(2 * n)

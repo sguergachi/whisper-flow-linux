@@ -164,8 +164,8 @@ def test_with_boost_on_windows_does_not_suppress_or_level_a_whisper():
                (aec_win.NS_EFFECT.lower(), True, True),
                (aec_win.AGC_EFFECT, True, True),
                ("{6F64ADC3-8211-11E2-8C70-2C27D7F001FA}", True, True)]
-    aec_on, switch_off, stuck = aec_win.plan_effects(effects, leave_level=True)
-    assert aec_on is True
+    aec, switch_off, stuck = aec_win.plan_effects(effects, leave_level=True)
+    assert aec == "on"
     assert switch_off == [aec_win.NS_EFFECT, aec_win.AGC_EFFECT]
     assert stuck == []
 
@@ -181,8 +181,17 @@ def test_what_cannot_be_switched_off_is_said_and_what_is_off_is_left():
 def test_with_boost_off_the_call_processing_is_left_alone():
     effects = [(aec_win.AEC_EFFECT, True, True),
                (aec_win.NS_EFFECT, True, True), (aec_win.AGC_EFFECT, True, True)]
-    assert aec_win.plan_effects(effects, leave_level=False) == (True, [], [])
-    assert aec_win.plan_effects([(aec_win.AEC_EFFECT, True, False)], True)[0] is False
+    assert aec_win.plan_effects(effects, leave_level=False) == ("on", [], [])
+
+
+def test_echo_cancelling_listed_off_is_switched_on_or_refused():
+    """The control interface only says echo cancelling is supported; the
+    list says whether it is running. Trusting the interface logged 'Windows
+    is cancelling echo' over a microphone where it was switched off."""
+    plan = aec_win.plan_effects
+    assert plan([(aec_win.AEC_EFFECT, True, False)], True)[0] == "switch on"
+    assert plan([(aec_win.AEC_EFFECT, False, False)], True)[0] == "off"
+    assert plan([(aec_win.NS_EFFECT, True, True)], False)[0] is None
 
 
 def test_an_effect_id_reads_back_as_its_guid():
@@ -290,3 +299,47 @@ def test_a_call_stream_opens_or_says_why_not():
         stream.read(160)
     finally:
         stream.close()
+
+
+def test_a_passing_failure_does_not_switch_it_off_for_the_session(
+        recorder, monkeypatch):
+    """Busy, or not ready after waking: asked again soon, not never."""
+    asked = []
+
+    def busy(*a, **k):
+        asked.append(a)
+        raise OSError("Initialize failed: 0x8889000A")
+
+    monkeypatch.setattr(aec_win, "CommsCapture", busy)
+    recorder.pa.open.return_value = Mock()
+    now = [1000.0]
+    monkeypatch.setattr(audio_module.time, "monotonic", lambda: now[0])
+    recorder._open_fresh_stream(480)
+    recorder._open_fresh_stream(480)
+    assert len(asked) == 1                       # not on every press
+    now[0] += audio_module.NATIVE_ECHO_RETRY_S + 1
+    monkeypatch.setattr(aec_win, "CommsCapture", _Comms)
+    _Comms.made = []
+    assert isinstance(recorder._open_fresh_stream(480), _Comms)
+
+
+def test_the_default_microphone_without_it_is_asked_again_later(
+        recorder, monkeypatch):
+    """The user can change which microphone is the default."""
+    monkeypatch.setattr(recorder, "_input_device_index", lambda: None)
+    asked = []
+
+    def no_echo(*a, **k):
+        asked.append(a)
+        raise aec_win.NoNativeEcho("not this one")
+
+    monkeypatch.setattr(aec_win, "CommsCapture", no_echo)
+    recorder.pa.open.return_value = Mock()
+    now = [1000.0]
+    monkeypatch.setattr(audio_module.time, "monotonic", lambda: now[0])
+    recorder._open_fresh_stream(480)
+    recorder._open_fresh_stream(480)
+    assert len(asked) == 1
+    now[0] += audio_module.NATIVE_ECHO_DEFAULT_RETRY_S + 1
+    recorder._open_fresh_stream(480)
+    assert len(asked) == 2

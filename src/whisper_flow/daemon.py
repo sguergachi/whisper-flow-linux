@@ -965,6 +965,9 @@ class WhisperFlowDaemon:
             pass
         self.stop_recording_event = threading.Event()
         self.recording_start_time = time.time()
+        # This recording has not sounded its start yet; one from before that
+        # never sounded its stop must not have this one's stop answer it.
+        self._start_sound_played = False
 
         try:
             # Save the currently active window UUID for focus restoration at paste time
@@ -1135,6 +1138,16 @@ class WhisperFlowDaemon:
         This is the end of the PTL window: the microphone is live, so the
         overlay can honestly say "speak now".
         """
+        # A tap during a slow open: the key came up, the stop ran (no stop
+        # sound - nothing had started), and the pill went to processing.
+        # The microphone opening after that played the start sound with no
+        # key held, put the "speak now" pill over the processing one, and
+        # left the start marked as sounded for a later stop to answer.
+        stopped = getattr(self, "stop_recording_event", None)
+        if stopped is not None and stopped.is_set():
+            log("[DAEMON] the microphone opened after the key came up; "
+                "no start sound, the overlay stays on processing")
+            return
         ptl = getattr(self, "_ptl", None)
         if ptl is not None:
             ptl.mark("mic open")

@@ -242,3 +242,29 @@ def test_the_switch_reads_the_config_as_it_is_now(tmp_path):
     instance._sounds = None
     instance.config = Mock(config_dir=tmp_path)
     assert instance._sound_player()._enabled() is False
+
+
+def test_a_tap_that_ends_before_the_mic_opens_makes_no_sound():
+    """The key came up during a slow open: the mic opening afterwards must
+    not say "speak now" with nothing held, nor cover the processing pill."""
+    import threading
+
+    from whisper_flow.daemon import WhisperFlowDaemon
+
+    instance = WhisperFlowDaemon.__new__(WhisperFlowDaemon)
+    instance.hud = Mock()
+    instance.tray_icon = None
+    instance.is_recording = True
+    instance.current_mode = "transcribe"
+    instance.recording_start_time = 0.0
+    instance.stop_recording_event = threading.Event()
+    instance.hotkey_manager = Mock()
+    instance.transcribe_app = Mock()
+    instance._level_file = None
+    played = []
+    instance._sounds = SimpleNamespace(play=played.append)
+
+    instance._stop_recording_locked()          # the tap: stop came first
+    instance._show_hud_now()                   # then the mic opened
+    assert played == []
+    instance.hud.show.assert_not_called()

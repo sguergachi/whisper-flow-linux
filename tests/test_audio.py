@@ -163,6 +163,53 @@ def test_no_canceller_writes_no_second_file(tmp_path):
     assert not (tmp_path / ("levels" + ECHO_SUFFIX)).exists()
 
 
+def test_windows_cancelling_is_accounted_for_once_per_recording(
+        tmp_path, monkeypatch):
+    """"It is not really cancelling" needs a number from the user's log:
+    the microphone before Windows' canceller against after, per recording."""
+    import whisper_flow.audio as audio_module
+    from whisper_flow.audio import UNMEASURED
+
+    said = []
+    monkeypatch.setattr(audio_module, "log", said.append)
+    recorder = _recorder()
+    recorder._reset_snr_latch()
+    path = tmp_path / "levels"
+    path.write_bytes(b"")
+    for _ in range(4):
+        recorder._write_level(str(path), _frame_at(100), 1000.0)
+    recorder._write_level(str(path), _frame_at(100), UNMEASURED)
+    recorder._close_echo(None)
+    line = [x for x in said if x.startswith("[ECHO] Windows")]
+    assert len(line) == 1 and "took out 20.0dB over 4 frames" in line[0]
+    recorder._close_echo(None)                  # said once, not again
+    assert len([x for x in said if x.startswith("[ECHO]")]) == 1
+
+
+def test_a_capture_loop_held_up_says_so_a_few_times(monkeypatch):
+    """The bars stall when the recorder comes back to the microphone late;
+    the log has to say when that happened, and not 2000 times."""
+    import whisper_flow.audio as audio_module
+
+    said = []
+    monkeypatch.setattr(audio_module, "log", said.append)
+    clock = [100.0]
+    monkeypatch.setattr(audio_module.time, "monotonic", lambda: clock[0])
+    recorder = _recorder()
+    recorder._reset_snr_latch()
+    for gap in [0.03] * 5 + [0.4, 0.03, 0.6, 0.5, 0.9, 0.03]:
+        recorder._note_stall()
+        clock[0] += gap
+    recorder._note_stall()
+    stalls = [x for x in said if "held up" in x]
+    assert len(stalls) == audio_module.CAPTURE_STALLS_LOGGED
+    assert "400ms" in stalls[0]
+    assert recorder._stalls == 4
+    recorder._reset_snr_latch()             # the next recording starts clean
+    recorder._note_stall()
+    assert recorder._stalls == 0
+
+
 def test_the_level_before_cancelling_comes_from_whichever_canceller_runs():
     from types import SimpleNamespace
 

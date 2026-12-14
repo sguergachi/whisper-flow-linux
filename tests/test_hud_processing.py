@@ -196,6 +196,51 @@ REAL_WHISPER = [149, 62, 37, 27, 27, 22, 15, 15, 16, 18, 17, 21, 24, 29, 30,
                 16, 15, 18, 18, 25, 26, 17, 16, 15, 15]
 
 
+def _bars(levels, boost):
+    """Each level's bar height, as the overlay's level thread works it out."""
+    from whisper_flow.hud_app import (BOOST_PEAK_DECAY, LEVEL_GAMMA,
+                                      PEAK_DECAY, PEAK_FLOOR)
+    peak, history, out = 0.0, [], []
+    decay = BOOST_PEAK_DECAY if boost else PEAK_DECAY
+    for value in levels:
+        floor = (hud_anim.room_floor(history[-hud_anim.RMS_HISTORY:])
+                 if boost else 0.0)
+        peak = max(peak * decay, value, 0.0 if boost else PEAK_FLOOR)
+        out.append(hud_anim.bar_level(value, peak, floor, boost, LEVEL_GAMMA))
+        history.append(value)
+    return out
+
+
+def test_with_the_boost_a_real_whisper_fills_the_bars_and_the_room_does_not():
+    """"I want to notice the waveforms getting bigger, to show it's hearing
+    me clear." Under the plain scale the whisper's syllables were drawn at
+    0.4 of the bar and the room between them at 0.25 - no difference to see.
+    With the boost the room sits flat and the syllables stand up."""
+    whisper = [i for i, v in enumerate(REAL_WHISPER) if v >= 29 and i > 4]
+    room = [i for i, v in enumerate(REAL_WHISPER) if v <= 17 and i > 4]
+    boosted, plain = _bars(REAL_WHISPER, True), _bars(REAL_WHISPER, False)
+    assert min(boosted[i] for i in whisper) >= 0.5
+    assert max(boosted[i] for i in whisper) >= 0.8
+    assert max(plain[i] for i in whisper) < 0.5
+    assert max(boosted[i] for i in room) <= 0.1
+
+
+def test_with_the_boost_a_wavering_room_stays_low():
+    """A fan's floor of 100 that wavers to 140: never a whisper's height."""
+    import random
+    rnd = random.Random(4)
+    fan = [100 + rnd.uniform(-15, 40) for _ in range(120)]
+    assert max(_bars(fan, True)[40:]) < 0.35
+
+
+def test_with_the_boost_speech_still_reads_as_speech():
+    """A normal voice over a quiet room reaches the top, as before."""
+    voice = [20] * 30 + [1500, 2200, 1800, 900, 2500, 1200] * 5
+    bars = _bars(voice, True)
+    assert max(bars[30:]) == 1.0
+    assert max(bars[5:30]) <= 0.1
+
+
 def _colours(levels, boost):
     """The pill's (risk, lift) after each level, as the overlay keeps them:
     a None leaves what the last words earned."""

@@ -244,6 +244,39 @@ def test_an_effect_id_reads_back_as_its_guid():
 
 
 # ----------------------------------------------------------- the endpoint
+def _pointed(monkeypatch, output, refuse=()):
+    """What _point_at_the_output asked the control for, and what it said."""
+    asked = []
+
+    def call(obj, index, argtypes, *args, what=""):
+        asked.append(args[0])
+        if args[0] in refuse:
+            raise OSError("E_INVALIDARG")
+
+    monkeypatch.setattr(aec_win, "_call", call)
+    monkeypatch.setattr(aec_win, "default_output", lambda enumerator: output)
+    stream = aec_win.CommsCapture.__new__(aec_win.CommsCapture)
+    stream._enumerator = None
+    return asked, stream._point_at_the_output(object())
+
+
+def test_the_echo_reference_is_the_output_music_plays_through(monkeypatch):
+    """NULL followed the communications default: music on the speakers, a
+    headset set for calls, and the canceller listened to the headset."""
+    asked, how = _pointed(monkeypatch, ("{0.0.0}.{speakers}", "Speakers"))
+    assert asked == ["{0.0.0}.{speakers}"]
+    assert "Speakers" in how
+
+
+def test_an_output_it_will_not_take_falls_back_to_windows_choice(monkeypatch):
+    asked, how = _pointed(monkeypatch, ("{0.0.0}.{x}", "X"),
+                          refuse={"{0.0.0}.{x}"})
+    assert asked == ["{0.0.0}.{x}", None]
+    assert "Windows choosing" in how
+    asked, _ = _pointed(monkeypatch, None)
+    assert asked == [None]
+
+
 def test_the_chosen_microphone_is_found_by_its_name():
     names = ["Speakers (Realtek)", "", "Microphone (Logi USB Headset)",
              "Microphone (2- Realtek(R) Audio)"]
@@ -397,6 +430,28 @@ def test_the_bus_question_is_answered_or_declined_on_this_machine():
     # And for a name nothing is called: declined, not raised.
     assert aec_win.capture_is_bluetooth("no such microphone",
                                         lambda a, b: a == b) is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="WASAPI is Windows'")
+def test_the_default_output_is_read_or_declined_on_this_machine():
+    """GetDefaultAudioEndpoint(eRender) and IMMDevice::GetId, for real: an
+    endpoint ID and a name, or None on a runner without speakers."""
+    import ctypes
+    aec_win._co_init()
+    enumerator = ctypes.c_void_p()
+    hr = ctypes.windll.ole32.CoCreateInstance(
+        ctypes.byref(aec_win._guid(aec_win.CLSID_ENUMERATOR)), None,
+        aec_win.CLSCTX_ALL, ctypes.byref(aec_win._guid(aec_win.IID_ENUMERATOR)),
+        ctypes.byref(enumerator))
+    assert hr >= 0
+    try:
+        output = aec_win.default_output(enumerator)
+    finally:
+        aec_win._release(enumerator)
+    if output is not None:
+        endpoint, name = output
+        assert endpoint.startswith("{0.0.0.")      # render endpoints' prefix
+        assert isinstance(name, str)
 
 
 # --------------------------------------------- the meter beside the call

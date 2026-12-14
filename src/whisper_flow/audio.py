@@ -461,6 +461,36 @@ class RoomGate:
         return self.run >= TRIM_RUN_FRAMES
 
 
+# A capture loop that took this long to come back for the next 30ms frame
+# was held up, and says so in the log (_note_stall), a few times a recording.
+CAPTURE_STALL_S = 0.25
+CAPTURE_STALLS_LOGGED = 3
+
+
+def _raise_capture_priority() -> None:
+    """On Windows, the recording thread above the app's others.
+
+    The transcriber's live passes run beside a recording on every core it
+    can have, and a capture loop that waits behind them comes back to the
+    microphone late: the frames are not lost - the device buffers them - but
+    they reach the pill in a burst, and the bars stall and then jump. A
+    thread that reads 30ms of audio and writes a level asks for little; it
+    should get it when it asks. Best effort; never raises.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        kernel32.SetThreadPriority(kernel32.GetCurrentThread(),
+                                   THREAD_PRIORITY_ABOVE_NORMAL)
+    except Exception:
+        pass
+
+
+THREAD_PRIORITY_ABOVE_NORMAL = 1
+
+
 def _above_the_room(frames: list, expected: int):
     """(first, last) frame of the runs that stand clear of the room, or None.
 
@@ -471,27 +501,31 @@ def _above_the_room(frames: list, expected: int):
         import numpy as np
     except Exception:
         return None
-    levels = []
-    for frame in frames:
-        if len(frame) != expected:
-            levels.append(0.0)
-            continue
-        x = np.frombuffer(frame, dtype=np.int16).astype(np.float64)
-        levels.append(float(np.sqrt(np.mean((x - x.mean()) ** 2))))
-    if not levels:
+    if not frames:
         return None
-    level = np.asarray(levels)
+    # One array for the whole clip: a Python loop over the frames was a
+    # fifth of every live pass at a minute of audio.
+    whole = [len(frame) == expected for frame in frames]
+    level = np.zeros(len(frames))
+    if any(whole):
+        x = np.frombuffer(b"".join(f for f, ok in zip(frames, whole) if ok),
+                          dtype=np.int16).astype(np.float64)
+        x = x.reshape(-1, expected // 2)
+        level[np.asarray(whole)] = x.std(axis=1)
     floor = float(np.percentile(level, 10))
     loud = level > max(floor * TRIM_ENERGY_RATIO, TRIM_ENERGY_MIN)
-    first = last = None
-    run = 0
-    for index, is_loud in enumerate(loud):
-        run = run + 1 if is_loud else 0
-        if run >= TRIM_RUN_FRAMES:
-            start = index - run + 1
-            first = start if first is None else first
-            last = index
-    return None if first is None else (first, last)
+    # Runs of at least TRIM_RUN_FRAMES loud frames: the first one's start
+    # and the last one's end.
+    run = np.convolve(loud.astype(np.int32), np.ones(TRIM_RUN_FRAMES,
+                                                     dtype=np.int32))
+    ends = np.flatnonzero(run[:len(loud)] >= TRIM_RUN_FRAMES)
+    if ends.size == 0:
+        return None
+    first = int(ends[0]) - TRIM_RUN_FRAMES + 1
+    # The last loud frame of the last run: from its first full window on,
+    # every frame to the end of the run counts.
+    last = int(ends[-1])
+    return first, last
 
 
 # Where Windows keeps one key per capture endpoint - every microphone it has
@@ -1737,6 +1771,7 @@ class AudioRecorder:
         """
         capture_rate, channels = self._stream_format(stream)
         try:
+            self._note_stall()
             data = stream.read(self._capture_frames(chunk, capture_rate),
                                exception_on_overflow=False)
             data = self._to_mono(data, channels)
@@ -1754,6 +1789,29 @@ class AudioRecorder:
             # raw audio is wrong-rated but present.
             log(f"[AUDIO] could not convert {capture_rate}Hz audio: {e}")
             return data
+
+    def _note_stall(self) -> None:
+        """Log when the capture loop came back to the microphone late.
+
+        A read waits for the next frame, 30ms; a loop that took far longer
+        to get back to it was held up - by the CPU, the GIL, a slow level
+        write - and the pill's bars stop and then jump. "The waveform slows
+        down" needs this in the log to be told apart from a slow pill.
+        """
+        now = time.monotonic()
+        last = getattr(self, "_last_read_at", None)
+        self._last_read_at = now
+        if last is None:
+            return
+        gap = now - last
+        if gap < CAPTURE_STALL_S:
+            return
+        count = getattr(self, "_stalls", 0) + 1
+        self._stalls = count
+        if count <= CAPTURE_STALLS_LOGGED:
+            log(f"[AUDIO] the capture loop was held up {gap * 1000:.0f}ms "
+                f"before a read"
+                f"{' (no more of these logged this recording)' if count == CAPTURE_STALLS_LOGGED else ''}")
 
     @staticmethod
     def _loudness(frames: list) -> tuple[int, int]:
@@ -1811,6 +1869,11 @@ class AudioRecorder:
                 return
             rms = int(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
             _append_level(level_file, rms)
+            if before is not None and before != UNMEASURED:
+                tally = self.__dict__.setdefault("_echo_tally", [0, 0.0, 0.0])
+                tally[0] += 1
+                tally[1] += float(before) ** 2
+                tally[2] += float(rms) ** 2
             if before is not None:
                 _append_level(level_file + ECHO_SUFFIX,
                               rms if before == UNMEASURED else
@@ -1828,6 +1891,7 @@ class AudioRecorder:
         with _AUDIO_SYSTEM_LOCK:        # never in the middle of a rescan
             self._capturing = True
         self._reset_resampler()
+        _raise_capture_priority()
         try:
             return self._record_push_to_talk(*args, **kwargs)
         finally:
@@ -2026,6 +2090,7 @@ class AudioRecorder:
         with _AUDIO_SYSTEM_LOCK:        # never in the middle of a rescan
             self._capturing = True
         self._reset_resampler()
+        _raise_capture_priority()
         try:
             return self._record_until_silence(*args, **kwargs)
         finally:
@@ -2287,6 +2352,9 @@ class AudioRecorder:
         self._latched_floor = None
         self._live_prepare_light_logged = False
         self._whisper_trim_noted = False
+        self._echo_tally = [0, 0.0, 0.0]
+        self._last_read_at = None
+        self._stalls = 0
 
     def _plain_boost(self, audio: bytes) -> bytes:
         """High-pass and peak-normalise: the conditioning a dictation is sent in.
@@ -2533,10 +2601,23 @@ class AudioRecorder:
             self._write_level(level_file, out,
                               self._before_cancelling(aec, None))
 
-    @staticmethod
-    def _close_echo(aec) -> None:
+    def _close_echo(self, aec) -> None:
         if aec is not None:
-            aec.close()
+            aec.close()     # echo.py logs its own account
+        else:
+            self._report_native_echo()
+
+    def _report_native_echo(self) -> None:
+        """Windows' canceller, in one line per recording: the microphone
+        before it (the meter beside the call) against what it handed over.
+        echo.py's session says the same of its own."""
+        tally = self.__dict__.pop("_echo_tally", None)
+        if not tally or tally[0] == 0 or tally[2] <= 0:
+            return
+        frames, before, after = tally
+        log(f"[ECHO] Windows took out {10 * np.log10(before / after):.1f}dB "
+            f"over {frames} frames (before {np.sqrt(before / frames):.0f}, "
+            f"after {np.sqrt(after / frames):.0f} RMS)")
 
     def _check_pyaudio(self) -> bool:
         """Check if PyAudio is available.

@@ -276,6 +276,10 @@ WAITING_LIT = 0.38
 READY_EASE = 0.22    # how fast it lights once the microphone is capturing
 PEAK_DECAY = 0.95    # adaptive gain, so quiet speech still reads
 PEAK_FLOOR = 150.0   # below this the gain stops opening up, or idle noise dances
+# With Boost voice the scale lets go of a loud moment faster - the key's click
+# as the pill opens pinned it for a second over the whisper that followed -
+# and has no floor, the room being taken off below it (hud_anim.bar_level).
+BOOST_PEAK_DECAY = 0.90
 # The levels are the RMS of 16-bit audio, so nothing above this is a level at
 # all - it is a misread of the file. Skipping those rather than letting them
 # set the gain matters because the gain is sticky: one impossible value used
@@ -286,6 +290,10 @@ LEVEL_CEILING = 32767.0
 LEVEL_GAMMA = 0.65   # loudness is perceptual; linear RMS leaves speech near flat
 # Longer than the daemon's max recording; purely a stuck-overlay backstop.
 MAX_LIFETIME_S = 600
+# A display frame this long after the last, while the pill is up, is logged
+# (hud.log), a few times a recording.
+LATE_FRAME_S = 0.15
+LATE_FRAMES_LOGGED = 3
 # How often the level thread looks for new samples. Its own thread, so this
 # costs nothing the render loop can feel.
 LEVEL_POLL_S = 0.02
@@ -1591,6 +1599,8 @@ class HudWindow(Gtk.Window):
             self.boost_lift = 0.0
         self.shown_risk = 0.0
         self.shown_lift = 0.0
+        self._late_frames = 0
+        self._last_tick = None      # the gap behind the first frame is the park
         self.start = time.monotonic()
         self._start_fade_in()
         self._quitting = False
@@ -2042,6 +2052,8 @@ class HudWindow(Gtk.Window):
         last, self._last_tick = self._last_tick, now
         # The first frame after parking has a gap of minutes behind it.
         dt = 1 / 60 if last is None else min(max(now - last, 0.0), 0.25)
+        if last is not None:
+            self._note_late_frame(now - last)
         try:
             self._frame(dt)
         except Exception as e:
@@ -2049,6 +2061,20 @@ class HudWindow(Gtk.Window):
                 self._tick_failed = True
                 print(f"[HUD] frame failed: {e!r}", flush=True)
         return GLib.SOURCE_CONTINUE
+
+    def _note_late_frame(self, gap: float) -> None:
+        """Into hud.log: a frame that came long after the one before, while
+        the pill is up. "The waveform slows down" is this - the pill not
+        drawn - or the recorder's levels arriving late, which the daemon's
+        log reports (audio.py, _note_stall); the two logs tell them apart."""
+        if gap < LATE_FRAME_S or not self.get_visible():
+            return
+        count = getattr(self, "_late_frames", 0) + 1
+        self._late_frames = count
+        if count <= LATE_FRAMES_LOGGED:
+            print(f"[HUD] a frame came {gap * 1000:.0f}ms after the last"
+                  f"{' while processing' if self.processing else ''}",
+                  flush=True)
 
     def _frame(self, dt: float = 1 / 60):
         if self._resident and not self.get_visible():
@@ -2183,6 +2209,7 @@ class HudWindow(Gtk.Window):
                 continue
             if self.processing:
                 continue        # no more levels are coming; do not read
+            first_read = self.level_pos == 0
             try:
                 with open(path, "rb") as handle:
                     handle.seek(0, 2)
@@ -2196,16 +2223,26 @@ class HudWindow(Gtk.Window):
             except Exception:
                 continue
             boosted = self._boosted(path)
+            # With the boost the peak may come down to a whisper's: the
+            # room is taken off below it (hud_anim.bar_level), so the
+            # bars do not dance in a quiet room for it.
+            peak_floor = 0.0 if boosted else PEAK_FLOOR
+            decay = BOOST_PEAK_DECAY if boosted else PEAK_DECAY
 
             with self._levels_lock:
+                if boosted and first_read:
+                    # From the first word, not after PEAK_FLOOR has decayed
+                    # to a whisper's size over a second and a half.
+                    self.peak = 0.0
+                floor = _anim.room_floor(self._rms_history) if boosted else 0.0
                 for value in values:
                     value = abs(value)
                     if value > LEVEL_CEILING:
                         continue
-                    self.peak = max(self.peak * PEAK_DECAY, float(value),
-                                    PEAK_FLOOR)
-                    self.targets.append(
-                        min(1.0, (value / self.peak) ** LEVEL_GAMMA))
+                    self.peak = max(self.peak * decay, float(value),
+                                    peak_floor)
+                    self.targets.append(_anim.bar_level(
+                        value, self.peak, floor, boosted, LEVEL_GAMMA))
                     self._rms_history.append(float(value))
                 for value in self._read_echo(path):
                     value = abs(value)
@@ -2214,8 +2251,8 @@ class HudWindow(Gtk.Window):
                     # Against the same scale as the bars in front, so the
                     # part that stands above them is in proportion.
                     self.peak = max(self.peak, float(value))
-                    self.echo_targets.append(
-                        min(1.0, (value / self.peak) ** LEVEL_GAMMA))
+                    self.echo_targets.append(_anim.bar_level(
+                        value, self.peak, floor, boosted, LEVEL_GAMMA))
                 if self._rms_history:
                     # None is a pause: keep the colour the last words
                     # earned instead of judging the silence.

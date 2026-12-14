@@ -70,3 +70,8 @@ rule was written against.
    shows when nothing was. It is never a colour: it is not a warning, and
    it must not compete with the voice in front of it. *"The canceled out
    would be dark gray bars showing behind."*
+   With Boost voice on, the bars are drawn above the room rather than
+   from silence: the room's own level sits flat, and a whisper stands most
+   of the way up. A whisper the boost can hear has to look heard. *"I want
+   to notice the waveforms getting bigger to show that it's hearing me
+   clear."*

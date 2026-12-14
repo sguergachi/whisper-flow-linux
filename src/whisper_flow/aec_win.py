@@ -206,6 +206,30 @@ def _string_property(device, pkey) -> str:
         _release(store)
 
 
+def default_output(enumerator) -> tuple[str, str] | None:
+    """The endpoint ID and name of the output sound is playing through -
+    the default console render device, the one music and video use - or
+    None when there is none or it cannot be read."""
+    device = ctypes.c_void_p()
+    raw = ctypes.c_void_p()
+    try:
+        _call(enumerator, 4, [ctypes.c_int, ctypes.c_int,
+                              ctypes.POINTER(ctypes.c_void_p)],
+              E_RENDER, E_CONSOLE, ctypes.byref(device),
+              what="GetDefaultAudioEndpoint(render)")
+        _call(device, 5, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(raw),
+              what="GetId")
+        if not raw.value:
+            return None
+        return ctypes.wstring_at(raw.value), _friendly_name(device)
+    except OSError:
+        return None
+    finally:
+        if raw.value:
+            ctypes.windll.ole32.CoTaskMemFree(raw)
+        _release(device)
+
+
 def is_bluetooth_instance(instance_id: str) -> bool:
     """Whether a device node's instance ID is on a Bluetooth bus."""
     return (instance_id or "").upper().startswith("BTH")
@@ -490,15 +514,9 @@ class CommsCapture:
         control = _service(client, IID_AEC_CONTROL)
         if control is not None:
             try:
-                # NULL: Windows' own pick of reference, which is the output
-                # the user is listening to.
-                _call(control, 3, [ctypes.c_wchar_p], None,
-                      what="SetEchoCancellationRenderEndpoint")
-            except OSError as e:
-                log(f"[AUDIO] echo reference left to Windows: {e}")
+                how = self._point_at_the_output(control)
             finally:
                 _release(control)
-            how = "with the output as its reference"
         elif effect_aec == "on":
             how = "with Windows choosing its reference"
         else:
@@ -507,6 +525,32 @@ class CommsCapture:
         self._take_capture()
         log(f"[AUDIO] Windows is cancelling echo on {self.name} {how}")
         self._open_meter(wanted_name, same)
+
+    def _point_at_the_output(self, control) -> str:
+        """Cancel what the default output plays, named outright.
+
+        NULL leaves the reference to "Windows' own algorithm", which follows
+        the communications default: with music on the speakers and a headset
+        set as the device for calls, the canceller listened to the silent
+        headset and nothing came out. The console default is the output
+        music and video play through, and the one echo.py's loopback hears.
+        """
+        output = default_output(self._enumerator)
+        if output is not None:
+            endpoint, name = output
+            try:
+                _call(control, 3, [ctypes.c_wchar_p], endpoint,
+                      what="SetEchoCancellationRenderEndpoint")
+                return f"with {name or 'the default output'} as its reference"
+            except OSError as e:
+                log(f"[AUDIO] cannot point echo cancelling at "
+                    f"{name or 'the default output'}: {e}")
+        try:
+            _call(control, 3, [ctypes.c_wchar_p], None,
+                  what="SetEchoCancellationRenderEndpoint")
+        except OSError as e:
+            log(f"[AUDIO] echo reference left to Windows: {e}")
+        return "with Windows choosing its reference"
 
     def _open_meter(self, wanted_name, same) -> None:
         """Open the same microphone a second time, not as a call, to measure.
@@ -568,6 +612,7 @@ class CommsCapture:
         if _call_hr < 0:
             raise OSError(f"CoCreateInstance failed: 0x{_call_hr & 0xFFFFFFFF:08X}")
         self._objects.append(enumerator)
+        self._enumerator = enumerator
         device = _open_device(enumerator, wanted_name, same)
         self._objects.append(device)
         self.name = _friendly_name(device) or (wanted_name or "default")

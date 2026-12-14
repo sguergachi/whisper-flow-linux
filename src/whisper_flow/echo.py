@@ -79,6 +79,11 @@ CLIP = 2.5
 SCALE_RATE = 0.1
 # Ring buffer length, seconds. Far longer than any delay or hold-back.
 RING_S = 8.0
+# What the filter learned of the echo path is kept between recordings for
+# this long. Fresh from zero it cancels 1-9dB in its first second, which
+# is the first words of every dictation; the path - speakers, room,
+# headphones on the head - is mostly the same a minute later.
+WARM_S = 600.0
 
 
 class ReferenceRing:
@@ -163,6 +168,10 @@ class Canceller:
     RESTORE_RATIO = 4.0
     # Smoothing of the two error energies, per block.
     ERR_SMOOTH = 0.5
+    # Blocks in a row of output louder than the microphone before the
+    # filter is thrown away: longer than the slowest output's delay
+    # (Bluetooth, a quarter of a second), so an onset is not a reset.
+    RESET_BLOCKS = 12
 
     def __init__(self, block: int, partitions: int = PARTITIONS,
                  step: float = STEP):
@@ -183,6 +192,28 @@ class Canceller:
         self.copies = 0
         self.s_back = self.s_fore = 0.0
         self.better = 0
+        self.louder = 0
+
+    def learned(self):
+        """The weights, to start a later recording from. None before the
+        filter has learned anything worth keeping."""
+        if self.copies == 0 or not self.Wf.any():
+            return None
+        return self.W.copy(), self.Wf.copy(), self.err_scale.copy()
+
+    def resume(self, learned) -> bool:
+        """Start from an earlier recording's weights. A path that has
+        changed since makes the output louder than the microphone, which
+        resets the filter (see process), so a stale start costs a block."""
+        W, Wf, err = learned
+        if W.shape != self.W.shape or err.shape != self.err_scale.shape:
+            return False
+        self.W[:] = W
+        self.Wf[:] = Wf
+        self.err_scale[:] = err
+        # Past the first blocks, so a wrong start is noticed at once.
+        self.blocks = 11
+        return True
 
     def process(self, mic, ref):
         """Mic and reference blocks (float, int16 scale) -> echo removed."""
@@ -200,16 +231,24 @@ class Canceller:
         mic_energy = float(np.dot(d, d))
         out_energy = float(np.dot(e, e))
         if self.blocks > 10 and out_energy > 2.0 * mic_energy + L * 4.0:
-            # Adding sound, not removing it: the path changed under the
-            # filter (headphones taken off, output switched). Start over
-            # rather than make it worse.
-            self.W[:] = 0
-            self.Wf[:] = 0
-            self.err_scale[:] = 0
-            self.s_back = self.s_fore = 0.0
-            self.better = 0
-            self.resets += 1
+            # Adding sound, not removing it. The microphone goes through
+            # as it was. For a moment that is an onset - music that has
+            # started in the reference and not yet reached the microphone,
+            # where a filter's smallest weights are louder than the room -
+            # and the filter is kept. For longer it is a path that changed
+            # under the filter (headphones taken off, output switched), and
+            # it starts over.
+            self.louder += 1
+            if self.louder >= self.RESET_BLOCKS:
+                self.W[:] = 0
+                self.Wf[:] = 0
+                self.err_scale[:] = 0
+                self.s_back = self.s_fore = 0.0
+                self.better = 0
+                self.louder = 0
+                self.resets += 1
             return d
+        self.louder = 0
 
         self.blocks += 1
         a = self.ERR_SMOOTH
@@ -266,6 +305,10 @@ class EchoSession:
         self.L = frame_len
         self.dt = frame_len / rate
         self.filter = Canceller(frame_len)
+        self.warm = _resume(self.filter, rate, frame_len)
+        self._played = 0
+        self._mic_energy = 0.0
+        self._out_energy = 0.0
         self.k = 0
         self.recent = collections.deque(maxlen=64)
         self.pending = None
@@ -328,9 +371,12 @@ class EchoSession:
                 self.read_pos = target
             ref = self.ring.read(self.read_pos, self.L).astype(np.float64)
             self.read_pos += self.L
+            out = self.filter.process(mic, ref)
             if ref.size and float(np.sqrt(np.mean(ref * ref))) > REF_SILENT_RMS:
                 self._heard_at = k
-            out = self.filter.process(mic, ref)
+                self._played += 1
+                self._mic_energy += float(np.dot(mic, mic))
+                self._out_energy += float(np.dot(out, out))
             return np.clip(np.round(out), -32768, 32767).astype("<i2").tobytes()
         except Exception as e:
             log(f"[ECHO] cancelling failed; passing the microphone through: {e}")
@@ -342,6 +388,51 @@ class EchoSession:
             self.source.close()
         except Exception:
             pass
+        if not self.failed:
+            try:
+                learned = self.filter.learned()
+            except Exception:
+                learned = None
+            if learned is not None:
+                _learned[(self.rate, self.L)] = (time.monotonic(), learned)
+        self._report()
+
+    def _report(self) -> None:
+        """One line per recording: whether anything played, and how much of
+        it came out. Without it "the echo is not cancelled" cannot be told
+        apart from "nothing reached the reference"."""
+        f = self.filter
+        if self.k == 0:
+            return
+        if self._played == 0:
+            log(f"[ECHO] nothing played during the recording "
+                f"({self.k} frames)")
+            return
+        taken = (10 * np.log10(self._mic_energy / self._out_energy)
+                 if self._out_energy > 0 and self._mic_energy > 0 else 0.0)
+        log(f"[ECHO] playing in {self._played}/{self.k} frames; "
+            f"{taken:.1f}dB taken out while it played"
+            f"{'; started warm' if self.warm else ''}"
+            f"{f'; reset {f.resets}x' if f.resets else ''}")
+
+
+# What earlier recordings' filters learned, by (rate, frame length):
+# (when, weights). See WARM_S.
+_learned: dict = {}
+
+
+def _resume(canceller: Canceller, rate: int, frame_len: int) -> bool:
+    kept = _learned.get((rate, frame_len))
+    if kept is None:
+        return False
+    when, learned = kept
+    if time.monotonic() - when > WARM_S:
+        _learned.pop((rate, frame_len), None)
+        return False
+    try:
+        return canceller.resume(learned)
+    except Exception:
+        return False
 
 
 # ------------------------------------------------------------------ sources

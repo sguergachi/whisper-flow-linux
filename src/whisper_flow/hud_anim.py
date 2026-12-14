@@ -143,6 +143,43 @@ def boost_lift(rms_history: list[float] | tuple[float, ...]) -> float | None:
     return hearing(rms_history, True)[1]
 
 
+# With Boost voice on, the bars show what stands above the room rather than
+# the room itself: a whisper of 25-40 RMS over a room of 16 was drawn at 0.4
+# of full height under a peak floored at 150, the room at 0.2, and nothing
+# about the pill said the boost could hear it. Everything up to this much of
+# the room's floor is drawn as nothing ...
+BOOST_ROOM_CUT = 1.3
+# ... and the scale above that is never narrower than this, nor than this
+# many times the floor: a room that wavers must not fill the bars.
+BOOST_MIN_SPAN = 16.0
+BOOST_SPAN_OF_FLOOR = 1.5
+
+
+def room_floor(rms_history) -> float:
+    """The quiet end of the recent levels: what the room alone gives."""
+    values = [float(v) for v in rms_history if v >= 0]
+    return _percentile(values, FLOOR_PERCENTILE) if len(values) >= 4 else 0.0
+
+
+def bar_level(value: float, peak: float, floor: float, boost: bool,
+              gamma: float) -> float:
+    """A bar's height, 0..1, for one level against the adaptive peak.
+
+    Without the boost, the level against the peak. With it, the part of the
+    level above the room against the part of the peak above it: the room
+    sits flat and a whisper reaches most of the way up, which is the boost
+    saying it hears you.
+    """
+    if not boost:
+        return min(1.0, (max(0.0, value) / max(peak, 1e-6)) ** gamma)
+    base = floor * BOOST_ROOM_CUT
+    span = max(peak - base, BOOST_MIN_SPAN, floor * BOOST_SPAN_OF_FLOOR)
+    above = value - base
+    if above <= 0.0:
+        return 0.0
+    return min(1.0, (above / span) ** gamma)
+
+
 def hearing(rms_history, boost: bool = False):
     """(risk, lift): noise_risk and boost_lift from one pass. Either is None
     when there is nothing to judge. Without boost the lift is always 0."""

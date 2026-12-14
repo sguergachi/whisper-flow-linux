@@ -139,6 +139,16 @@ def sample_audio_file():
 
 
 @pytest.fixture(autouse=True)
+def forget_the_learned_echo_path():
+    """echo.py keeps what a recording's filter learned for the next one; a
+    test must not start warm from whichever test ran before it."""
+    from whisper_flow import echo
+    echo._learned.clear()
+    yield
+    echo._learned.clear()
+
+
+@pytest.fixture(autouse=True)
 def forget_the_detected_accelerator():
     """Clear the accelerator cache between tests.
 

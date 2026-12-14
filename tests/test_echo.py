@@ -73,6 +73,78 @@ def test_the_headphone_leak_is_cancelled_and_the_whisper_kept(delay_ms):
     assert _db(out[speech] - near[speech], near[speech]) <= -10
 
 
+def _leak(played, delay_ms, seed=0, leak=0.15):
+    """Music through one acoustic path, chosen by seed, into the mic."""
+    rng = np.random.default_rng(1000 + seed)
+    path = rng.standard_normal(400) * np.exp(-np.arange(400) / 60)
+    path *= leak / np.abs(path).sum()
+    return np.convolve(np.concatenate(
+        [np.zeros(int(RATE * delay_ms / 1000)), played]), path)[:len(played)]
+
+
+def _dictation(seconds, delay_ms, music_seed, path_seed=0):
+    rng = np.random.default_rng(music_seed)
+    played = _music(RATE * seconds, rng)
+    mic = (_leak(played, delay_ms, path_seed)
+           + rng.standard_normal(len(played)) * 3)
+    return played, mic
+
+
+@pytest.mark.parametrize("delay_ms", [20, 120, 250])
+def test_the_next_dictation_cancels_from_its_first_second(delay_ms):
+    """A filter started from zero takes about a second to learn the path,
+    and that second was the first words of every dictation: 1-9dB taken out.
+    Started from the last recording's weights, the same path is cancelled
+    at once - new music, same headphones."""
+    played, mic = _dictation(6, delay_ms, music_seed=0)
+    first = Canceller(L)
+    _run(first, mic, played)
+
+    again, mic2 = _dictation(2, delay_ms, music_seed=7)
+    warm = Canceller(L)
+    assert warm.resume(first.learned())
+    one = slice(0, RATE)
+    assert _db(mic2[one], _run(warm, mic2, again)[one]) >= 12
+    assert _db(mic2[one], _run(Canceller(L), mic2, again)[one]) < 10
+
+
+def test_a_changed_path_is_relearned_not_made_worse():
+    """Headphones off since last time: the kept weights fit nothing, and
+    the filter learns the new path rather than adding the old one's echo."""
+    played, mic = _dictation(6, 120, music_seed=0)
+    first = Canceller(L)
+    _run(first, mic, played)
+    again, mic2 = _dictation(4, 120, music_seed=3, path_seed=5)
+    warm = Canceller(L)
+    warm.resume(first.learned())
+    out = _run(warm, mic2, again)
+    assert _db(mic2, out) > 0                    # never louder overall
+    late = slice(RATE * 3, RATE * 4)
+    assert _db(mic2[late], out[late]) >= 10
+
+
+def test_a_session_hands_what_it_learned_to_the_next(monkeypatch):
+    """Through EchoSession: close() keeps the weights, the next session of
+    the same shape starts from them, and they go stale after WARM_S."""
+    session = EchoSession(_FakeSource(), RATE, L)
+    assert session.warm is False
+    session.filter.learned = lambda: (np.ones_like(session.filter.W),
+                                      np.ones_like(session.filter.Wf),
+                                      np.ones_like(session.filter.err_scale))
+    session.close()
+    nxt = EchoSession(_FakeSource(), RATE, L)
+    assert nxt.warm is True
+    assert nxt.filter.Wf.all()
+    # Another frame length is another filter.
+    assert EchoSession(_FakeSource(), RATE, 320).warm is False
+    monkeypatch.setattr(echo, "WARM_S", -1.0)
+    assert EchoSession(_FakeSource(), RATE, L).warm is False
+
+
+def test_a_filter_that_learned_nothing_leaves_nothing():
+    assert Canceller(L).learned() is None
+
+
 def test_with_nothing_playing_the_microphone_is_untouched():
     rng = np.random.default_rng(1)
     mic = _whisper(RATE * 3, rng)

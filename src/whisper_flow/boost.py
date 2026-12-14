@@ -37,6 +37,56 @@ MAX_GAIN = 300.0
 HIGHPASS_HZ = 80.0
 
 
+# The press and the release of the push-to-talk key land in the microphone as
+# clicks, often the loudest thing in a whispered clip: one at 8946 over a
+# voice whose loud syllables reached ~150 held the gain to 3x, and also read
+# as "loud enough" so every louder retry refused. The ends are left out of
+# the peak, and so is anything louder than the clip's own loud speech can
+# account for.
+EDGE_MS = 120
+PEAK_PERCENTILE = 99.9
+PEAK_OVER_PERCENTILE = 2.0
+
+
+def peak_of(samples: np.ndarray) -> int:
+    """The true peak, 0-32767. int32 first: abs(-32768) is -32768 in int16."""
+    if samples.size == 0:
+        return 0
+    return int(min(32767, np.abs(samples.astype(np.int32)).max()))
+
+
+def speech_peak(samples: np.ndarray, rate: int) -> float:
+    """The peak a gain should be set from: the speech's, not a click's.
+
+    The key's clicks at either end are skipped, and the result is held to
+    PEAK_OVER_PERCENTILE x the 99.9th percentile, which a click a few
+    milliseconds long does not move and a voice's own peaks sit well inside.
+    """
+    x = np.abs(np.asarray(samples, dtype=np.float64))
+    if x.size == 0:
+        return 0.0
+    edge = int(rate * EDGE_MS / 1000)
+    if x.size > 4 * edge:
+        x = x[edge:-edge]
+    top = float(x.max())
+    typical = float(np.percentile(x, PEAK_PERCENTILE))
+    return min(top, PEAK_OVER_PERCENTILE * typical) if typical > 0 else top
+
+
+def soft_limit(samples: np.ndarray, ceiling: float = 32767.0,
+               knee: float = TARGET_PEAK) -> np.ndarray:
+    """int16 samples, with anything over `knee` x ceiling rounded off rather
+    than clipped flat - what a gain set from the speech does to a click."""
+    x = np.asarray(samples, dtype=np.float64)
+    start = knee * ceiling
+    room = ceiling - start
+    over = np.abs(x) > start
+    if np.any(over):
+        excess = (np.abs(x[over]) - start) / room
+        x[over] = np.sign(x[over]) * (start + room * np.tanh(excess))
+    return np.clip(np.round(x), -32768, 32767).astype(np.int16)
+
+
 def needs_boost(peak: int) -> bool:
     """Whether a recording is quiet enough to be worth retrying louder."""
     return DEAD_PEAK <= peak < int(TARGET_PEAK * 32767 * 0.25)
@@ -77,7 +127,7 @@ def boost_wav(path: str, out_path: str) -> float | None:
         if samples.size == 0:
             return None
 
-        peak = int(np.abs(samples).max())
+        peak = int(speech_peak(samples, rate))
         if peak < DEAD_PEAK:
             log(f"[BOOST] peak {peak} is below the noise floor; nothing to lift")
             return None
@@ -87,7 +137,7 @@ def boost_wav(path: str, out_path: str) -> float | None:
             return None
 
         filtered = _highpass(samples, rate)
-        filtered_peak = float(np.abs(filtered).max())
+        filtered_peak = speech_peak(filtered, rate)
         if filtered_peak < 1.0:
             return None
 
@@ -95,11 +145,11 @@ def boost_wav(path: str, out_path: str) -> float | None:
         if gain <= 1.05:
             return None                      # already as loud as it needs to be
 
-        louder = np.clip(filtered * gain, -32768, 32767).astype(np.int16)
+        louder = soft_limit(filtered * gain)
         _write_wav(out_path, louder, rate, channels=channels, width=width)
 
         log(f"[BOOST] amplified {gain:.0f}x (peak {peak} -> "
-            f"{int(np.abs(louder).max())})")
+            f"{peak_of(louder)})")
         return gain
     except Exception as e:
         log(f"[BOOST] could not amplify: {e}")
@@ -129,7 +179,7 @@ def rescue_wav(path: str, out_path: str,
         if samples.size == 0:
             return None
 
-        peak_before = int(np.abs(samples).max())
+        peak_before = peak_of(samples)
         if peak_before < DEAD_PEAK:
             log(f"[RESCUE] peak {peak_before} is dead; nothing to lift")
             return None
@@ -152,7 +202,7 @@ def rescue_wav(path: str, out_path: str,
             noise_ref=noise_ref,
             gate_threshold=gate_threshold,
         )
-        peak_after = int(np.abs(rescued).max())
+        peak_after = peak_of(rescued)
         # Report speech lift relative to input peak (can be <1 if we cut bass).
         gain = (peak_after / peak_before) if peak_before else 1.0
         _write_wav(out_path, rescued, rate, channels=channels, width=width)

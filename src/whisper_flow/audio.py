@@ -42,7 +42,7 @@ except ImportError:
     pyaudio = None
 
 from . import audio_debug, denoise, echo
-from .boost import DEAD_PEAK, needs_boost
+from .boost import DEAD_PEAK, needs_boost, peak_of, soft_limit, speech_peak
 from .config import Config
 from .logging import log
 from .system import SystemManager
@@ -1485,7 +1485,8 @@ class AudioRecorder:
             samples = np.frombuffer(b"".join(frames), dtype=np.int16)
             if samples.size == 0:
                 return 0, 0
-            return int(np.abs(samples).max()), int(np.abs(samples).mean())
+            return (peak_of(samples),
+                    int(np.abs(samples.astype(np.int32)).mean()))
         except Exception:
             return 0, 0
 
@@ -1973,12 +1974,15 @@ class AudioRecorder:
         samples = np.frombuffer(audio, dtype=np.int16)
         base, _ = denoise.high_pass(samples, self.config.sample_rate,
                                     cutoff_hz=denoise.HIGHPASS_HZ)
-        peak = float(np.abs(base).max())
-        if peak <= 1.0:
+        # The speech's peak, not the key click's: see boost.speech_peak.
+        peak = speech_peak(base, self.config.sample_rate)
+        if peak < DEAD_PEAK:
+            # A muted or dead input: 300x of nothing is loud hiss, which
+            # Whisper is happy to hear words in.
             return audio
         gain = min(denoise.PLAIN_BOOST_MAX_GAIN,
                    denoise.PLAIN_BOOST_TARGET * 32767.0 / peak)
-        return np.clip(base * gain, -32768, 32767).astype(np.int16).tobytes()
+        return soft_limit(base * gain).tobytes()
 
     def prepare_frames(self, frames: list) -> list:
         """Condition frames for a live transcription pass.

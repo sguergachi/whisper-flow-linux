@@ -181,3 +181,86 @@ def test_an_empty_recording_is_survived(out_path):
         assert boost_wav(src, out_path) is None
     finally:
         os.unlink(src)
+
+
+# ------------------------------------------------ the peak a gain is set from
+def _whisper_with_click(rate=16000, seconds=3.0, click=8946, voice=150):
+    t = np.arange(int(rate * seconds)) / rate
+    rng = np.random.default_rng(11)
+    x = rng.normal(0, 9, t.size)                          # the room
+    span = (t > 0.5) & (t < 2.5)
+    x[span] += voice * np.sin(2 * np.pi * 210 * t[span]) * np.hanning(span.sum())
+    x[57:57 + 40] += click * np.hanning(40)               # the key going down
+    return np.clip(x, -32768, 32767).astype(np.int16)
+
+
+def test_the_key_click_does_not_set_the_gain():
+    """In every failed capture the loudest thing was the first 30ms: a click
+    at 8946 over a voice reaching ~150 held the boost to 3x."""
+    from whisper_flow.boost import speech_peak
+
+    samples = _whisper_with_click()
+    assert float(np.abs(samples).max()) > 8000
+    assert speech_peak(samples, 16000) < 300
+
+
+def test_a_click_in_the_middle_cannot_hold_the_gain_down_either():
+    from whisper_flow.boost import speech_peak
+
+    samples = _whisper_with_click()
+    samples[24000:24030] = 9000
+    assert speech_peak(samples, 16000) < 400
+
+
+def test_a_loud_voice_keeps_its_own_peak():
+    from whisper_flow.boost import speech_peak
+
+    t = np.arange(48000) / 16000
+    voice = (8000 * np.sin(2 * np.pi * 180 * t)).astype(np.int16)
+    assert speech_peak(voice, 16000) == pytest.approx(8000, rel=0.02)
+
+
+def test_the_full_scale_negative_sample_is_a_full_scale_peak():
+    """abs() of int16 -32768 is -32768: the peak of a clipped capture read
+    as quiet."""
+    from whisper_flow.boost import peak_of
+
+    assert peak_of(np.array([0, -32768, 5], dtype=np.int16)) == 32767
+
+
+def test_what_the_gain_pushes_over_is_rounded_off_not_clipped_flat():
+    from whisper_flow.boost import soft_limit
+
+    x = np.array([0.0, 20000.0, 29000.0, 60000.0, -90000.0])
+    y = soft_limit(x)
+    assert y[1] == 20000
+    assert 29000 < y[3] <= 32767 and y[4] >= -32768
+    assert y[2] < y[3]                                   # still monotonic
+
+
+def test_the_dictation_is_boosted_from_the_voice_not_the_click():
+    from unittest.mock import Mock, patch
+
+    from whisper_flow.audio import AudioRecorder
+
+    config = Mock()
+    config.sample_rate = 16000
+    with patch("whisper_flow.audio.pyaudio", None):
+        recorder = AudioRecorder(config, Mock())
+    out = np.frombuffer(recorder._plain_boost(_whisper_with_click().tobytes()),
+                        dtype=np.int16)
+    voice = np.abs(out[16000:32000].astype(np.int32)).max()
+    assert voice > 20000                       # the whisper is what was lifted
+
+
+def test_a_dead_input_is_not_lifted_into_hiss():
+    from unittest.mock import Mock, patch
+
+    from whisper_flow.audio import AudioRecorder
+
+    config = Mock()
+    config.sample_rate = 16000
+    with patch("whisper_flow.audio.pyaudio", None):
+        recorder = AudioRecorder(config, Mock())
+    hiss = np.random.default_rng(1).normal(0, 3, 32000).astype(np.int16).tobytes()
+    assert recorder._plain_boost(hiss) == hiss

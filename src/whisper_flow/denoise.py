@@ -832,7 +832,7 @@ def needs_second_pass(original: np.ndarray, first: np.ndarray, rate: int,
     if first.size == 0:
         return True
     in_prof = profile_signal(original, rate, floor=floor)
-    out_prof = profile_signal(first, rate, floor=floor)
+    out_prof = profile_signal(first, rate)       # after the gain: its own floor
 
     # Normal talking already loud enough — stop.
     if (not in_prof.is_whisper and not in_prof.low_snr
@@ -938,7 +938,10 @@ def enhance(samples: np.ndarray, rate: int, *,
     # the raw capture, which preserves the voice/room ratio as the mic heard
     # it and is what actually recovers the words.
     if plan.speech_norm and plan.normalize:
-        out_prof = profile_signal(out, rate, floor=profile.floor)
+        # The output's own floor: the input's is from before the gain, and
+        # measured against it every lifted clip looked separated, so this
+        # check could only ever fire under ~3x.
+        out_prof = profile_signal(out, rate)
         if out_prof.floor > 1 and out_prof.speech_p90 <= out_prof.floor * 3:
             try:
                 from .logging import log
@@ -948,11 +951,12 @@ def enhance(samples: np.ndarray, rate: int, *,
             except Exception:
                 pass
             plain, _ = high_pass(samples, rate, cutoff_hz=HIGHPASS_HZ)
-            plain_peak = float(np.abs(plain).max())
+            from .boost import soft_limit, speech_peak
+            plain_peak = speech_peak(plain, rate)
             if plain_peak > 1:
                 gain = min(PLAIN_BOOST_MAX_GAIN,
                            PLAIN_BOOST_TARGET * 32767.0 / plain_peak)
-                out = np.clip(plain * gain, -32768, 32767).astype(np.int16)
+                out = soft_limit(plain * gain)
 
     if needs_second_pass(samples, out, rate, plan, profile.floor):
         plan2 = escalate_plan(plan, profile)

@@ -674,6 +674,10 @@ class WhisperFlowDaemon:
         # spend ~615ms on a picture before opening the microphone.
         threading.Thread(target=prerender_icons, daemon=True,
                          name="whisper-flow-icons").start()
+        # And the start and stop sounds, drawn once into the config
+        # directory, so the first dictation's sound is not late.
+        threading.Thread(target=lambda: self._sound_player().prepare(),
+                         daemon=True, name="whisper-flow-sounds").start()
 
     def prewarm_microphone(self) -> None:
         """Do the capture path's cold start now, on its own thread.
@@ -1131,6 +1135,9 @@ class WhisperFlowDaemon:
         ptl = getattr(self, "_ptl", None)
         if ptl is not None:
             ptl.mark("mic open")
+        # The start sound, at the same moment and for the same reason: it
+        # says the microphone is listening, not that the key was pressed.
+        self._play_sound("start")
         try:
             self.hud.show(level_file=getattr(self, "_level_file", None),
                           point=getattr(self, "_hud_point", None),
@@ -1539,6 +1546,10 @@ class WhisperFlowDaemon:
         # Signal the recording thread to stop
         if self.stop_recording_event:
             self.stop_recording_event.set()
+        # Only a recording that said it started says it stopped: a press
+        # that never opened the microphone ends silently.
+        if getattr(self, "_start_sound_played", False):
+            self._play_sound("stop")
 
         # The overlay stays up and turns to its processing state. Hiding it
         # here left a gap - often a long one - between letting go of the key
@@ -1569,6 +1580,30 @@ class WhisperFlowDaemon:
             self.tray_icon.icon = self.create_tray_icon()
 
         log("[DAEMON] Recording stopped and state reset")
+
+    def _play_sound(self, kind: str) -> None:
+        """The start or stop sound (see sounds.py). Never raises."""
+        try:
+            if kind == "start":
+                self._start_sound_played = True
+            elif kind == "stop":
+                self._start_sound_played = False
+            self._sound_player().play(kind)
+        except Exception as e:
+            log(f"[DAEMON] could not play the {kind} sound: {e}")
+
+    def _sound_player(self):
+        player = getattr(self, "_sounds", None)
+        if player is None:
+            from .sounds import Sounds
+
+            # `is True`: a stand-in config answers every attribute with
+            # something truthy, and must not make a sound.
+            player = self._sounds = Sounds(
+                Path(self.config.config_dir) / "sounds",
+                enabled=lambda: getattr(self.config, "sounds_enabled",
+                                        False) is True)
+        return player
 
     def notify(self, message: str):
         """Send a desktop notification.

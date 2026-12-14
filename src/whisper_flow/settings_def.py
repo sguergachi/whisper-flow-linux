@@ -146,6 +146,10 @@ FIELDS = (
     # --------------------------------------------------------------- General
     Field("notifications_enabled", "WHISPER_FLOW_NOTIFICATIONS_ENABLED",
           "Notifications", "General", "bool", group="App"),
+    Field("sounds_enabled", "WHISPER_FLOW_SOUNDS_ENABLED",
+          "Sounds", "General", "bool",
+          help="When dictation starts and stops",
+          group="App"),
     Field("logging_enabled", "WHISPER_FLOW_LOGGING_ENABLED",
           "Debug logging", "General", "bool",
           help="Used by Copy log",

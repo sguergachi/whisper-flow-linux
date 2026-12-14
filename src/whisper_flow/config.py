@@ -213,6 +213,11 @@ class Config(BaseSettings):
         description="Show desktop notifications at all",
         env="WHISPER_FLOW_NOTIFICATIONS_ENABLED",
     )
+    sounds_enabled: bool = Field(
+        default=True,
+        description="A soft sound when dictation starts and when it stops",
+        env="WHISPER_FLOW_SOUNDS_ENABLED",
+    )
     notification_min_interval: float = Field(
         default=5.0,
         description="Seconds before the same notification may repeat",

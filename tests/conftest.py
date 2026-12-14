@@ -176,6 +176,8 @@ def mock_environment():
             "ALSA_PCM_CARD": "0",
             "ALSA_PCM_DEVICE": "0",
             "PYSTRAY_BACKEND": "gtk",
+            # A test run makes no sound. Tests of the sounds turn them on.
+            "WHISPER_FLOW_SOUNDS_ENABLED": "false",
         },
     ):
         yield

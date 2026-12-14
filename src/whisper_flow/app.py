@@ -422,6 +422,13 @@ class WhisperFlow:
             return None
         if not bool(getattr(config, "smart_voice_amplification", True)):
             return None
+        # Speech pace first: it needs only the transcript and the length,
+        # and it rules out nearly every dictation. Everything after it waits
+        # for the debug capture to land and reads two files, and it ran on
+        # every transcript, between the key coming up and the words typed.
+        duration = wav_duration(audio_file)
+        if duration <= 0 or len(first_text) / duration >= MUSIC_STEER_MAX_CHARS_PER_SEC:
+            return None
         try:
             import numpy as np
             import wave as _wave
@@ -506,7 +513,7 @@ class WhisperFlow:
         if config is None:
             return
         try:
-            audio_debug.finalize_capture(
+            audio_debug.finalize_capture_in_background(
                 config.config_dir,
                 rate=getattr(config, "sample_rate", 16000),
                 keep_sample=bool(

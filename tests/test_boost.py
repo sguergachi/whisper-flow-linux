@@ -264,3 +264,29 @@ def test_a_dead_input_is_not_lifted_into_hiss():
         recorder = AudioRecorder(config, Mock())
     hiss = np.random.default_rng(1).normal(0, 3, 32000).astype(np.int16).tobytes()
     assert recorder._plain_boost(hiss) == hiss
+
+
+def test_the_cafe_rescue_learns_the_room_from_its_quiet_not_its_opening(
+        monkeypatch, tmp_path):
+    """People speak as soon as the pill appears: the first 300ms were the
+    voice, and spectral subtraction then took the voice's own spectrum out."""
+    from whisper_flow import boost, denoise
+
+    rng = np.random.default_rng(5)
+    rate = 16000
+    voice = rng.normal(0, 1500, rate)              # talking from the start
+    room = rng.normal(0, 40, 2 * rate)
+    clip = np.concatenate([voice, room]).astype(np.int16)
+    source, ref = tmp_path / "in.wav", tmp_path / "raw.wav"
+    for path in (source, ref):
+        boost._write_wav(str(path), clip, rate)
+    seen = {}
+
+    def rescue(samples, rate, floor=None, noise_ref=None, gate_threshold=None):
+        seen["ref"] = noise_ref
+        return samples
+
+    monkeypatch.setattr(denoise, "rescue_samples", rescue)
+    rescue_wav(str(source), str(tmp_path / "out.wav"), noise_ref_path=str(ref))
+    level = float(np.sqrt(np.mean(np.asarray(seen["ref"], float) ** 2)))
+    assert level < 100                             # the room, not the voice

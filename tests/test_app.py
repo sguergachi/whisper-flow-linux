@@ -927,3 +927,54 @@ def test_the_retries_do_read_the_capture_of_this_recording(tmp_path):
     flow = app_module.WhisperFlow.__new__(app_module.WhisperFlow)
     flow.config = Mock(config_dir=tmp_path)
     assert flow._fresh_last_dir(str(this)) == last
+
+
+def test_the_words_are_not_held_up_by_the_debug_capture(monkeypatch, tmp_path):
+    """Every transcript waited for the debug snapshot to land - up to 15s
+    where endpoint protection scans each new file - before it was typed.
+    A speech-paced transcript needs nothing from it, and the report is
+    written after."""
+    import threading
+    import wave
+
+    from whisper_flow import app as app_module
+    from whisper_flow import audio_debug
+
+    path = tmp_path / "x.wav"
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(bytes(2 * 16000 * 2))
+    landed = threading.Event()
+
+    def slow_save():
+        landed.wait(5)
+
+    blocker = threading.Thread(target=slow_save, daemon=True)
+    blocker.start()
+    monkeypatch.setattr(audio_debug, "_pending", blocker)
+    finalized = []
+    monkeypatch.setattr(audio_debug, "finalize_capture",
+                        lambda *a, **k: finalized.append(k))
+
+    class Service:
+        def transcribe_audio(self, path, **kw):
+            return "Twenty-four characters!!"
+
+    config = Mock()
+    config.config_dir = tmp_path
+    config.smart_voice_amplification = True
+    config.keep_all_captures = False
+    flow = app_module.WhisperFlow.__new__(app_module.WhisperFlow)
+    flow.transcription_service = Service()
+    flow.config = config
+    import time
+    started = time.monotonic()
+    assert flow._transcribe_allowing_for_a_whisper(str(path)) == (
+        "Twenty-four characters!!")
+    assert time.monotonic() - started < 1.0
+    assert finalized == []                    # not yet: after the save lands
+    landed.set()
+    audio_debug.wait_for_capture(5)
+    assert finalized and finalized[0]["transcript"] == "Twenty-four characters!!"

@@ -190,9 +190,14 @@ def rescue_wav(path: str, out_path: str,
                 with wave.open(noise_ref_path, "rb") as nf:
                     ref = np.frombuffer(
                         nf.readframes(nf.getnframes()), dtype=np.int16)
-                # Use opening pre-roll of untrimmed capture as noise profile.
-                pre = min(ref.size, max(1, int(rate * denoise.PRE_ROLL_MS / 1000)))
-                noise_ref = ref[:pre]
+                # The quiet frames of the whole capture, not its opening:
+                # people start speaking as soon as the pill appears, and a
+                # profile taken from the voice had spectral subtraction take
+                # up to 12dB of the voice's own spectrum out of the clip.
+                hp, _ = denoise.high_pass(ref, rate)
+                noise_ref = denoise.noise_reference(
+                    hp, rate,
+                    floor=floor if floor else denoise.measure_floor(hp, rate))
             except Exception as e:
                 log(f"[RESCUE] noise ref skipped: {e}")
 

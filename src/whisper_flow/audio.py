@@ -2003,28 +2003,6 @@ class AudioRecorder:
         self._latched_floor = None
         self._live_prepare_light_logged = False
 
-    def _room_tone_from_frames(self, frames: list):
-        """Adaptive floor + quiet-frame noise ref from a capture prefix.
-
-        Speak-at-HUD: the opening may already be voice, so the floor is the
-        quieter of the opening window and the whole-prefix quiet percentile.
-        Returns ``(floor, noise_ref)`` or ``(None, None)``.
-        """
-        if not frames:
-            return None, None
-        try:
-            samples = np.frombuffer(b"".join(frames), dtype=np.int16)
-            if samples.size == 0:
-                return None, None
-            filtered, _ = denoise.high_pass(samples, self.config.sample_rate)
-            floor = denoise.measure_floor(filtered, self.config.sample_rate)
-            ref = denoise.noise_reference(filtered, self.config.sample_rate,
-                                          floor=floor)
-            return floor, ref
-        except Exception as e:
-            log(f"[AUDIO] could not measure noise floor: {e}")
-            return None, None
-
     def _plain_boost(self, audio: bytes) -> bytes:
         """High-pass and peak-normalise: the conditioning a dictation is sent in.
 
@@ -2088,10 +2066,6 @@ class AudioRecorder:
             frames: List of audio frames to save
 
         """
-        # Full-clip adaptive floor (speak-at-HUD safe). Retroactive: if live
-        # never latched but the finished clip is low-SNR, force rescue here.
-        floor = None
-        noise_ref = None
         # A cold-opened stream delivers ~0.3-0.5s of digital silence while the
         # device wakes up. Cut it before anything measures the room or the
         # voice: it is not room tone, it made the floor read as a dead-silent
@@ -2100,19 +2074,11 @@ class AudioRecorder:
         frames = self._skip_cold_open_silence(frames)
         raw_untrimmed = b"".join(frames) if frames else b""
         smart = bool(getattr(self.config, "smart_voice_amplification", True))
-        force_rescue = bool(self._rescue_latched)
-        if smart and frames:
-            floor, noise_ref = self._room_tone_from_frames(frames)
-            try:
-                raw_i16 = np.frombuffer(raw_untrimmed, dtype=np.int16)
-                if denoise.is_low_snr(raw_i16, self.config.sample_rate,
-                                      floor=floor):
-                    if not force_rescue:
-                        log("[AUDIO] low-SNR on full clip; "
-                            "retroactive rescue on final pass")
-                    force_rescue = True
-            except Exception:
-                pass
+        # The room's floor and a low-SNR verdict used to be measured here, on
+        # the whole clip, between the key coming up and the transcription
+        # starting - half a second on a five-minute dictation - and nothing
+        # used either: no rescue follows from them. The debug capture
+        # measures the floor on its own thread.
 
         frames = self.trim_frames(frames)
 
@@ -2143,7 +2109,6 @@ class AudioRecorder:
                 raw_untrimmed=raw_untrimmed,
                 raw_trimmed=raw_trimmed,
                 sent=audio,
-                floor=floor,
                 settings={
                     "smart_voice_amplification": smart,
                     "trim_silence": bool(self.config.trim_silence),
@@ -2151,7 +2116,6 @@ class AudioRecorder:
                     "mic_device_index": getattr(
                         self.config, "mic_device_index", None),
                     "rescue_latched": bool(self._rescue_latched),
-                    "force_rescue": force_rescue,
                     "audio_speed": speed,
                 },
                 mode=getattr(self, "_debug_mode", "") or "",

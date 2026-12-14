@@ -277,6 +277,14 @@ def save_capture(
         raw_u = as_i16(raw_untrimmed)
         raw_t = as_i16(raw_trimmed)
         sent_s = as_i16(sent)
+        if floor is None and raw_u.size:
+            # The room, from the whole capture: measured here, on this
+            # thread, rather than at key-up where nothing else needed it.
+            try:
+                hp, _ = denoise.high_pass(raw_u, rate)
+                floor = float(denoise.measure_floor(hp, rate))
+            except Exception:
+                floor = None
 
         if raw_u.size:
             _write_wav(dest / "raw_untrimmed.wav", raw_u, rate)
@@ -339,6 +347,32 @@ def save_capture_in_background(config_dir: Path, **kwargs) -> None:
             if previous is not None:
                 previous.join(CAPTURE_WAIT_S)
             save_capture(config_dir, **kwargs)
+
+        thread = threading.Thread(target=run, daemon=True,
+                                  name="whisper-flow-audio-debug")
+        _pending = thread
+        thread.start()
+
+
+def finalize_capture_in_background(config_dir: Path, **kwargs) -> None:
+    """finalize_capture after the text has been typed, not before it.
+
+    It waits for the capture to land and then writes reports - on a machine
+    whose endpoint protection scans every new file that was most of the
+    time between letting go of the key and the words appearing. Queued
+    behind the save it reports on, and ahead of the next one, as saves are.
+    """
+    global _pending
+    with _pending_lock:
+        previous = _pending
+
+        def run():
+            if previous is not None:
+                previous.join(CAPTURE_WAIT_S)
+            try:
+                finalize_capture(config_dir, **kwargs)
+            except Exception as e:
+                log(f"[AUDIO-DEBUG] finalize skipped: {e}")
 
         thread = threading.Thread(target=run, daemon=True,
                                   name="whisper-flow-audio-debug")

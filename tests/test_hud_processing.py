@@ -139,6 +139,73 @@ def test_speech_drowned_by_the_room_is_red():
     assert hud_anim.noise_risk(history) >= hud_anim.RISK_RED_AT
 
 
+# ------------------------------------------------------------ Boost voice
+# A quiet voice in a quiet room: what the boost is for.
+FAINT = [5.0] * 30 + [25.0, 50.0, 70.0, 48.0, 25.0] * 10
+NEAR = [20.0] * 30 + [120.0, 300.0, 450.0, 250.0, 100.0] * 10
+DROWNED = [300.0] * 30 + [500.0, 700.0, 900.0, 600.0, 400.0] * 10
+
+
+def test_a_faint_voice_with_boost_on_is_green_not_red():
+    """Boost voice levels a quiet voice: that is the boost at work, not a
+    transcript at risk, and the pill says so in green."""
+    risk, lift = hud_anim.hearing(FAINT, boost=True)
+    assert risk < hud_anim.RISK_YELLOW_AT
+    assert lift == 1.0
+    r, g, b = hud_anim.hearing_rgb(risk, lift)
+    assert (r, g, b) == pytest.approx(hud_anim.BOOST_RGB, abs=0.02)
+    assert hud_anim.noise_risk(FAINT, boost=True) == risk
+    assert hud_anim.boost_lift(FAINT) == lift
+
+
+def test_a_voice_loud_enough_already_stays_white():
+    risk, lift = hud_anim.hearing(NEAR, boost=True)
+    assert lift == 0.0
+    assert hud_anim.hearing_rgb(risk, lift) == pytest.approx(
+        hud_anim.GOOD_RGB, abs=0.05)
+
+
+def test_without_boost_a_faint_voice_is_still_red_and_never_green():
+    risk, lift = hud_anim.hearing(FAINT)
+    assert risk >= hud_anim.RISK_RED_AT
+    assert lift == 0.0
+    assert hud_anim.hearing_rgb(risk, lift) == hud_anim.risk_rgb(risk)
+
+
+def test_low_confidence_is_still_yellow_or_red_with_boost_on():
+    """A drowned voice or a dead microphone is not something the boost
+    fixes: red stays for when the words may come back wrong."""
+    risk, _ = hud_anim.hearing(DROWNED, boost=True)
+    assert risk >= hud_anim.RISK_RED_AT
+    assert hud_anim.hearing_rgb(risk, 1.0) == pytest.approx(hud_anim.BAD_RGB)
+    assert hud_anim.noise_risk([0.0] * hud_anim.RMS_HISTORY, boost=True) == 1.0
+    # Halfway to yellow, a lifted voice is on its way from green to amber.
+    r, g, b = hud_anim.hearing_rgb(hud_anim.RISK_YELLOW_AT, 1.0)
+    assert (r, g, b) == pytest.approx(hud_anim.WARN_RGB)
+
+
+def test_a_pause_keeps_the_green_it_had():
+    """Silence is not judged, so the lift is not reset to white by it."""
+    assert hud_anim.hearing([20.0] * 80, boost=True) == (None, None)
+
+
+def test_the_daemon_marks_a_boosted_recording_and_clears_it(tmp_path):
+    from whisper_flow import hud as hud_module
+    level = str(tmp_path / "x.levels")
+    hud_module.mark_boost(level)
+    assert os.path.exists(level + hud_module.BOOST_SUFFIX)
+    hud_module.HUD.clear_stop_marker(level)
+    assert not os.path.exists(level + hud_module.BOOST_SUFFIX)
+    hud_module.mark_boost("")             # no level file: nothing, no error
+
+
+def test_the_two_sides_agree_on_the_marker():
+    source = (Path(__file__).resolve().parents[1] / "src" / "whisper_flow"
+              / "hud_app.py").read_text()
+    from whisper_flow import hud as hud_module
+    assert f'BOOST_SUFFIX = "{hud_module.BOOST_SUFFIX}"' in source
+
+
 def test_the_sweep_comes_round_again():
     """It runs for as long as the transcription does, so it has to loop.
 

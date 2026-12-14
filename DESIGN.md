@@ -56,3 +56,11 @@ rule was written against.
    that column: a line too long for it gets shorter words ("Processor
    only", "Needs GPU setup"), not a wider page. *"Every page the rows are
    just too wide. I think we need more margins."*
+
+8. **On the pill, yellow and red mean the words may come back wrong.**
+   Nothing else is a warning colour. A quiet voice that Boost voice is
+   lifting is the boost doing its job, and the pill shows it in the
+   settings' green (#4ade80), never in yellow or red; a loud room, a voice
+   drowned by it, or a dead microphone still is. *"When the voice boost is
+   active, don't make it red, make the HUD show green." "The red should
+   only be used when the confidence level is low."*

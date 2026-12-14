@@ -158,6 +158,9 @@ BAR_MAX = 15.0 * SIZE_SCALE
 # with no command pipe - every non-Windows one, which is spawned per
 # recording - learns the recording has ended and the waiting has begun.
 PROCESSING_SUFFIX = ".processing"
+# The marker the daemon leaves beside the level file when Boost voice is on
+# for this recording. Kept in step with hud.BOOST_SUFFIX.
+BOOST_SUFFIX = ".boost"
 PROCESS_RING_R = 1.55       # spinner radius, in dot radii
 # Processing is the normal second half of every dictation, not an exception,
 # so it is not given a colour of its own (DESIGN.md, rule 1). What tells it
@@ -674,6 +677,10 @@ class HudWindow(Gtk.Window):
         self._rms_history = deque(maxlen=_anim.RMS_HISTORY)
         self.noise_risk = 0.0       # target, written by the level thread
         self.shown_risk = 0.0       # eased, used when drawing
+        # How far Boost voice is lifting a quiet voice: green, not a warning.
+        self.boost_lift = 0.0       # target, written by the level thread
+        self.shown_lift = 0.0       # eased, used when drawing
+        self._boost_for = None      # (level file, whether it is boosted)
         self.level_pos = 0
         self.start = time.monotonic()
         self._blur = None
@@ -1566,7 +1573,9 @@ class HudWindow(Gtk.Window):
         with self._levels_lock:
             self._rms_history.clear()
             self.noise_risk = 0.0
+            self.boost_lift = 0.0
         self.shown_risk = 0.0
+        self.shown_lift = 0.0
         self.start = time.monotonic()
         self._start_fade_in()
         self._quitting = False
@@ -2081,7 +2090,9 @@ class HudWindow(Gtk.Window):
             self.shown[i] += (target - self.shown[i]) * level_k
         with self._levels_lock:
             risk_target = self.noise_risk
+            lift_target = self.boost_lift
         self.shown_risk += (risk_target - self.shown_risk) * risk_k
+        self.shown_lift += (lift_target - self.shown_lift) * risk_k
         self.area.queue_draw()
         return True
 
@@ -2163,6 +2174,7 @@ class HudWindow(Gtk.Window):
                 values = struct.unpack("<%di" % (len(data) // 4), data)
             except Exception:
                 continue
+            boosted = self._boosted(path)
 
             with self._levels_lock:
                 for value in values:
@@ -2177,9 +2189,21 @@ class HudWindow(Gtk.Window):
                 if self._rms_history:
                     # None is a pause: keep the colour the last words
                     # earned instead of judging the silence.
-                    risk = _anim.noise_risk(self._rms_history)
+                    risk, lift = _anim.hearing(self._rms_history, boosted)
                     if risk is not None:
                         self.noise_risk = risk
+                    if lift is not None:
+                        self.boost_lift = lift
+
+    def _boosted(self, path: str) -> bool:
+        """Whether Boost voice is on for the recording at `path`. Asked once
+        per recording: the daemon leaves the marker before the pill is
+        shown, and the setting does not change under a recording."""
+        cached = getattr(self, "_boost_for", None)
+        if cached is None or cached[0] != path:
+            cached = (path, os.path.exists(path + BOOST_SUFFIX))
+            self._boost_for = cached
+        return cached[1]
 
     def _watchdog(self):
         """The lifetime cap, which no longer has a level timer to live on."""
@@ -2370,8 +2394,10 @@ class HudWindow(Gtk.Window):
         mix = getattr(self, "process_mix",
                       1.0 if self.processing else 0.0)
         # Live recording: wave + dot tint by noise / transcription risk
-        # (white → amber → red). Processing sweeps in the secondary ink.
-        risk_rgb = _anim.risk_rgb(self.shown_risk)
+        # (white → amber → red), green while Boost voice lifts a quiet
+        # voice. Processing sweeps in the secondary ink.
+        risk_rgb = _anim.hearing_rgb(self.shown_risk,
+                                     getattr(self, "shown_lift", 0.0))
         wave_rgb = tuple(r + (p - r) * mix
                          for r, p in zip(risk_rgb, PROCESS_RGB))
 

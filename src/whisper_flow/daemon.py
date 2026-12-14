@@ -24,7 +24,7 @@ from .app import WhisperFlow
 from .backend import LocalBackend
 from .config import Config
 from .hotkey_manager import HotkeyManager, HotkeyMode
-from .hud import CANCEL_SUFFIX, HUD, STOP_SUFFIX
+from .hud import CANCEL_SUFFIX, HUD, STOP_SUFFIX, mark_boost
 from .hud import take_early as take_early_hud
 from .logging import log, recent_log, set_logging_enabled, write_crash_report
 from .logging import reset_stage_log, trace_stage
@@ -983,6 +983,9 @@ class WhisperFlowDaemon:
             # Create level file for HUD waveform
             fd, self._level_file = tempfile.mkstemp(suffix=".levels", prefix="whisper-flow-")
             os.close(fd)
+            # Before the pill goes up, which reads it once per recording.
+            if getattr(self.config, "smart_voice_amplification", True) is True:
+                mark_boost(self._level_file)
 
             # The overlay is shown from the recording thread, once the microphone
             # is actually capturing - see _record_audio_thread. Showing it here

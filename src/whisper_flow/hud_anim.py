@@ -71,6 +71,10 @@ RISK_RED_AT = 0.78
 GOOD_RGB = (0.980, 0.980, 0.980)  # #fafafa, primary text (recording, clean)
 WARN_RGB = (0.984, 0.749, 0.141)  # #fbbf24 — elevated noise / soft voice
 BAD_RGB = (0.973, 0.443, 0.443)   # #f87171 — poor transcription likely
+# Boost voice lifting a quiet voice: the settings' running green. Not a
+# warning - the boost is there for exactly this voice - so it is never
+# yellow or red; those are kept for when the words may come back wrong.
+BOOST_RGB = (0.290, 0.871, 0.502)  # #4ade80
 
 
 def _percentile(values: list[float], pct: float) -> float:
@@ -94,8 +98,13 @@ def _band(value: float, good: float, bad: float) -> float:
     return float(min(1.0, max(0.0, t)))
 
 
-def noise_risk(rms_history: list[float] | tuple[float, ...]) -> float | None:
+def noise_risk(rms_history: list[float] | tuple[float, ...],
+               boost: bool = False) -> float | None:
     """0..1 risk that the microphone is not hearing the speaker well.
+
+    `boost`: Boost voice is on, and levels a quiet voice before Whisper
+    hears it - so a faint voice is not a risk, it is the boost at work
+    (see boost_lift), and only the rest of what is below counts.
 
     None means "nothing to judge": the speaker is quiet and the room is
     calm, so the pill keeps whatever colour the last words earned rather
@@ -111,16 +120,29 @@ def noise_risk(rms_history: list[float] | tuple[float, ...]) -> float | None:
     Needs a few samples before it says anything, so the pill does not
     flash on open.
     """
+    return hearing(rms_history, boost)[0]
+
+
+def boost_lift(rms_history: list[float] | tuple[float, ...]) -> float | None:
+    """0..1 how much Boost voice is lifting the speaker: how faint the voice
+    arrives, over the same band that would otherwise have read as a risk.
+    None while there is no voice to judge."""
+    return hearing(rms_history, True)[1]
+
+
+def hearing(rms_history, boost: bool = False):
+    """(risk, lift): noise_risk and boost_lift from one pass. Either is None
+    when there is nothing to judge. Without boost the lift is always 0."""
     if len(rms_history) < 4:
-        return 0.0
+        return 0.0, 0.0
     values = [float(v) for v in rms_history if v >= 0]
     if len(values) < 4:
-        return 0.0
+        return 0.0, 0.0
 
     # A full window of exact zeros is no microphone at all. A cold WASAPI
     # open hands back ~0.5s of zeros, so only the whole window counts.
     if len(values) >= RMS_HISTORY and max(values) <= 0.0:
-        return 1.0
+        return 1.0, 0.0
 
     floor = _percentile(values, FLOOR_PERCENTILE)
     # p90 of all samples: continuous café bed raises floor and peak together.
@@ -145,7 +167,7 @@ def noise_risk(rms_history: list[float] | tuple[float, ...]) -> float | None:
     gate = max(floor * VOICE_OVER_FLOOR, VOICE_MIN_RMS)
     voiced = [v for v in values if v > gate]
     if len(voiced) < VOICE_MIN_FRAMES:
-        return room if room > 0.0 else None
+        return (room if room > 0.0 else None), None
 
     # How loud the words themselves are: the upper quartile of the voiced
     # frames - a syllable's body, not one click's spike.
@@ -169,8 +191,10 @@ def noise_risk(rms_history: list[float] | tuple[float, ...]) -> float | None:
                        20.0 * math.log10(FAINT_GOOD_RMS),
                        20.0 * math.log10(FAINT_BAD_RMS))
 
+    if boost:
+        return float(min(1.0, max(0.0, max(snr_risk, room)))), faint_risk
     risk = max(snr_risk, faint_risk, room)
-    return float(min(1.0, max(0.0, risk)))
+    return float(min(1.0, max(0.0, risk))), 0.0
 
 
 def risk_rgb(risk: float) -> tuple[float, float, float]:
@@ -182,6 +206,21 @@ def risk_rgb(risk: float) -> tuple[float, float, float]:
     t = (r - RISK_YELLOW_AT) / max(1e-6, RISK_RED_AT - RISK_YELLOW_AT)
     t = min(1.0, t)
     return _lerp_rgb(WARN_RGB, BAD_RGB, t)
+
+
+def hearing_rgb(risk: float, lift: float = 0.0) -> tuple[float, float, float]:
+    """The pill's colour: green as far as the boost is lifting the voice,
+    then yellow and red as the risk of a wrong transcript rises.
+
+    Risk wins: a lifted voice in a room too loud to hear it over is a
+    warning, and the green would hide it.
+    """
+    r = float(min(1.0, max(0.0, risk)))
+    base = _lerp_rgb(GOOD_RGB, BOOST_RGB, lift)
+    if r <= RISK_YELLOW_AT:
+        t = r / RISK_YELLOW_AT if RISK_YELLOW_AT > 0 else 0.0
+        return _lerp_rgb(base, WARN_RGB, t)
+    return risk_rgb(r)
 
 
 def _lerp_rgb(a, b, t: float) -> tuple[float, float, float]:

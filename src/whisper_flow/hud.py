@@ -139,6 +139,21 @@ PROCESSING_SUFFIX = ".processing"
 STOP_SUFFIX = ".stop"
 # The close X: cancel the dictation. Kept in step with hud_app.CANCEL_SUFFIX.
 CANCEL_SUFFIX = ".cancel"
+# Boost voice is on for this recording: the pill shows the boost lifting a
+# quiet voice in green rather than warning about it. Daemon -> overlay, like
+# PROCESSING_SUFFIX. Kept in step with hud_app.BOOST_SUFFIX.
+BOOST_SUFFIX = ".boost"
+
+
+def mark_boost(level_file: str) -> None:
+    """Tell the overlay Boost voice is on for this recording. Never raises."""
+    if not level_file:
+        return
+    try:
+        with open(level_file + BOOST_SUFFIX, "w") as marker:
+            marker.write("1")
+    except OSError as e:
+        log(f"[HUD] could not mark the boost: {e}")
 
 # Keep one overlay process alive and command it, instead of starting one per
 # recording. Starting a frozen process is the largest cost between the hotkey
@@ -990,10 +1005,11 @@ class HUD:
     @staticmethod
     def clear_stop_marker(level_file: str = ""):
         """Remove the stop-request marker, so the next recording does not
-        end the instant it starts because of a stale one."""
+        end the instant it starts because of a stale one - and the boost
+        marker, which belongs to this recording only."""
         if not level_file:
             return
-        for suffix in (STOP_SUFFIX, CANCEL_SUFFIX):
+        for suffix in (STOP_SUFFIX, CANCEL_SUFFIX, BOOST_SUFFIX):
             try:
                 os.unlink(level_file + suffix)
             except OSError:

@@ -1085,6 +1085,13 @@ class AudioRecorder:
         self._read_failed = False
         with self._stream_lock:
             warm = self._warm_stream
+            if (warm is not None and getattr(warm, "native_aec", False) is True
+                    and not self._wants_native_echo()):
+                # Echo cancelling was switched off since: the communications
+                # stream would go on cancelling it.
+                self._warm_stream = None
+                self._close_stream(warm)
+                warm = None
             if warm is not None and self._warm_chunk == chunk:
                 self._warm_stream = None
                 try:
@@ -1114,6 +1121,12 @@ class AudioRecorder:
         capture_rate = self._native_rate(device)
         channels = self._native_channels(device)
         name = self._device_name(device)
+        native = self._open_native_echo(device, name, start)
+        if native is not None:
+            self._capture_rate = self.config.sample_rate
+            self._capture_channels = 1
+            self._last_open_device = (device, name)
+            return native
         log(f"[AUDIO] opening input {name} "
             f"{'' if device is None else f'(index {device}) '}"
             f"@ {capture_rate}Hz"
@@ -1158,6 +1171,32 @@ class AudioRecorder:
                     frames_per_buffer=chunk,
                     **extra,
                 )
+
+    def _wants_native_echo(self) -> bool:
+        return (sys.platform == "win32"
+                and getattr(self.config, "echo_cancellation", False) is True)
+
+    def _open_native_echo(self, device, name: str, start: bool = True):
+        """On Windows, the microphone as a communications stream, whose echo
+        the audio engine cancels (aec_win.py) - or None, and PortAudio with
+        echo.py's own canceller. A microphone found without echo cancelling
+        of its own is not asked again this session."""
+        if not self._wants_native_echo():
+            return None
+        key = name if device is not None else None
+        tried = self.__dict__.setdefault("_no_native_echo", set())
+        if key in tried:
+            return None
+        try:
+            from . import aec_win
+            return aec_win.CommsCapture(
+                self.config.sample_rate,
+                wanted_name=key, same=_same_device, start=start)
+        except Exception as e:
+            tried.add(key)
+            log(f"[AUDIO] Windows echo cancelling unavailable on {name} "
+                f"({e}); using the app's own")
+            return None
 
     def _mic_hot(self) -> bool:
         """Whether the microphone is to be kept initialised between recordings.
@@ -1493,7 +1532,7 @@ class AudioRecorder:
             log(f"[AUDIO] capture stream open in "
                 f"{(time.monotonic() - opened_at) * 1000:.0f}ms")
             self._fire_ready(on_ready)
-            aec = self._start_echo(chunk)
+            aec = self._start_echo(chunk, stream)
 
             frames = []
             stop_flag = {"stop": False}
@@ -1671,7 +1710,7 @@ class AudioRecorder:
         try:
             stream = self._open_input_stream(chunk)
             self._fire_ready(on_ready)
-            aec = self._start_echo(chunk)
+            aec = self._start_echo(chunk, stream)
 
             frames = []
             # Per recording, not per recorder: this one adapts to the room as
@@ -2084,8 +2123,14 @@ class AudioRecorder:
             pass
 
     # --------------------------------------------------- echo cancelling
-    def _start_echo(self, chunk: int):
-        """This recording's echo session (echo.py), or None. Never raises."""
+    def _start_echo(self, chunk: int, stream=None):
+        """This recording's echo session (echo.py), or None. Never raises.
+
+        None too when the stream is Windows' communications capture, which
+        has had the echo taken out before it got here (aec_win.py).
+        """
+        if getattr(stream, "native_aec", False) is True:
+            return None
         try:
             session = echo.start(self.config, chunk)
         except Exception as e:

@@ -1,0 +1,410 @@
+"""Windows' own echo cancelling: the microphone opened as a call would be.
+
+What Teams and the rest do. A capture stream that declares itself
+AudioCategory_Communications gets the endpoint's communications processing,
+and on Windows 11 that processing cancels echo - in the audio engine, in
+native code, tuned by Microsoft or the microphone's maker, and with the
+non-linear residual suppression an adaptive filter alone does not have. It
+costs this process nothing: what arrives here has already been cleaned.
+
+The stream is opened through WASAPI directly, by ctypes - PortAudio cannot
+set a stream category - and presents the four methods the recorder uses on
+a PyAudio stream (read, get_read_available, start/stop_stream, close), so
+nothing downstream knows the difference. Windows converts to the
+recorder's 16kHz mono itself (AUTOCONVERTPCM).
+
+Three things it settles before it is used:
+
+- That echo cancelling is really there. Not every microphone's driver
+  offers it. IAcousticEchoCancellationControl answering is the endpoint
+  saying it cancels echo and lets us name what to cancel; failing that,
+  IAudioEffectsManager listing the AEC effect switched on. Neither: the
+  stream is closed and NoNativeEcho raised, and the recorder falls back to
+  PortAudio and echo.py's own canceller fed by a loopback.
+- What it cancels: the default output, named as the echo reference where
+  the endpoint lets us (Windows 11 22H2 and later), chosen by Windows
+  otherwise.
+- That it does not turn your music down. Windows ducks other sounds while
+  a communications stream is open; this one opts out
+  (IAudioSessionControl2::SetDuckingPreference).
+"""
+
+from __future__ import annotations
+
+import ctypes
+import threading
+import time
+
+from .logging import log
+
+CLSID_ENUMERATOR = "{BCDE0395-E52F-467C-8E3D-C4579291692E}"
+IID_ENUMERATOR = "{A95664D2-9614-4F35-A746-DE8DB63617E6}"
+IID_AUDIO_CLIENT2 = "{726778CD-F60A-4EDA-82DE-E47610CD78AA}"
+IID_CAPTURE_CLIENT = "{C8ADBD64-E71E-48A0-A4DE-185C395CD317}"
+IID_AEC_CONTROL = "{F4AE25B5-AAA3-437D-B6B3-DBBE2D0E9549}"
+IID_EFFECTS_MANAGER = "{4460B3AE-4B44-4527-8676-7548A8ACD260}"
+IID_SESSION_CONTROL = "{F4B1A599-7266-4319-A8CA-E70ACB11E8CD}"
+IID_SESSION_CONTROL2 = "{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}"
+AEC_EFFECT = "{6F64ADBE-8211-11E2-8C70-2C27D7F001FA}"
+PKEY_FRIENDLY_NAME = ("{A45C254E-DF1C-4EFD-8020-67D146A850E0}", 14)
+
+E_RENDER, E_CAPTURE = 0, 1
+E_CONSOLE = 0
+DEVICE_STATE_ACTIVE = 1
+CLSCTX_ALL = 0x17
+CATEGORY_COMMUNICATIONS = 3
+AUTOCONVERTPCM = 0x80000000
+SRC_DEFAULT_QUALITY = 0x08000000
+BUFFER_SILENT = 0x2
+BUFFER_HNS = 2_000_000          # 200ms of engine buffer, in 100ns units
+READ_TIMEOUT_S = 2.0
+
+
+class NoNativeEcho(RuntimeError):
+    """This microphone has no echo cancelling of its own to offer."""
+
+
+# ------------------------------------------------------------------ COM glue
+_local = threading.local()
+
+
+def _co_init() -> None:
+    """COM on this thread, once. The objects here are free-threaded, so a
+    thread that is already apartment-threaded (RPC_E_CHANGED_MODE) may still
+    call them."""
+    if getattr(_local, "ready", False):
+        return
+    ctypes.windll.ole32.CoInitializeEx(None, 0)
+    _local.ready = True
+
+
+def _guid(text: str):
+    g = (ctypes.c_byte * 16)()
+    if ctypes.windll.ole32.CLSIDFromString(ctypes.c_wchar_p(text),
+                                           ctypes.byref(g)):
+        raise OSError(f"bad GUID {text}")
+    return g
+
+
+def _call(obj, index: int, argtypes, *args, what: str = ""):
+    """Method `index` of a COM object's vtable; raises on a failed HRESULT."""
+    vtable = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+    proto = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *argtypes)
+    hr = proto(vtable[index])(obj, *args)
+    if hr < 0:
+        raise OSError(f"{what or f'COM method {index}'} failed: "
+                      f"0x{hr & 0xFFFFFFFF:08X}")
+    return hr
+
+
+def _release(obj) -> None:
+    if not obj:
+        return
+    try:
+        vtable = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+        ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtable[2])(obj)
+    except Exception:
+        pass
+
+
+def _service(client, iid: str):
+    """IAudioClient::GetService, or None where the endpoint does not offer it."""
+    out = ctypes.c_void_p()
+    try:
+        _call(client, 14, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+              ctypes.byref(_guid(iid)), ctypes.byref(out), what="GetService")
+    except OSError:
+        return None
+    return out if out.value else None
+
+
+# ----------------------------------------------------------------- endpoints
+def _friendly_name(device) -> str:
+    store = ctypes.c_void_p()
+    _call(device, 4, [ctypes.c_ulong, ctypes.POINTER(ctypes.c_void_p)],
+          0, ctypes.byref(store), what="OpenPropertyStore")   # STGM_READ
+    try:
+        key = (ctypes.c_byte * 20)()
+        ctypes.memmove(key, _guid(PKEY_FRIENDLY_NAME[0]), 16)
+        ctypes.c_uint32.from_buffer(key, 16).value = PKEY_FRIENDLY_NAME[1]
+        value = (ctypes.c_byte * 24)()                      # PROPVARIANT
+        _call(store, 5, [ctypes.c_void_p, ctypes.c_void_p],
+              ctypes.byref(key), ctypes.byref(value), what="GetValue")
+        try:
+            if ctypes.c_ushort.from_buffer(value, 0).value != 31:  # VT_LPWSTR
+                return ""
+            pointer = ctypes.c_void_p.from_buffer(value, 8).value
+            return ctypes.wstring_at(pointer) if pointer else ""
+        finally:
+            ctypes.windll.ole32.PropVariantClear(ctypes.byref(value))
+    finally:
+        _release(store)
+
+
+def match_endpoint(names: list[str], wanted: str | None, same) -> int | None:
+    """Which of the capture endpoints' names is the device the recorder chose.
+
+    PortAudio reports the endpoint's friendly name (truncated through MME),
+    so the recorder's own comparison decides. None for "the default".
+    """
+    if not wanted:
+        return None
+    for i, name in enumerate(names):
+        if name and same(name, wanted):
+            return i
+    raise NoNativeEcho(f"no capture endpoint called {wanted!r}")
+
+
+def _open_device(enumerator, wanted: str | None, same):
+    """The chosen capture endpoint, or the default one, as an IMMDevice."""
+    if not wanted:
+        device = ctypes.c_void_p()
+        _call(enumerator, 4, [ctypes.c_int, ctypes.c_int,
+                              ctypes.POINTER(ctypes.c_void_p)],
+              E_CAPTURE, E_CONSOLE, ctypes.byref(device),
+              what="GetDefaultAudioEndpoint")
+        return device
+    collection = ctypes.c_void_p()
+    _call(enumerator, 3, [ctypes.c_int, ctypes.c_ulong,
+                          ctypes.POINTER(ctypes.c_void_p)],
+          E_CAPTURE, DEVICE_STATE_ACTIVE, ctypes.byref(collection),
+          what="EnumAudioEndpoints")
+    try:
+        count = ctypes.c_uint()
+        _call(collection, 3, [ctypes.POINTER(ctypes.c_uint)],
+              ctypes.byref(count), what="GetCount")
+        devices, names = [], []
+        for i in range(count.value):
+            device = ctypes.c_void_p()
+            _call(collection, 4, [ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p)],
+                  i, ctypes.byref(device), what="Item")
+            devices.append(device)
+            try:
+                names.append(_friendly_name(device))
+            except Exception:
+                names.append("")
+        try:
+            index = match_endpoint(names, wanted, same)
+        except NoNativeEcho:
+            for device in devices:
+                _release(device)
+            raise
+        for i, device in enumerate(devices):
+            if i != index:
+                _release(device)
+        return devices[index]
+    finally:
+        _release(collection)
+
+
+def _aec_effect_on(client) -> bool:
+    """Whether IAudioEffectsManager lists acoustic echo cancelling, on."""
+    manager = _service(client, IID_EFFECTS_MANAGER)
+    if manager is None:
+        return False
+    try:
+        effects = ctypes.c_void_p()
+        count = ctypes.c_uint32()
+        _call(manager, 5, [ctypes.POINTER(ctypes.c_void_p),
+                           ctypes.POINTER(ctypes.c_uint32)],
+              ctypes.byref(effects), ctypes.byref(count),
+              what="GetAudioEffects")
+        try:
+            wanted = bytes(_guid(AEC_EFFECT))
+            for i in range(count.value):
+                raw = ctypes.string_at(effects.value + 24 * i, 24)
+                if raw[:16] == wanted and int.from_bytes(raw[20:24],
+                                                          "little") == 1:
+                    return True
+            return False
+        finally:
+            ctypes.windll.ole32.CoTaskMemFree(effects)
+    except OSError:
+        return False
+    finally:
+        _release(manager)
+
+
+def _opt_out_of_ducking(client) -> None:
+    """Keep the music at its volume while the microphone is open."""
+    control = _service(client, IID_SESSION_CONTROL)
+    if control is None:
+        return
+    control2 = ctypes.c_void_p()
+    try:
+        _call(control, 0, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+              ctypes.byref(_guid(IID_SESSION_CONTROL2)), ctypes.byref(control2),
+              what="QueryInterface")
+        _call(control2, 16, [ctypes.c_int], 1, what="SetDuckingPreference")
+    except OSError as e:
+        log(f"[AUDIO] could not opt out of ducking: {e}")
+    finally:
+        _release(control2)
+        _release(control)
+
+
+# ------------------------------------------------------------------- stream
+class CommsCapture:
+    """A WASAPI communications capture stream, read like a PyAudio one."""
+
+    native_aec = True
+
+    def __init__(self, rate: int, wanted_name: str | None = None,
+                 same=lambda a, b: a == b, start: bool = True):
+        _co_init()
+        self.rate = rate
+        self._buffer = bytearray()
+        self._objects = []
+        self._active = False
+        self._lock = threading.Lock()
+        try:
+            self._open(wanted_name, same)
+            if start:
+                self.start_stream()
+        except BaseException:
+            self.close()
+            raise
+
+    def _open(self, wanted_name, same) -> None:
+        enumerator = ctypes.c_void_p()
+        _call_hr = ctypes.windll.ole32.CoCreateInstance(
+            ctypes.byref(_guid(CLSID_ENUMERATOR)), None, CLSCTX_ALL,
+            ctypes.byref(_guid(IID_ENUMERATOR)), ctypes.byref(enumerator))
+        if _call_hr < 0:
+            raise OSError(f"CoCreateInstance failed: 0x{_call_hr & 0xFFFFFFFF:08X}")
+        self._objects.append(enumerator)
+        device = _open_device(enumerator, wanted_name, same)
+        self._objects.append(device)
+        self.name = _friendly_name(device) or (wanted_name or "default")
+
+        client = ctypes.c_void_p()
+        _call(device, 3, [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p,
+                          ctypes.POINTER(ctypes.c_void_p)],
+              ctypes.byref(_guid(IID_AUDIO_CLIENT2)), CLSCTX_ALL, None,
+              ctypes.byref(client), what="Activate")
+        self._objects.append(client)
+        self._client = client
+
+        # Before Initialize: the category is what selects the processing.
+        props = (ctypes.c_uint32 * 4)(16, 0, CATEGORY_COMMUNICATIONS, 0)
+        _call(client, 16, [ctypes.c_void_p], ctypes.byref(props),
+              what="SetClientProperties")
+
+        fmt = (ctypes.c_byte * 18)()
+        for offset, size, value in ((0, 2, 1), (2, 2, 1), (4, 4, self.rate),
+                                    (8, 4, self.rate * 2), (12, 2, 2),
+                                    (14, 2, 16), (16, 2, 0)):
+            ctypes.memmove(ctypes.addressof(fmt) + offset,
+                           value.to_bytes(size, "little"), size)
+        _call(client, 3, [ctypes.c_int, ctypes.c_ulong, ctypes.c_longlong,
+                          ctypes.c_longlong, ctypes.c_void_p, ctypes.c_void_p],
+              0, AUTOCONVERTPCM | SRC_DEFAULT_QUALITY, BUFFER_HNS, 0,
+              ctypes.byref(fmt), None, what="Initialize")
+
+        control = _service(client, IID_AEC_CONTROL)
+        if control is not None:
+            try:
+                # NULL: Windows' own pick of reference, which is the output
+                # the user is listening to.
+                _call(control, 3, [ctypes.c_wchar_p], None,
+                      what="SetEchoCancellationRenderEndpoint")
+            except OSError as e:
+                log(f"[AUDIO] echo reference left to Windows: {e}")
+            finally:
+                _release(control)
+            how = "with the output as its reference"
+        elif _aec_effect_on(client):
+            how = "with Windows choosing its reference"
+        else:
+            raise NoNativeEcho(f"{self.name} has no echo cancelling of its own")
+        _opt_out_of_ducking(client)
+
+        capture = _service(client, IID_CAPTURE_CLIENT)
+        if capture is None:
+            raise OSError("no IAudioCaptureClient")
+        self._objects.append(capture)
+        self._capture = capture
+        log(f"[AUDIO] Windows is cancelling echo on {self.name} {how}")
+
+    # -- the PyAudio stream surface the recorder uses ----------------------
+    def start_stream(self) -> None:
+        _co_init()
+        if not self._active:
+            _call(self._client, 10, [], what="Start")
+            self._active = True
+
+    def stop_stream(self) -> None:
+        _co_init()
+        if self._active:
+            try:
+                _call(self._client, 11, [], what="Stop")
+                _call(self._client, 12, [], what="Reset")
+            finally:
+                self._active = False
+                self._buffer.clear()
+
+    def is_active(self) -> bool:
+        return self._active
+
+    def get_read_available(self) -> int:
+        self._pull()
+        return len(self._buffer) // 2
+
+    def read(self, frames: int, exception_on_overflow: bool = False) -> bytes:
+        need = frames * 2
+        deadline = time.monotonic() + READ_TIMEOUT_S
+        while len(self._buffer) < need:
+            if not self._pull():
+                if time.monotonic() > deadline:
+                    raise OSError("the microphone stopped delivering audio")
+                time.sleep(0.003)
+        with self._lock:
+            out = bytes(self._buffer[:need])
+            del self._buffer[:need]
+        return out
+
+    def _pull(self) -> int:
+        """Move whatever the engine has captured into the buffer."""
+        _co_init()
+        if not self._active:
+            return 0
+        got = 0
+        while True:
+            size = ctypes.c_uint32()
+            _call(self._capture, 5, [ctypes.POINTER(ctypes.c_uint32)],
+                  ctypes.byref(size), what="GetNextPacketSize")
+            if size.value == 0:
+                return got
+            data = ctypes.c_void_p()
+            frames = ctypes.c_uint32()
+            flags = ctypes.c_uint32()
+            _call(self._capture, 3,
+                  [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint32),
+                   ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p,
+                   ctypes.c_void_p],
+                  ctypes.byref(data), ctypes.byref(frames), ctypes.byref(flags),
+                  None, None, what="GetBuffer")
+            n = frames.value
+            try:
+                if flags.value & BUFFER_SILENT or not data.value:
+                    chunk = bytes(2 * n)
+                else:
+                    chunk = ctypes.string_at(data, 2 * n)
+            finally:
+                _call(self._capture, 4, [ctypes.c_uint32], n,
+                      what="ReleaseBuffer")
+            with self._lock:
+                self._buffer += chunk
+            got += len(chunk)
+
+    def close(self) -> None:
+        try:
+            _co_init()
+            if self._active:
+                _call(self._client, 11, [], what="Stop")
+        except Exception:
+            pass
+        self._active = False
+        for obj in reversed(self._objects):
+            _release(obj)
+        self._objects = []

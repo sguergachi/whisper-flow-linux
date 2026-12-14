@@ -1,0 +1,231 @@
+"""Windows' own echo cancelling: the microphone opened as a call would be.
+
+The COM calls themselves run only on Windows (the last tests here, on the
+Windows CI job). What runs everywhere is the deciding: when the recorder
+asks Windows to cancel echo, what it does when Windows cannot, and that
+the app's own canceller stands down when Windows has done the job.
+"""
+
+import sys
+import threading
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+import whisper_flow.audio as audio_module
+from whisper_flow import aec_win
+from whisper_flow.audio import AudioRecorder
+
+
+@pytest.fixture
+def recorder(monkeypatch):
+    rec = AudioRecorder.__new__(AudioRecorder)
+    rec.config = SimpleNamespace(echo_cancellation=True, sample_rate=16000,
+                                 frame_ms=30, mic_device_index=None)
+    rec.pa = Mock()
+    rec._warm_stream = None
+    rec._warm_chunk = None
+    rec._warm_timer = None
+    rec._warm_device = None
+    rec._last_open_device = None
+    rec._avoid_device = None
+    rec._devices_logged = True
+    rec._stream_lock = threading.Lock()
+    monkeypatch.setattr(audio_module, "pyaudio", Mock(paInt16=8))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(rec, "log_input_devices", lambda: None)
+    monkeypatch.setattr(rec, "_input_device_index", lambda: 7)
+    monkeypatch.setattr(rec, "_native_rate", lambda device: 48000)
+    monkeypatch.setattr(rec, "_native_channels", lambda device: 2)
+    monkeypatch.setattr(rec, "_device_name",
+                        lambda device: "Microphone (Logi USB Headset)")
+    return rec
+
+
+class _Comms:
+    native_aec = True
+    made = []
+
+    def __init__(self, rate, wanted_name=None, same=None, start=True):
+        self.rate, self.wanted_name, self.start = rate, wanted_name, start
+        _Comms.made.append(self)
+
+
+def test_on_windows_the_microphone_opens_as_a_call(recorder, monkeypatch):
+    _Comms.made = []
+    monkeypatch.setattr(aec_win, "CommsCapture", _Comms)
+    stream = recorder._open_fresh_stream(480)
+    assert isinstance(stream, _Comms)
+    assert stream.wanted_name == "Microphone (Logi USB Headset)"
+    assert stream.rate == 16000 and stream.start is True
+    # Windows converts to the recorder's rate: nothing left to resample.
+    assert recorder._capture_rate == 16000 and recorder._capture_channels == 1
+    recorder.pa.open.assert_not_called()
+    # And the app's own canceller stands down for it.
+    assert recorder._start_echo(480, stream) is None
+
+
+def test_priming_asks_for_it_unstarted(recorder, monkeypatch):
+    _Comms.made = []
+    monkeypatch.setattr(aec_win, "CommsCapture", _Comms)
+    recorder._open_fresh_stream(480, start=False)
+    assert _Comms.made[-1].start is False
+
+
+def test_the_default_microphone_is_asked_for_as_the_default(recorder, monkeypatch):
+    _Comms.made = []
+    monkeypatch.setattr(aec_win, "CommsCapture", _Comms)
+    monkeypatch.setattr(recorder, "_input_device_index", lambda: None)
+    recorder._open_fresh_stream(480)
+    assert _Comms.made[-1].wanted_name is None
+
+
+def test_a_microphone_without_it_falls_back_and_is_not_asked_again(
+        recorder, monkeypatch):
+    asked = []
+
+    def no_echo(*a, **k):
+        asked.append(a)
+        raise aec_win.NoNativeEcho("no AEC on this one")
+
+    monkeypatch.setattr(aec_win, "CommsCapture", no_echo)
+    portaudio = Mock()
+    recorder.pa.open.return_value = portaudio
+    assert recorder._open_fresh_stream(480) is portaudio
+    assert recorder._open_fresh_stream(480) is portaudio
+    assert len(asked) == 1
+    # The app's own canceller is what runs for a PortAudio stream.
+    started = []
+    monkeypatch.setattr(audio_module.echo, "start",
+                        lambda config, chunk: started.append(chunk) or "session")
+    assert recorder._start_echo(480, portaudio) == "session"
+
+
+def test_switched_off_windows_is_never_asked(recorder, monkeypatch):
+    recorder.config.echo_cancellation = False
+    monkeypatch.setattr(aec_win, "CommsCapture",
+                        Mock(side_effect=AssertionError("asked")))
+    recorder.pa.open.return_value = Mock()
+    recorder._open_fresh_stream(480)
+
+
+def test_off_windows_it_is_never_asked(recorder, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(aec_win, "CommsCapture",
+                        Mock(side_effect=AssertionError("asked")))
+    recorder.pa.open.return_value = Mock()
+    recorder._open_fresh_stream(480)
+
+
+def test_a_warm_call_stream_is_let_go_once_echo_cancelling_is_off(
+        recorder, monkeypatch):
+    warm = Mock(native_aec=True)
+    recorder._warm_stream, recorder._warm_chunk = warm, 480
+    recorder.config.echo_cancellation = False
+    fresh = Mock()
+    recorder.pa.open.return_value = fresh
+    assert recorder._open_input_stream(480) is fresh
+    warm.close.assert_called_once()
+
+
+# ----------------------------------------------------------- the endpoint
+def test_the_chosen_microphone_is_found_by_its_name():
+    names = ["Speakers (Realtek)", "", "Microphone (Logi USB Headset)",
+             "Microphone (2- Realtek(R) Audio)"]
+    same = audio_module._same_device
+    assert aec_win.match_endpoint(names, "Microphone (Logi USB Headset)",
+                                  same) == 2
+    # MME's spelling, cut at 31 characters, of the same microphone.
+    assert aec_win.match_endpoint(names, "Microphone (2- Realtek(R) Audio",
+                                  same) == 3
+    assert aec_win.match_endpoint(names, None, same) is None
+    with pytest.raises(aec_win.NoNativeEcho):
+        aec_win.match_endpoint(names, "Webcam Mic", same)
+
+
+# ------------------------------------------------------------- the reading
+def _reading_stream(packets):
+    stream = aec_win.CommsCapture.__new__(aec_win.CommsCapture)
+    stream._buffer = bytearray()
+    stream._lock = threading.Lock()
+    stream._active = True
+
+    def pull():
+        if not packets:
+            return 0
+        chunk = packets.pop(0)
+        stream._buffer += chunk
+        return len(chunk)
+
+    stream._pull = pull
+    return stream
+
+
+def test_a_read_is_exactly_what_was_asked_for_and_keeps_the_rest():
+    stream = _reading_stream([b"\x01\x00" * 160, b"\x02\x00" * 400])
+    first = stream.read(480)
+    assert len(first) == 960
+    assert first[:320] == b"\x01\x00" * 160
+    assert stream.get_read_available() == 80
+
+
+def test_a_microphone_that_stops_delivering_is_a_read_error(monkeypatch):
+    monkeypatch.setattr(aec_win, "READ_TIMEOUT_S", 0.05)
+    stream = _reading_stream([])
+    started = time.monotonic()
+    with pytest.raises(OSError):
+        stream.read(480)
+    assert time.monotonic() - started < 1.0
+
+
+# ------------------------------------------------------------- on Windows
+@pytest.mark.skipif(sys.platform != "win32", reason="WASAPI is Windows'")
+def test_the_endpoints_can_be_listed_and_named():
+    """The vtable indices and the PROPVARIANT read, against the real
+    enumerator. A CI runner may have no endpoints; then there is nothing
+    to name, and that is fine."""
+    import ctypes
+
+    aec_win._co_init()
+    enumerator = ctypes.c_void_p()
+    hr = ctypes.windll.ole32.CoCreateInstance(
+        ctypes.byref(aec_win._guid(aec_win.CLSID_ENUMERATOR)), None,
+        aec_win.CLSCTX_ALL, ctypes.byref(aec_win._guid(aec_win.IID_ENUMERATOR)),
+        ctypes.byref(enumerator))
+    assert hr >= 0
+    try:
+        for flow in (aec_win.E_RENDER, aec_win.E_CAPTURE):
+            collection = ctypes.c_void_p()
+            aec_win._call(enumerator, 3, [ctypes.c_int, ctypes.c_ulong,
+                                          ctypes.POINTER(ctypes.c_void_p)],
+                          flow, aec_win.DEVICE_STATE_ACTIVE,
+                          ctypes.byref(collection))
+            count = ctypes.c_uint()
+            aec_win._call(collection, 3, [ctypes.POINTER(ctypes.c_uint)],
+                          ctypes.byref(count))
+            for i in range(count.value):
+                device = ctypes.c_void_p()
+                aec_win._call(collection, 4, [ctypes.c_uint,
+                                              ctypes.POINTER(ctypes.c_void_p)],
+                              i, ctypes.byref(device))
+                assert isinstance(aec_win._friendly_name(device), str)
+                aec_win._release(device)
+            aec_win._release(collection)
+    finally:
+        aec_win._release(enumerator)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="WASAPI is Windows'")
+def test_a_call_stream_opens_or_says_why_not():
+    """No microphone, or one without echo cancelling: a clean refusal the
+    recorder turns into its own canceller - never a crash."""
+    try:
+        stream = aec_win.CommsCapture(16000)
+    except (aec_win.NoNativeEcho, OSError):
+        return
+    try:
+        stream.read(160)
+    finally:
+        stream.close()

@@ -284,8 +284,17 @@ def _per_frame(ease: float, dt: float) -> float:
     return 1.0 - (1.0 - ease) ** (dt * 60.0)
 
 DRAG_SLOP = 4  # movement under this is a tap, not a drag
+# A drag that ends this close to bottom-centre goes home: the pill docks
+# there again and the dragged spot is forgotten. Without it, once the pill
+# had been moved there was no way back to the default short of deleting a
+# file.
+SNAP_HOME = 32
+# Bottom-centre is the pill's place. The file is named afresh so that a spot
+# dragged to under an older version - kept forever, on every recording, and
+# so in effect the default - is let go once and the pill starts at
+# bottom-centre again. hud-position.json is left alone and no longer read.
 POSITION_FILE = os.path.join(
-    os.path.expanduser("~"), ".config", "whisper-flow", "hud-position.json",
+    os.path.expanduser("~"), ".config", "whisper-flow", "hud-spot.json",
 )
 
 
@@ -302,10 +311,24 @@ def _load_positions() -> dict:
 
 def _save_position(connector: str, x: int, y: int):
     """Remember where the user dragged the pill on this output."""
+    _write_position(connector, [int(x), int(y)])
+
+
+def _forget_position(connector: str):
+    """The pill went home on this output: bottom-centre, nothing saved."""
+    _write_position(connector, None)
+
+
+def _write_position(connector: str, spot):
     try:
         import json
         positions = _load_positions()
-        positions[connector or "default"] = [int(x), int(y)]
+        if spot is None:
+            if (connector or "default") not in positions:
+                return
+            positions.pop(connector or "default")
+        else:
+            positions[connector or "default"] = spot
         os.makedirs(os.path.dirname(POSITION_FILE), exist_ok=True)
         tmp = POSITION_FILE + ".tmp"
         with open(tmp, "w") as f:
@@ -313,6 +336,36 @@ def _save_position(connector: str, x: int, y: int):
         os.replace(tmp, POSITION_FILE)
     except Exception as e:
         print(f"[HUD] could not save position: {e}", flush=True)
+
+
+def _work_area_win32(x: int, y: int):
+    """The monitor at a physical point, and the part the taskbar leaves.
+
+    (monitor, work), each (left, top, right, bottom) in physical pixels,
+    or None where it cannot be asked.
+    """
+    from ctypes import wintypes
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+    user32 = ctypes.windll.user32
+    user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+    user32.MonitorFromPoint.restype = ctypes.c_void_p
+    user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p,
+                                       ctypes.POINTER(MONITORINFO)]
+    user32.GetMonitorInfoW.restype = wintypes.BOOL
+    MONITOR_DEFAULTTONEAREST = 2
+    handle = user32.MonitorFromPoint(wintypes.POINT(int(x), int(y)),
+                                     MONITOR_DEFAULTTONEAREST)
+    info = MONITORINFO()
+    info.cbSize = ctypes.sizeof(MONITORINFO)
+    if not handle or not user32.GetMonitorInfoW(handle, ctypes.byref(info)):
+        return None
+    m, w = info.rcMonitor, info.rcWork
+    return ((m.left, m.top, m.right, m.bottom),
+            (w.left, w.top, w.right, w.bottom))
 
 # GTK paints more than the background: the "decoration" node carries a drop
 # shadow and a border, which land outside the pill at the surface bounds and
@@ -1681,12 +1734,51 @@ class HudWindow(Gtk.Window):
         return GLib.SOURCE_REMOVE
 
     def _default_pos(self):
-        """Bottom-centre of the chosen output, in monitor-local coordinates."""
+        """Bottom-centre of the chosen output, in monitor-local coordinates.
+
+        Of the part of it the taskbar leaves, on Windows: measured from the
+        screen's edge, BOTTOM_MARGIN is less than the taskbar is tall, and the
+        pill sat on top of the taskbar's own icons. A layer surface has no
+        such thing to ask - Wayland does not say where the panels are - so
+        on Linux it is the output's edge.
+        """
         if self._monitor is None:
             return (0, 0)
         g = self._monitor.get_geometry()
-        return ((g.width - self._window_width()) // 2,
-                g.height - self._window_height() - BOTTOM_MARGIN)
+        left, _top, right, bottom = self._work_insets()
+        return (left + (g.width - left - right - self._window_width()) // 2,
+                g.height - bottom - self._window_height() - BOTTOM_MARGIN)
+
+    def _work_insets(self):
+        """How far in from each edge the taskbar ends, in logical units.
+
+        (left, top, right, bottom); all nought off Windows, with the taskbar
+        hidden, or when Windows cannot be asked.
+        """
+        none = (0, 0, 0, 0)
+        if not IS_WINDOWS or self._monitor is None:
+            return none
+        try:
+            g = self._monitor.get_geometry()
+            scale = self._monitor_scale() or 1.0
+            areas = _work_area_win32((g.x + g.width / 2) * scale,
+                                     (g.y + g.height / 2) * scale)
+            if areas is None:
+                return none
+            (ml, mt, mr, mb), (wl, wt, wr, wb) = areas
+            return tuple(max(0, round(v / scale))
+                         for v in (wl - ml, wt - mt, mr - wr, mb - wb))
+        except Exception as e:
+            print(f"[HUD] could not find the taskbar: {e}", flush=True)
+            return none
+
+    def _near_home(self, pos) -> bool:
+        """Whether a dragged spot is close enough to bottom-centre to dock."""
+        if self._monitor is None:
+            return False
+        x, y = self._centred(pos)
+        home_x, home_y = self._default_pos()
+        return abs(x - home_x) <= SNAP_HOME and abs(y - home_y) <= SNAP_HOME
 
     def _apply_position(self):
         """Anchor bottom-centre by default, or top-left at a dragged position."""
@@ -1877,6 +1969,16 @@ class HudWindow(Gtk.Window):
         if os.environ.get("WHISPER_FLOW_HUD_DEBUG_DRAG"):
             print(f"[HUD] drag end pos={self._pos} moved={moved:.0f}",
                   flush=True)
+        if self._near_home(self._pos):
+            self._pos = None
+            try:
+                self._apply_position()
+            except Exception:
+                pass
+            _forget_position(self._connector)
+            print(f"[HUD] back at bottom-centre on {self._connector}",
+                  flush=True)
+            return
         _save_position(self._connector, *self._pos)
         print(f"[HUD] position saved for {self._connector}: {self._pos}", flush=True)
 

@@ -344,3 +344,115 @@ def test_a_windows_drag_follows_the_cursor_not_the_moving_pill(monkeypatch):
     win.stop_button = False
     win._on_drag_end(None, 7, 0)
     assert "saved" not in calls
+
+
+# ------------------------------------------------------- bottom-centre home
+class _Screen:
+    """A monitor: 1920x1080 at the origin, at a scale of one."""
+
+    def __init__(self, scale=1.0):
+        self._scale = scale
+
+    def get_geometry(self):
+        from types import SimpleNamespace
+        return SimpleNamespace(x=0, y=0, width=1920, height=1080)
+
+    def get_scale(self):
+        return self._scale
+
+
+def _homed_window(monkeypatch, pos):
+    win, calls = _dragging_window(monkeypatch, pos)
+    monkeypatch.setattr(hud_app_module, "_forget_position",
+                        lambda *a: calls.setdefault("forgot", []).append(a))
+    monkeypatch.setattr(hud_app_module, "IS_WINDOWS", False)
+    win._monitor = _Screen()
+    win.stop_button = False
+    win.processing = False
+    win.toast_text = None
+    return win, calls
+
+
+def test_the_pill_starts_at_bottom_centre(monkeypatch):
+    win, _ = _homed_window(monkeypatch, None)
+    x, y = win._default_pos()
+    assert x == (1920 - hud_app_module.WIDTH) // 2
+    assert y == 1080 - hud_app_module.HEIGHT - hud_app_module.BOTTOM_MARGIN
+
+
+def test_a_spot_dragged_under_an_older_version_is_let_go():
+    """The old file kept a dragged spot for good, which made it the default."""
+    import os
+    assert os.path.basename(hud_app_module.POSITION_FILE) != "hud-position.json"
+
+
+def test_a_drag_back_near_bottom_centre_docks_and_forgets(monkeypatch):
+    win, calls = _homed_window(monkeypatch, (300, 300))
+    home_x, home_y = win._default_pos()
+    win._on_drag_begin(None, 10, 10)
+    # Ends 20px left of and 10px above home: close enough.
+    win._on_drag_update(None, home_x - 20 - 300, home_y - 10 - 300)
+    win._on_drag_end(None, home_x - 20 - 300, home_y - 10 - 300)
+    assert win._pos is None
+    assert win._layer_top_left is False
+    assert ("B", True) in calls["anchor"]
+    assert calls["forgot"] == [("test",)]
+    assert "saved" not in calls
+
+
+def test_a_drag_elsewhere_is_still_remembered(monkeypatch):
+    win, calls = _homed_window(monkeypatch, (300, 300))
+    win._on_drag_begin(None, 10, 10)
+    win._on_drag_update(None, 100, 0)
+    win._on_drag_end(None, 100, 0)
+    assert win._pos == (400, 300)
+    assert calls["saved"] == [("test", 400, 300)]
+    assert "forgot" not in calls
+
+
+def test_on_windows_bottom_centre_is_above_the_taskbar(monkeypatch):
+    """BOTTOM_MARGIN from the screen's edge put the pill on the taskbar."""
+    win, _ = _homed_window(monkeypatch, None)
+    monkeypatch.setattr(hud_app_module, "IS_WINDOWS", True)
+    win._monitor = _Screen(scale=1.5)
+    asked = []
+
+    def work_area(x, y):
+        asked.append((x, y))
+        # Physical pixels: a 72px (48 logical) taskbar along the bottom.
+        return ((0, 0, 2880, 1620), (0, 0, 2880, 1548))
+
+    monkeypatch.setattr(hud_app_module, "_work_area_win32", work_area)
+    x, y = win._default_pos()
+    assert asked == [(1440, 810)]          # the monitor's own centre
+    assert x == (1920 - hud_app_module.WIDTH) // 2
+    assert y == 1080 - 48 - hud_app_module.HEIGHT - hud_app_module.BOTTOM_MARGIN
+
+
+def test_a_taskbar_down_the_side_centres_the_pill_in_what_is_left(monkeypatch):
+    win, _ = _homed_window(monkeypatch, None)
+    monkeypatch.setattr(hud_app_module, "IS_WINDOWS", True)
+    monkeypatch.setattr(hud_app_module, "_work_area_win32",
+                        lambda x, y: ((0, 0, 1920, 1080), (60, 0, 1920, 1080)))
+    x, y = win._default_pos()
+    assert x == 60 + (1860 - hud_app_module.WIDTH) // 2
+    assert y == 1080 - hud_app_module.HEIGHT - hud_app_module.BOTTOM_MARGIN
+
+
+def test_a_taskbar_windows_will_not_describe_leaves_the_screen_edge(monkeypatch):
+    win, _ = _homed_window(monkeypatch, None)
+    monkeypatch.setattr(hud_app_module, "IS_WINDOWS", True)
+    monkeypatch.setattr(hud_app_module, "_work_area_win32", lambda x, y: None)
+    assert win._default_pos()[1] == (
+        1080 - hud_app_module.HEIGHT - hud_app_module.BOTTOM_MARGIN)
+
+
+def test_forgetting_a_spot_keeps_the_other_screens(monkeypatch, tmp_path):
+    import json
+    path = tmp_path / "hud-spot.json"
+    path.write_text(json.dumps({"DP-1": [1, 2], "HDMI-A-1": [3, 4]}))
+    monkeypatch.setattr(hud_app_module, "POSITION_FILE", str(path))
+    hud_app_module._forget_position("DP-1")
+    assert json.loads(path.read_text()) == {"HDMI-A-1": [3, 4]}
+    hud_app_module._forget_position("DP-1")     # nothing there: no error
+    assert json.loads(path.read_text()) == {"HDMI-A-1": [3, 4]}

@@ -108,25 +108,96 @@ def test_the_notification_says_the_details_were_copied(daemon):
     assert "on your clipboard" in daemon.notify.call_args[0][0]
 
 
-def test_failed_typing_keeps_the_transcript_instead_of_overwriting_it(daemon):
-    seen = _clipboard(daemon)
+def _run_dictation(daemon, outcome):
+    """Run one push-to-talk dictation whose flow does `outcome(app)`."""
     app = daemon.transcribe_app
-    def failed_delivery(**kwargs):
-        app._undelivered_transcript = "the complete dictated sentence"
-        return False
-
-    app.run_voice_flow_push_to_talk_live.side_effect = failed_delivery
+    app.run_voice_flow_push_to_talk_live.side_effect = (
+        lambda **kwargs: outcome(app))
     daemon._ensure_backend_running = Mock(return_value=False)
     daemon._stop_recording = Mock()
     daemon._release_stuck_modifiers = Mock()
     daemon._finish_processing = Mock()
-
     daemon._record_audio_thread("transcribe")
+    return daemon._finish_processing.call_args
+
+
+def test_failed_typing_keeps_the_transcript_instead_of_overwriting_it(daemon):
+    """The lock held the words: they go on the clipboard, and the pill says so.
+
+    Not a "Dictation failed" notification - nothing failed, the field the
+    dictation started in could not be reached and so nothing was typed
+    anywhere else.
+    """
+    seen = _clipboard(daemon)
+
+    def held(app):
+        app._undelivered_transcript = "the complete dictated sentence"
+        return False
+
+    finished = _run_dictation(daemon, held)
 
     assert seen["text"] == "the complete dictated sentence"
-    assert "transcript is on your clipboard" in daemon.notify.call_args[0][0]
+    assert finished.kwargs["toast"] == "Saved to clipboard"
+    daemon.notify.assert_not_called()
     # Diagnostics remain available via Copy last error.
-    assert "Dictation failed" in daemon._last_failure
+    assert "transcript kept on the clipboard" in daemon._last_failure
+
+
+def test_a_clipboard_that_refuses_the_held_words_is_a_failure(daemon):
+    from whisper_flow.system import SystemManager
+    manager = Mock(spec=SystemManager)
+    manager.copy_to_clipboard.return_value = False
+    daemon.transcribe_app.system_manager = manager
+
+    def held(app):
+        app._undelivered_transcript = "the complete dictated sentence"
+        return False
+
+    finished = _run_dictation(daemon, held)
+
+    assert finished.kwargs["toast"] is None
+    assert "Dictation failed" in daemon.notify.call_args[0][0]
+
+
+def test_words_pasted_from_the_clipboard_say_so_on_the_pill(daemon):
+    """A dictation that ended on the clipboard still succeeded."""
+    def kept(app):
+        app._saved_to_clipboard = True
+        return True
+
+    assert _run_dictation(daemon, kept).kwargs["toast"] == "Saved to clipboard"
+
+
+def test_typed_words_show_no_label(daemon):
+    assert _run_dictation(daemon, lambda app: True).kwargs["toast"] is None
+
+
+def test_the_label_shows_after_the_pill_and_before_the_next_dictation(daemon):
+    """Shown on top of a queued recording, it would replace its pill."""
+    import queue as queue_module
+    order = []
+    daemon.is_processing = True
+    daemon.request_queue = queue_module.Queue()
+    daemon._update_apply_deferred = False
+    daemon.hotkey_manager.sweep_input = Mock()
+    daemon._take_down_overlay = Mock(side_effect=lambda: order.append("down"))
+    daemon.hud.toast = Mock(side_effect=lambda text: order.append(text))
+    daemon._process_next_in_queue = Mock(
+        side_effect=lambda: order.append("next"))
+
+    daemon._finish_processing("transcribe", toast="Saved to clipboard")
+
+    assert order == ["down", "Saved to clipboard", "next"]
+
+
+def test_no_label_unless_one_is_asked_for(daemon):
+    import queue as queue_module
+    daemon.is_processing = True
+    daemon.request_queue = queue_module.Queue()
+    daemon._update_apply_deferred = False
+    daemon._take_down_overlay = Mock()
+    daemon._finish_processing("transcribe")
+    daemon.hud.toast.assert_not_called()
 
 
 def test_a_failure_is_still_announced_when_the_clipboard_refuses(daemon):

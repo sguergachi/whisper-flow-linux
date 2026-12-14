@@ -55,6 +55,9 @@ PUSH_TO_TALK_MODES = ("transcribe",)
 # to die (0xC0000005) and vanish. One click per debounce window is enough:
 # the window raises itself.
 SETTINGS_CLICK_DEBOUNCE_S = 1.5
+# What the pill says when the words went to the clipboard instead of being
+# typed: the lock held them, or the field refused the keystrokes.
+SAVED_TO_CLIPBOARD = "Saved to clipboard"
 
 # How long the settings window's prewarm lets the overlay have the disk and
 # the CPU to itself first. A cap: the settings window is built without it once
@@ -843,12 +846,17 @@ class WhisperFlowDaemon:
             # No recording thread will run, so release the lock here.
             self._finish_processing(mode)
 
-    def _finish_processing(self, mode: str):
+    def _finish_processing(self, mode: str, toast: str | None = None):
         """Release the processing lock once a request has fully completed.
 
         Reached from the recording thread and, when that thread is wedged,
         from the watchdog. The check and the release have to be atomic or both
         can get through and release the lock twice.
+
+        `toast` is a label for the pill once the dictation's own pill is
+        down: "Saved to clipboard" when the words were kept there instead
+        of typed. Shown here, before a queued request can put a recording
+        up, so it never lands on top of the next dictation.
         """
         with self._stop_lock:
             if not self.is_processing:
@@ -867,6 +875,11 @@ class WhisperFlowDaemon:
             # Now there is a transcript, or a failure. Either way the waiting
             # is over and the overlay has said all it can.
             self._take_down_overlay()
+            if toast:
+                try:
+                    self.hud.toast(toast)
+                except Exception as e:
+                    log(f"[DAEMON] could not show {toast!r}: {e}")
             try:
                 self.processing_lock.release()
             except RuntimeError:
@@ -1365,6 +1378,7 @@ class WhisperFlowDaemon:
         try:
             app = self._get_app_for_mode(mode)
             app._undelivered_transcript = None
+            app._saved_to_clipboard = False
             app._discarded = False
             app._aborted = False
             app_for_mode = app
@@ -1471,8 +1485,7 @@ class WhisperFlowDaemon:
                 if mode != "auto_transcribe" and not discarded:
                     transcript = getattr(app, "_undelivered_transcript", None)
                     if isinstance(transcript, str) and transcript:
-                        self._report_failure("Dictation failed",
-                                             transcript=transcript)
+                        self._keep_undelivered(app, transcript)
                     else:
                         self._report_failure("Dictation failed")
             else:
@@ -1504,7 +1517,10 @@ class WhisperFlowDaemon:
             # tail goes in long after the recording stopped, and it releases
             # and restores the modifiers exactly as the live words did.
             self._release_stuck_modifiers()
-            self._finish_processing(mode)
+            saved = (app_for_mode is not None and getattr(
+                app_for_mode, "_saved_to_clipboard", False) is True)
+            self._finish_processing(
+                mode, toast=SAVED_TO_CLIPBOARD if saved else None)
 
     def _get_app_for_mode(self, mode: str) -> WhisperFlow:
         """Get the appropriate WhisperFlow instance for the mode."""
@@ -2478,6 +2494,29 @@ class WhisperFlowDaemon:
             copied = False
         self.notify("Log copied" if copied
                     else "Couldn't copy to the clipboard")
+
+    def _keep_undelivered(self, app, transcript: str) -> None:
+        """The transcript was not typed: keep it on the clipboard, and say so.
+
+        Mostly this is the lock doing its job - the field it started in could
+        not be reached, so nothing was typed anywhere else. That is not a
+        failure to announce; the pill says "Saved to clipboard" as it goes.
+        The diagnostics are still kept for Copy last error, and only a
+        clipboard that refuses the words is reported as a failure.
+        """
+        self._last_failure = self._diagnostics(
+            "Dictation not typed; transcript kept on the clipboard")
+        try:
+            copied = bool(
+                self.transcribe_app.system_manager.copy_to_clipboard(transcript))
+        except Exception as e:
+            log(f"[DAEMON] could not copy the transcript: {e}")
+            copied = False
+        if copied:
+            log("[DAEMON] transcript not typed; it is on the clipboard")
+            app._saved_to_clipboard = True
+            return
+        self._report_failure("Dictation failed")
 
     def _report_failure(self, headline: str, detail: str | None = None,
                         *, transcript: str | None = None) -> None:

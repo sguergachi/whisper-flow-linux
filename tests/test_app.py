@@ -3,6 +3,8 @@
 import tempfile
 from unittest.mock import Mock, patch
 
+import pytest
+
 from whisper_flow.app import WhisperFlow
 
 
@@ -171,6 +173,28 @@ class TestWhisperFlow:
                     tmp_file.name,
                 )
                 mock_system.paste_text.assert_called_once_with("Test transcript")
+
+    @pytest.mark.parametrize("pasted, saved", [(True, False), (False, True)])
+    def test_words_left_on_the_clipboard_are_remembered(
+            self, mock_config, pasted, saved):
+        """So the daemon can put "Saved to clipboard" on the pill."""
+        with (
+            patch("whisper_flow.app.Config", return_value=mock_config),
+            patch("whisper_flow.app.SystemManager") as mock_system_class,
+            patch("whisper_flow.app.AudioRecorder"),
+            patch("whisper_flow.app.TranscriptionService") as mock_transcription_class,
+        ):
+            mock_system = Mock()
+            mock_system.paste_text.return_value = pasted
+            mock_system.copy_to_clipboard.return_value = True
+            mock_system_class.return_value = mock_system
+            mock_transcription_class.return_value.transcribe_audio.return_value = (
+                "Test transcript")
+            app = WhisperFlow(mode="transcribe")
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_file:
+                tmp_file.write(b"fake audio data")
+            assert app._process_recorded_audio(tmp_file.name) is True
+            assert app._saved_to_clipboard is saved
 
     def test_command_mode_pastes_the_transcript_verbatim(self, mock_config):
         """No mode rewrites the words: every one pastes what was heard.

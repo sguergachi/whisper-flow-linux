@@ -574,6 +574,7 @@ class WhisperFlow:
 
         """
         self._undelivered_transcript = None
+        self._saved_to_clipboard = False
 
         def live_pass(path):
             # One attempt, short timeout. A live pass is superseded by the
@@ -641,7 +642,7 @@ class WhisperFlow:
                 # What was typed while speaking is not what the full
                 # transcript says, and typing cannot be undone from here.
                 # The right text is not lost: it is on the clipboard.
-                self.system_manager.copy_to_clipboard(final_text)
+                self._keep_on_clipboard(final_text)
                 self.system_manager.notify(
                     "Live typing got some words wrong. The corrected text "
                     "is on your clipboard: select what was typed and paste.")
@@ -653,7 +654,7 @@ class WhisperFlow:
             if live.delivery_failed:
                 self._undelivered_transcript = final_text or None
                 if final_text:
-                    self.system_manager.copy_to_clipboard(final_text)
+                    self._keep_on_clipboard(final_text)
                 # Preserve the complete transcript when delivery was refused
                 # or stopped after a partial write.
                 log(f"[LIVE] transcribed {len(final_text or '')} chars but "
@@ -747,6 +748,22 @@ class WhisperFlow:
         if live is not None:
             live.stop()
 
+    def _keep_on_clipboard(self, text: str) -> bool:
+        """Put the transcript on the clipboard when it was not typed.
+
+        Remembered, so the daemon can say so on the pill once the dictation
+        is over: words that went to the clipboard instead of the field
+        otherwise look exactly like words that went nowhere.
+        """
+        try:
+            copied = bool(self.system_manager.copy_to_clipboard(text))
+        except Exception as e:
+            log(f"Could not copy the transcript to the clipboard: {e}")
+            copied = False
+        if copied:
+            self._saved_to_clipboard = True
+        return copied
+
     def _process_recorded_audio(self, audio_file: str) -> bool:
         """Process recorded audio file through the full pipeline.
 
@@ -759,6 +776,7 @@ class WhisperFlow:
         """
         try:
             # Transcribe audio
+            self._saved_to_clipboard = False
             log("Transcribing...")
             transcript = self._transcribe_allowing_for_a_whisper(audio_file)
 
@@ -781,7 +799,7 @@ class WhisperFlow:
             # Paste the result
             if not self.system_manager.paste_text(final_result):
                 log("Failed to paste text, copying to clipboard...")
-                self.system_manager.copy_to_clipboard(final_result)
+                self._keep_on_clipboard(final_result)
 
             return True
 

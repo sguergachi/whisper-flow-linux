@@ -408,7 +408,7 @@ def test_the_recording_thread_does_not_prepare_a_second_time(daemon):
     instance._report_failure = lambda *a, **k: None
     instance._stop_recording = lambda: None
     instance._release_stuck_modifiers = lambda: None
-    instance._finish_processing = lambda mode: None
+    instance._finish_processing = lambda mode, **_: None
     instance._record_audio_thread("transcribe")
 
 
@@ -540,7 +540,7 @@ def test_a_discarded_recording_is_not_reported_as_a_failure(daemon, monkeypatch)
     instance._report_failure = lambda *a, **k: reports.append(a)
     instance._stop_recording = lambda: None
     instance._release_stuck_modifiers = lambda: None
-    instance._finish_processing = lambda mode: None
+    instance._finish_processing = lambda mode, **_: None
     instance.config = Mock(live_transcription=False)
     instance.backend = Mock()
     instance.backend._process = None
@@ -563,7 +563,7 @@ def test_a_recording_that_really_failed_is_still_reported(daemon):
     instance._report_failure = lambda *a, **k: reports.append(a)
     instance._stop_recording = lambda: None
     instance._release_stuck_modifiers = lambda: None
-    instance._finish_processing = lambda mode: None
+    instance._finish_processing = lambda mode, **_: None
     instance.config = Mock(live_transcription=False)
     instance.backend = Mock()
     instance.backend._process = None
@@ -587,7 +587,7 @@ def test_a_stale_thread_does_not_tear_down_the_next_recording(daemon):
     instance._report_failure = lambda *a, **k: None
     instance._stop_recording = lambda: stopped.append(1)
     instance._release_stuck_modifiers = lambda: None
-    instance._finish_processing = lambda mode: finished.append(1)
+    instance._finish_processing = lambda mode, **_: finished.append(1)
     instance.config = Mock(live_transcription=False)
     instance.backend = Mock()
     instance.backend.cli_mode.return_value = False
@@ -607,7 +607,7 @@ def test_the_current_recording_still_cleans_up_after_itself(daemon):
     instance._report_failure = lambda *a, **k: None
     instance._stop_recording = lambda: stopped.append(1)
     instance._release_stuck_modifiers = lambda: None
-    instance._finish_processing = lambda mode: finished.append(1)
+    instance._finish_processing = lambda mode, **_: finished.append(1)
     instance.config = Mock(live_transcription=False)
     instance.backend = Mock()
     instance.backend.cli_mode.return_value = False

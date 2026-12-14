@@ -143,6 +143,15 @@ def boost_lift(rms_history: list[float] | tuple[float, ...]) -> float | None:
     return hearing(rms_history, True)[1]
 
 
+# The bars' scale: an adaptive peak, so quiet speech still reads.
+PEAK_DECAY = 0.95
+PEAK_FLOOR = 150.0   # below this the gain stops opening up, or idle noise dances
+# With Boost voice the scale lets go of a loud moment faster - the key's click
+# as the pill opens pinned it for a second over the whisper that followed -
+# and has no floor, the room being taken off below it (bar_level).
+BOOST_PEAK_DECAY = 0.90
+LEVEL_GAMMA = 0.65   # loudness is perceptual; linear RMS leaves speech near flat
+
 # With Boost voice on, the bars show what stands above the room rather than
 # the room itself: a whisper of 25-40 RMS over a room of 16 was drawn at 0.4
 # of full height under a peak floored at 150, the room at 0.2, and nothing

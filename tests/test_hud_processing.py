@@ -198,15 +198,14 @@ REAL_WHISPER = [149, 62, 37, 27, 27, 22, 15, 15, 16, 18, 17, 21, 24, 29, 30,
 
 def _bars(levels, boost):
     """Each level's bar height, as the overlay's level thread works it out."""
-    from whisper_flow.hud_app import (BOOST_PEAK_DECAY, LEVEL_GAMMA,
-                                      PEAK_DECAY, PEAK_FLOOR)
+    a = hud_anim             # not hud_app: no cairo on the Linux test job
     peak, history, out = 0.0, [], []
-    decay = BOOST_PEAK_DECAY if boost else PEAK_DECAY
+    decay = a.BOOST_PEAK_DECAY if boost else a.PEAK_DECAY
     for value in levels:
         floor = (hud_anim.room_floor(history[-hud_anim.RMS_HISTORY:])
                  if boost else 0.0)
-        peak = max(peak * decay, value, 0.0 if boost else PEAK_FLOOR)
-        out.append(hud_anim.bar_level(value, peak, floor, boost, LEVEL_GAMMA))
+        peak = max(peak * decay, value, 0.0 if boost else a.PEAK_FLOOR)
+        out.append(a.bar_level(value, peak, floor, boost, a.LEVEL_GAMMA))
         history.append(value)
     return out
 

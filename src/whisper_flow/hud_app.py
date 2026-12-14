@@ -274,12 +274,10 @@ RISK_EASE = 0.12     # how fast the wave colour chases noise risk (slower = less
 # Dim enough to read as "not yet", bright enough to read as "heard the key".
 WAITING_LIT = 0.38
 READY_EASE = 0.22    # how fast it lights once the microphone is capturing
-PEAK_DECAY = 0.95    # adaptive gain, so quiet speech still reads
-PEAK_FLOOR = 150.0   # below this the gain stops opening up, or idle noise dances
-# With Boost voice the scale lets go of a loud moment faster - the key's click
-# as the pill opens pinned it for a second over the whisper that followed -
-# and has no floor, the room being taken off below it (hud_anim.bar_level).
-BOOST_PEAK_DECAY = 0.90
+# The bars' scale lives in hud_anim, where it is tested without GTK.
+PEAK_DECAY = _anim.PEAK_DECAY
+PEAK_FLOOR = _anim.PEAK_FLOOR
+BOOST_PEAK_DECAY = _anim.BOOST_PEAK_DECAY
 # The levels are the RMS of 16-bit audio, so nothing above this is a level at
 # all - it is a misread of the file. Skipping those rather than letting them
 # set the gain matters because the gain is sticky: one impossible value used
@@ -287,7 +285,7 @@ BOOST_PEAK_DECAY = 0.90
 # while it decayed back. Whatever produced the bad byte, the bars should not
 # stop moving over it.
 LEVEL_CEILING = 32767.0
-LEVEL_GAMMA = 0.65   # loudness is perceptual; linear RMS leaves speech near flat
+LEVEL_GAMMA = _anim.LEVEL_GAMMA
 # Longer than the daemon's max recording; purely a stuck-overlay backstop.
 MAX_LIFETIME_S = 600
 # A display frame this long after the last, while the pill is up, is logged

@@ -5,28 +5,32 @@ lossy copy of somebody else's master, and a level we would have to adjust
 after the fact. These are drawn to measure, and each is written once to the
 config directory and played from there.
 
-What they are, and why. The pair was chosen against 120-odd UI sounds from
-the free libraries (Kenney's interface sounds, Android's system effects,
-Freesound's CC0 interface packs), measured for length, attack, loudness,
-brightness and how much of their energy sits at 2-5kHz, where the ear is
-most sensitive and a sound starts to grate. The ones that bear hearing a
-hundred times a day shared a shape: one tone, no click at the front, a
-natural fast decay - struck, not switched on - and nothing bright. The
-best of them was a rising and a falling "bloop" (Qvantor's UI pack). These
-are that shape, made cleaner than any recording of it could be:
+What they are, and why. The first pair was a bright pluck at D5-A5
+(590-880Hz), and it was "too high pitched ... not satisfying". What the
+research says a satisfying UI sound is, and what this pair is drawn to:
 
-- A pluck: a sine with two soft harmonics, fading exponentially, so it is
-  heard as one gentle event of about 150ms and then is simply gone.
-- A wooden knock under the onset: the bar's first overtone (3.93x, as on a
-  marimba), gone within a few milliseconds. It gives the attack a soft
-  tactile tap instead of the click of a waveform switched on.
-- A glide: start rises a fifth (D5 to A5), "listening"; stop falls (G5 to
-  C5), lands lower than start began, and is a little quieter - "done", not
-  "attention".
-- No click anywhere: a 2.5ms raised-cosine onset and a faded tail, and a
-  low-pass at 3.8kHz so nothing reaches the harsh band.
-- Quiet: about 11dB below full scale at its peak, beside the desktop's
-  own sounds rather than over them.
+- Low. Single tones are liked most from about 100 to 750Hz, and least
+  above it (Vitz 1972, and its reanalysis: flat to 500Hz, falling after);
+  a keyboard's "thock", the sound enthusiasts chase, has its energy at
+  200-600Hz where a "clack" sits above 2kHz. These sit at 260-430Hz, about
+  an octave under the first pair.
+- Not sharp. Zwicker's sensory pleasantness falls with loudness, roughness
+  and above all sharpness - high-frequency weight - and rises with
+  tonality. One clean tone, one soft second harmonic for laptop speakers
+  that cannot play the fundamental, nothing inharmonic, and a low-pass at
+  2kHz: about half the sharpness of the first pair.
+- Physical. The sounds people call satisfying - a bubble, a drop, a key
+  bottoming out - are something touching something. A bubble's pitch
+  chirps upward as it rings (Minnaert resonance), which is the start: a
+  "bloop" rising 290 to 430Hz in 30ms. Under it, the contact: 4ms of
+  noise, low-passed to a soft thock, and a sub-octave for weight. Stop is
+  the same drop falling, 400 to 270Hz - it lands lower than start began.
+- Short and soft. Under 100ms of body (practitioners' rule for anything
+  heard hundreds of times a session), 4ms raised-cosine onset, no reverb
+  and no tail: about 150ms from first sound to silence.
+- Quiet. Set by A-weighted loudness, not peak: a low tone needs more
+  level to be heard as loud as a high one. Both sit a little under the
+  first pair as heard.
 """
 
 from __future__ import annotations
@@ -43,42 +47,49 @@ from .logging import log
 RATE = 48000
 # Part of the file name: changing how either sound is drawn changes this, and
 # the next play writes the new one instead of reusing the old file.
-VERSION = 1
+VERSION = 2
 
-# kind -> (glide from Hz, glide to Hz, glide ms, peak dBFS)
+# kind -> (glide from Hz, glide to Hz, peak dBFS)
 VOICES = {
-    "start": (587.33, 880.0, 55, -11.0),     # D5 -> A5
-    "stop": (783.99, 523.25, 60, -12.5),     # G5 -> C5
+    "start": (290.0, 430.0, -8.0),     # a drop, rising
+    "stop": (400.0, 270.0, -8.5),      # the same drop, falling
 }
-LENGTH_MS = 260
-DECAY_MS = 55          # the pluck's time constant: -27dB by 200ms
-ATTACK_MS = 2.5
-KNOCK = 0.18           # the wooden overtone's level against the tone
-KNOCK_MS = 6.0
-H2, H3 = 0.22, 0.07    # second and third harmonics
-LOWPASS_HZ = 3800.0
+LENGTH_MS = 200
+GLIDE_MS = 30
+DECAY_MS = 45          # the body's time constant: -30dB by 150ms
+ATTACK_MS = 4.0
+H2 = 0.25              # second harmonic, for speakers too small for the tone
+SUB = 0.2              # an octave under, for weight on ones that are not
+THOCK = 0.35           # the contact: noise, low-passed, 4ms
+THOCK_MS = 4.0
+THOCK_HZ = 1400.0
+LOWPASS_HZ = 2000.0
+SEED = 7               # the thock's noise, fixed, so every file is the same
 
 
 def render(kind: str):
     """The sound as float samples at RATE, mono."""
     import numpy as np
 
-    f0, f1, glide_ms, peak_db = VOICES[kind]
+    f0, f1, peak_db = VOICES[kind]
     n = int(RATE * LENGTH_MS / 1000)
     t = np.arange(n) / RATE
-    k = np.clip(t / (glide_ms / 1000), 0.0, 1.0)
+    k = np.clip(t / (GLIDE_MS / 1000), 0.0, 1.0)
     ease = 1.0 - (1.0 - k) ** 3            # moves at once, then settles
     freq = f0 * (f1 / f0) ** ease
     phase = 2 * np.pi * np.cumsum(freq) / RATE
     tau = DECAY_MS / 1000
-    tone = (np.sin(phase)
-            + H2 * np.sin(2 * phase) * np.exp(-t / (tau * 0.55))
-            + H3 * np.sin(3 * phase) * np.exp(-t / (tau * 0.35)))
-    knock = KNOCK * np.sin(3.93 * phase) * np.exp(-t / (KNOCK_MS / 1000))
-    x = (tone + knock) * np.exp(-t / tau)
+    body = ((np.sin(phase) + H2 * np.sin(2 * phase) * np.exp(-t / (tau * 0.5)))
+            * np.exp(-t / tau))
+    sub = SUB * np.sin(phase / 2) * np.exp(-t / (tau * 0.6))
+    noise = np.random.default_rng(SEED).standard_normal(n)
+    noise = _lowpass(_lowpass(noise, THOCK_HZ), THOCK_HZ)
+    noise /= np.max(np.abs(noise[: RATE // 100]))
+    thock = THOCK * noise * np.exp(-t / (THOCK_MS / 1000))
+    x = body + sub + thock
     a = int(RATE * ATTACK_MS / 1000)
     x[:a] *= 0.5 - 0.5 * np.cos(np.linspace(0, np.pi, a))
-    fade = int(RATE * 0.012)
+    fade = int(RATE * 0.015)
     x[-fade:] *= np.linspace(1.0, 0.0, fade) ** 2
     x = _lowpass(x, LOWPASS_HZ)
     return x / np.max(np.abs(x)) * 10 ** (peak_db / 20)

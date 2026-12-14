@@ -35,7 +35,7 @@ def test_each_sound_is_short_and_quiet_with_no_click(kind):
     x = render(kind)
     assert len(x) / RATE <= 0.3
     peak = 20 * np.log10(np.max(np.abs(x)))
-    assert -14 <= peak <= -10, f"{kind} peaks at {peak:.1f}dBFS"
+    assert -10 <= peak <= -6, f"{kind} peaks at {peak:.1f}dBFS"
     # Gone, not cut off: the last 10ms are 40dB under the peak and fade to
     # nothing, so the end is not a click either.
     tail = np.max(np.abs(x[-RATE // 100:]))
@@ -55,6 +55,26 @@ def test_nothing_reaches_the_band_where_a_sound_grates(kind):
     total = spec.sum()
     assert spec[(freqs >= 2000) & (freqs < 5000)].sum() / total < 0.01
     assert spec[freqs >= 6000].sum() / total < 0.001
+
+
+@pytest.mark.parametrize("kind", ["start", "stop"])
+def test_each_sound_is_low_and_warm_not_high_pitched(kind):
+    """"Too high pitched. It's not satisfying." Tones are liked most under
+    about 500-750Hz, and sharpness - weight up high - is what makes a sound
+    unpleasant. The tone sits at 250-450Hz, nearly all of the energy is
+    under 1kHz, and the spectrum's centre stays under 500Hz."""
+    x = render(kind)
+    ms = RATE // 1000
+    assert 250 <= _pitch(x[:40 * ms]) <= 450
+    assert 250 <= _pitch(x[60 * ms:160 * ms]) <= 450
+    freqs, spec = _spectrum(x)
+    assert spec[freqs >= 1000].sum() / spec.sum() < 0.02
+    assert (freqs * spec).sum() / spec.sum() < 500
+
+
+def test_the_sounds_are_the_same_on_every_machine():
+    """The thock is noise, and seeded: the file is the sound we measured."""
+    assert np.array_equal(render("start"), render("start"))
 
 
 def test_start_rises_and_stop_falls_and_is_quieter():

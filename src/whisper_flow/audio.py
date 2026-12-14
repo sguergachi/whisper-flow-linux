@@ -41,7 +41,7 @@ try:
 except ImportError:
     pyaudio = None
 
-from . import audio_debug, denoise
+from . import audio_debug, denoise, echo
 from .boost import DEAD_PEAK, needs_boost
 from .config import Config
 from .logging import log
@@ -1493,6 +1493,7 @@ class AudioRecorder:
             log(f"[AUDIO] capture stream open in "
                 f"{(time.monotonic() - opened_at) * 1000:.0f}ms")
             self._fire_ready(on_ready)
+            aec = self._start_echo(chunk)
 
             frames = []
             stop_flag = {"stop": False}
@@ -1544,8 +1545,9 @@ class AudioRecorder:
                         continue
                     read_errors = 0
 
-                    frames.append(buf)
-                    self._write_level(level_file, buf)
+                    for out in self._cancel_echo(aec, buf):
+                        frames.append(out)
+                        self._write_level(level_file, out)
                     frame_count += 1
 
                     if on_tick and frame_count % tick_frames == 0:
@@ -1555,8 +1557,10 @@ class AudioRecorder:
                             log(f"[AUDIO] on_tick error: {e}")
 
                 if read_errors == 0:
-                    self._drain_pending(stream, chunk, frames, level_file)
+                    self._drain_pending(stream, chunk, frames, level_file, aec)
+                self._end_echo(aec, frames, level_file)
             finally:
+                self._close_echo(aec)
                 # Keep it open briefly rather than closing: reopening is the
                 # whole delay between the hotkey and the microphone being live.
                 self._keep_stream_warm(stream, chunk)
@@ -1667,6 +1671,7 @@ class AudioRecorder:
         try:
             stream = self._open_input_stream(chunk)
             self._fire_ready(on_ready)
+            aec = self._start_echo(chunk)
 
             frames = []
             # Per recording, not per recorder: this one adapts to the room as
@@ -1706,8 +1711,13 @@ class AudioRecorder:
                         continue
                     read_errors = 0
 
-                    frames.append(buf)
-                    self._write_level(level_file, buf)
+                    ready = self._cancel_echo(aec, buf)
+                    for out in ready:
+                        frames.append(out)
+                        self._write_level(level_file, out)
+                    if not ready:
+                        continue        # held back one frame; see echo.py
+                    buf = ready[-1]
 
                     # Check for voice activity. webrtcvad raises on a bad
                     # frame size; that must not kill the whole recording.
@@ -1744,7 +1754,9 @@ class AudioRecorder:
                         stop_flag["stop"] = True
                         break
 
+                self._end_echo(aec, frames, level_file)
             finally:
+                self._close_echo(aec)
                 # Same lifecycle as push-to-talk: hold the stream warm briefly
                 # rather than paying to reopen the microphone next time.
                 self._keep_stream_warm(stream, chunk)
@@ -2048,7 +2060,7 @@ class AudioRecorder:
                          name="whisper-flow-on-ready").start()
 
     def _drain_pending(self, stream, chunk: int, frames: list,
-                       level_file, limit: int = 8) -> None:
+                       level_file, aec=None, limit: int = 8) -> None:
         """Take what the device has already captured, after the key came up.
 
         The loop notices the stop at the top of its next pass, and a buffer
@@ -2065,10 +2077,44 @@ class AudioRecorder:
                 buf = self._read_audio_with_timeout(stream, chunk)
                 if buf is None:
                     break
-                frames.append(buf)
-                self._write_level(level_file, buf)
+                for out in self._cancel_echo(aec, buf):
+                    frames.append(out)
+                    self._write_level(level_file, out)
         except Exception:
             pass
+
+    # --------------------------------------------------- echo cancelling
+    def _start_echo(self, chunk: int):
+        """This recording's echo session (echo.py), or None. Never raises."""
+        try:
+            session = echo.start(self.config, chunk)
+        except Exception as e:
+            log(f"[AUDIO] echo cancelling unavailable: {e}")
+            return None
+        if session is not None:
+            log("[AUDIO] cancelling what the computer plays out of the mic")
+        return session
+
+    @staticmethod
+    def _cancel_echo(aec, buf: bytes) -> list:
+        """The frames ready to keep: buf itself without a session, else what
+        the session has finished - one frame behind."""
+        if aec is None:
+            return [buf]
+        return aec.feed(buf, time.monotonic())
+
+    def _end_echo(self, aec, frames: list, level_file) -> None:
+        """The frame the session was still holding, so none is lost."""
+        if aec is None:
+            return
+        for out in aec.flush():
+            frames.append(out)
+            self._write_level(level_file, out)
+
+    @staticmethod
+    def _close_echo(aec) -> None:
+        if aec is not None:
+            aec.close()
 
     def _check_pyaudio(self) -> bool:
         """Check if PyAudio is available.

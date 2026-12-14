@@ -178,6 +178,16 @@ def mock_environment():
             "PYSTRAY_BACKEND": "gtk",
             # A test run makes no sound. Tests of the sounds turn them on.
             "WHISPER_FLOW_SOUNDS_ENABLED": "false",
+            # Nor does it listen to what the machine is playing.
+            "WHISPER_FLOW_ECHO_CANCELLATION": "false",
         },
     ):
         yield
+
+
+@pytest.fixture(autouse=True)
+def no_output_capture(monkeypatch):
+    """No test captures the machine's real output (parec, WASAPI loopback),
+    whatever its config says. Tests of the sources call them directly."""
+    from whisper_flow import echo
+    monkeypatch.setattr(echo, "_reference_source", lambda rate: None)

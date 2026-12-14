@@ -1,0 +1,248 @@
+"""Cancelling what the computer plays out of the microphone.
+
+"I want to be able to whisper, but sometimes the audio from the headphones
+can interfere." The leak is simulated here: playback through a delayed,
+coloured path into the microphone, under a whisper about as loud as it.
+"""
+
+import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+from whisper_flow import echo
+from whisper_flow.echo import Canceller, EchoSession, ReferenceRing
+
+RATE = 16000
+L = 480
+
+
+def _music(n, rng):
+    t = np.arange(n) / RATE
+    x = np.zeros(n)
+    for f in (220, 277, 330, 440, 554, 660):
+        x += (np.sin(2 * np.pi * f * t + rng.uniform(0, 6))
+              * (0.5 + 0.5 * np.sin(2 * np.pi * rng.uniform(0.2, 2) * t)))
+    x += 0.5 * np.convolve(rng.standard_normal(n), np.ones(8) / 8, "same")
+    return x / np.abs(x).max() * 8000
+
+
+def _whisper(n, rng):
+    w = np.convolve(rng.standard_normal(n), np.hanning(12), "same")
+    on = np.sin(2 * np.pi * 0.7 * np.arange(n) / RATE) > 0.3
+    return w / np.std(w) * 120 * on
+
+
+def _scene(delay_ms, seconds=10, whisper_from=5, leak=0.15, seed=0):
+    rng = np.random.default_rng(seed)
+    n = RATE * seconds
+    played = _music(n, rng)
+    path = rng.standard_normal(400) * np.exp(-np.arange(400) / 60)
+    path *= leak / np.abs(path).sum()
+    leaked = np.convolve(np.concatenate(
+        [np.zeros(int(RATE * delay_ms / 1000)), played]), path)[:n]
+    near = _whisper(n, rng)
+    near[:RATE * whisper_from] = 0
+    mic = leaked + near + rng.standard_normal(n) * 3
+    return played, leaked, near, mic
+
+
+def _run(canceller, mic, played):
+    out = np.zeros(len(mic))
+    for i in range(0, len(mic) - L + 1, L):
+        out[i:i + L] = canceller.process(mic[i:i + L], played[i:i + L])
+    return out
+
+
+def _db(a, b):
+    return 10 * np.log10(np.mean(a ** 2) / np.mean(b ** 2))
+
+
+@pytest.mark.parametrize("delay_ms", [20, 120, 250])
+def test_the_headphone_leak_is_cancelled_and_the_whisper_kept(delay_ms):
+    """Wired, and Bluetooth's quarter-second: >= 12dB off the leak once
+    settled, and what is left of the whisper is the whisper."""
+    played, _, near, mic = _scene(delay_ms)
+    out = _run(Canceller(L), mic, played)
+    settled = slice(RATE * 4, RATE * 5)          # leak only
+    assert _db(mic[settled], out[settled]) >= 12
+    speech = slice(RATE * 6, RATE * 10)
+    assert _db(out[speech] - near[speech], near[speech]) <= -10
+
+
+def test_with_nothing_playing_the_microphone_is_untouched():
+    rng = np.random.default_rng(1)
+    mic = _whisper(RATE * 3, rng)
+    out = _run(Canceller(L), mic, np.zeros(len(mic)))
+    assert np.array_equal(out, mic)
+
+
+def test_playback_that_does_not_leak_costs_the_voice_nothing():
+    """Closed headphones: the reference plays, the microphone never hears
+    it, and the whisper must come through as it was."""
+    played, _, near, mic = _scene(120, leak=0.0, whisper_from=1)
+    out = _run(Canceller(L), mic, played)
+    speech = slice(RATE * 2, RATE * 10)
+    assert _db(out[speech] - near[speech], near[speech]) <= -15
+
+
+def test_a_filter_the_path_changed_under_never_adds_sound():
+    """Headphones off mid-sentence: the learnt path is wrong at once. The
+    output may not be louder than the microphone; the filter starts over."""
+    played, _, _, mic = _scene(120, whisper_from=10)
+    c = Canceller(L)
+    _run(c, mic[:RATE * 4], played[:RATE * 4])
+    silent_mic = np.random.default_rng(2).standard_normal(RATE) * 3
+    out = _run(c, silent_mic, played[RATE * 4:RATE * 5])
+    for i in range(0, RATE - L + 1, L):
+        assert np.sum(out[i:i + L] ** 2) <= 2.0 * np.sum(
+            silent_mic[i:i + L] ** 2) + L * 4.0 + 1e-6
+    assert c.resets >= 1
+
+
+# --------------------------------------------------------------- the ring
+def test_the_ring_places_by_arrival_and_fills_a_gap_with_silence():
+    ring = ReferenceRing(RATE)
+    t0 = ring.t0
+    ring.write(np.ones(160), t0 + 0.010)         # samples 0..160
+    ring.write(np.ones(160) * 2, t0 + 0.020)     # contiguous: 160..320
+    assert ring.write_pos == 320
+    ring.write(np.ones(160) * 3, t0 + 0.500)     # a gap: nothing played
+    assert ring.write_pos == 8000
+    got = ring.read(0, 8000)
+    assert got[:160].tolist() == [1] * 160 and got[160:320].tolist() == [2] * 160
+    assert not got[320:7840].any()
+    assert got[7840:].tolist() == [3] * 160
+    # Not yet arrived, or before anything did: silence.
+    assert not ring.read(8000, 480).any()
+    assert not ring.read(-1000, 480).any()
+
+
+# ------------------------------------------------------------ the session
+class _FakeSource:
+    def __init__(self):
+        self.ring = ReferenceRing(RATE)
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def test_the_session_holds_one_frame_and_loses_none():
+    session = EchoSession(_FakeSource(), RATE, L)
+    frames = [np.full(L, i, dtype="<i2").tobytes() for i in range(5)]
+    out = []
+    t = session.ring.t0
+    for i, f in enumerate(frames):
+        got = session.feed(f, t + (i + 1) * L / RATE)
+        assert len(got) == (0 if i == 0 else 1)
+        out += got
+    out += session.flush()
+    assert out == frames            # nothing playing: passed through, in order
+    assert session.flush() == []
+
+
+def test_the_session_lines_the_two_clocks_up_and_cancels_in_real_time():
+    """Reference packets every 10ms, microphone frames every 30ms, each
+    arriving a little late and unevenly, 120ms of output latency."""
+    played, _, near, mic = _scene(120, seconds=8, whisper_from=8)
+    rng = np.random.default_rng(3)
+    source = _FakeSource()
+    session = EchoSession(source, RATE, L)
+    t0 = source.ring.t0
+    out = []
+    ref_chunk = RATE // 100
+    next_ref = 0
+    for k in range(len(mic) // L):
+        end_t = t0 + (k + 1) * L / RATE
+        # The reference that has arrived by the time this frame is read.
+        while (next_ref + ref_chunk) / RATE <= (k + 1) * L / RATE:
+            arrival = t0 + (next_ref + ref_chunk) / RATE + rng.uniform(0, 0.003)
+            source.ring.write(played[next_ref:next_ref + ref_chunk], arrival)
+            next_ref += ref_chunk
+        pcm = np.clip(mic[k * L:(k + 1) * L], -32768, 32767).astype("<i2")
+        out += session.feed(pcm.tobytes(), end_t + rng.uniform(0.001, 0.008))
+    out += session.flush()
+    got = np.frombuffer(b"".join(out), dtype="<i2").astype(float)
+    settled = slice(RATE * 6, RATE * 8)
+    assert len(got) == len(mic) // L * L
+    assert _db(mic[settled], got[settled]) >= 10
+
+
+def test_a_broken_filter_passes_the_microphone_through(monkeypatch):
+    session = EchoSession(_FakeSource(), RATE, L)
+    monkeypatch.setattr(session.filter, "process",
+                        Mock(side_effect=ValueError("boom")))
+    frames = [np.full(L, 7, dtype="<i2").tobytes()] * 3
+    out = []
+    for f in frames:
+        out += session.feed(f)
+    out += session.flush()
+    assert out == frames
+
+
+# ---------------------------------------------------------------- starting
+def test_switched_off_or_unconfigured_there_is_no_session():
+    assert echo.start(SimpleNamespace(echo_cancellation=False), L) is None
+    assert echo.start(Mock(), L) is None
+
+
+def test_an_output_that_cannot_be_heard_is_no_session(monkeypatch):
+    def deaf(rate):
+        raise RuntimeError("no parec")
+    monkeypatch.setattr(echo, "_reference_source", deaf)
+    config = SimpleNamespace(echo_cancellation=True, sample_rate=RATE)
+    assert echo.start(config, L) is None
+
+
+def test_switched_on_it_starts_on_the_output(monkeypatch):
+    source = _FakeSource()
+    monkeypatch.setattr(echo, "_reference_source", lambda rate: source)
+    session = echo.start(SimpleNamespace(echo_cancellation=True,
+                                         sample_rate=RATE), L)
+    assert isinstance(session, EchoSession) and session.source is source
+    session.close()
+    assert source.closed
+
+
+def test_the_recorder_keeps_every_frame_through_a_session():
+    from whisper_flow.audio import AudioRecorder
+    recorder = AudioRecorder.__new__(AudioRecorder)
+    recorder._write_level = lambda level_file, buf: None
+    session = EchoSession(_FakeSource(), RATE, L)
+    frames = []
+    sent = [np.full(L, i, dtype="<i2").tobytes() for i in range(4)]
+    for buf in sent:
+        frames += AudioRecorder._cancel_echo(session, buf)
+    recorder._end_echo(session, frames, None)
+    assert frames == sent
+    assert AudioRecorder._cancel_echo(None, sent[0]) == [sent[0]]
+
+
+def test_the_resampler_keeps_the_pitch_and_the_rate():
+    resample = echo.StreamResampler(48000, RATE)
+    t = np.arange(48000) / 48000
+    tone = np.sin(2 * np.pi * 1000 * t)
+    out = np.concatenate([resample(tone[i:i + 480])
+                          for i in range(0, 48000, 480)])
+    assert abs(len(out) - RATE) <= 2
+    spectrum = np.abs(np.fft.rfft(out[1000:-1000] * np.hanning(len(out) - 2000)))
+    freqs = np.fft.rfftfreq(len(out) - 2000, 1 / RATE)
+    assert abs(freqs[np.argmax(spectrum)] - 1000) < 5
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="WASAPI is Windows'")
+def test_the_loopback_starts_or_says_why_not():
+    """A runner may have no output device; then it must fail cleanly, as a
+    RuntimeError the session start turns into 'no echo cancelling'."""
+    try:
+        source = echo.LoopbackReference(RATE)
+    except RuntimeError:
+        return
+    try:
+        time.sleep(0.2)
+    finally:
+        source.close()

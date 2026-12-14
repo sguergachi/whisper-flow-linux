@@ -102,6 +102,11 @@ FIELDS = (
           help="Cleans up and levels quiet speech",
           group="Microphone"),
 
+    Field("echo_cancellation", "WHISPER_FLOW_ECHO_CANCELLATION",
+          "Cancel echo", "Dictation", "bool",
+          help="Removes what your computer is playing",
+          group="Microphone"),
+
     Field("live_transcription", "WHISPER_FLOW_LIVE_TRANSCRIPTION",
           "Live typing", "Dictation", "bool",
           help="Types while you speak",

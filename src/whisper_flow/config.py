@@ -292,6 +292,12 @@ class Config(BaseSettings):
         description="Auto uses the resident Windows worker; server uses whisper.cpp HTTP",
         env="WHISPER_FLOW_LOCAL_ENGINE_TRANSPORT",
     )
+    echo_cancellation: bool = Field(
+        default=True,
+        description=("Subtract what the computer is playing - headphone "
+                     "leak, speakers - from the microphone while recording."),
+        validation_alias=AliasChoices("WHISPER_FLOW_ECHO_CANCELLATION"),
+    )
     smart_voice_amplification: bool = Field(
         default=True,
         description=("Prepare the mic signal for transcription: adaptive "

@@ -72,6 +72,10 @@ MAX_READ_ERRORS = 25
 # than anything it picked up. See _skip_cold_open_silence.
 DIGITAL_SILENCE_LEVEL = 0.5
 READ_ERROR_PAUSE_S = 0.02
+# One channel's energy this many times every other's: it alone is the
+# microphone, and the others are an unplugged input (see _to_mono). 10dB.
+MONO_PICK_RATIO = 10.0
+
 # Failed reads in a row after which the stream is opened afresh (see
 # _reopen_capture), and how often per recording.
 REOPEN_AFTER_ERRORS = 3
@@ -146,14 +150,23 @@ def _same_device(a: str, b: str) -> bool:
         [2]  Microphone (2- Realtek(R) Audio     (MME)
         [17] Microphone (2- Realtek(R) Audio)    (WASAPI)
 
-    The closing bracket is the 32nd character. Comparing the part that
-    survives truncation matches the two, and cannot confuse devices that
-    MME could tell apart in the first place - if two names share their
-    first 31 characters, MME reports them identically anyway.
+    The closing bracket is the 32nd character. So a name MME cut short -
+    one that is the limit's length - matches the full name it begins.
+
+    Only then. Two full names (WASAPI's, neither truncated) are the same
+    device only when they are equal: "Microphone Array (Intel Smart Sound
+    Technology for Digital Microphones)" and "... for USB Microphones"
+    share their first 31 characters and are two microphones, and treating
+    them as one dropped one from the list and could pick the wrong one as
+    the default.
     """
     if not a or not b:
         return False
-    return a[:MME_NAME_LIMIT] == b[:MME_NAME_LIMIT]
+    if a == b:
+        return True
+    short, full = sorted((a, b), key=len)
+    return (MME_NAME_LIMIT - 1 <= len(short) <= MME_NAME_LIMIT
+            and full.startswith(short))
 
 
 # Windows host APIs we will not open for capture. PortAudio still lists
@@ -910,17 +923,36 @@ class AudioRecorder:
             return 1
         return max(1, min(channels, MAX_CAPTURE_CHANNELS))
 
-    @staticmethod
-    def _to_mono(data: bytes, channels: int) -> bytes:
-        """Interleaved int16 frames, averaged down to one channel."""
+    def _to_mono(self, data: bytes, channels: int) -> bytes:
+        """Interleaved int16 frames, down to one channel.
+
+        Averaged when the channels carry the voice alike (a stereo array, a
+        stereo endpoint duplicating one mic). When one is far quieter - a
+        two-input interface with one microphone plugged in, a headset that
+        puts the mic on the left only - averaging halved the voice (-6dB)
+        and added the dead input's hiss; then the live channel alone is
+        used. Decided on the channels' running energy, so it does not flip
+        from one chunk to the next.
+        """
         if channels <= 1 or not data:
             return data
         samples = np.frombuffer(data, dtype=np.int16)
         usable = samples.size - samples.size % channels
         if usable <= 0:
             return b""
-        mixed = samples[:usable].reshape(-1, channels).astype(
-            np.int32).mean(axis=1)
+        frames = samples[:usable].reshape(-1, channels).astype(np.int32)
+        energy = (frames.astype(np.float64) ** 2).mean(axis=0)
+        running = getattr(self, "_channel_energy", None)
+        if running is None or len(running) != channels:
+            running = energy
+        else:
+            running = 0.9 * running + 0.1 * energy
+        self._channel_energy = running
+        loudest = int(np.argmax(running))
+        others = np.delete(running, loudest)
+        if running[loudest] > MONO_PICK_RATIO * max(float(others.max()), 1.0):
+            return frames[:, loudest].astype(np.int16).tobytes()
+        mixed = frames.mean(axis=1)
         return np.round(mixed).astype(np.int16).tobytes()
 
     def _log_device_choice(self, device: int, rate: int) -> None:
@@ -961,11 +993,19 @@ class AudioRecorder:
         if samples.size == 0:
             return data
         if source_rate < target:
-            # Nothing above the target's band to remove: interpolate only.
-            positions = np.linspace(0, samples.size - 1, samples_out)
-            converted = np.interp(positions, np.arange(samples.size),
-                                  samples.astype(np.float32))
-            return np.clip(converted, -32768, 32767).astype(
+            # Nothing above the target's band to remove: interpolate only -
+            # from the previous chunk's last sample, so the step between two
+            # chunks is interpolated like any other. Each chunk on its own
+            # left that step out and stretched the chunk to cover it: a jump
+            # every 30ms, a 33Hz buzz on an 8kHz Bluetooth headset's voice.
+            state = getattr(self, "_upsample_state", None)
+            previous = (state[1] if state is not None and state[0] == source_rate
+                        else float(samples[0]))
+            joined = np.concatenate([[previous], samples.astype(np.float32)])
+            positions = (np.arange(samples_out) + 1) * (samples.size / samples_out)
+            converted = np.interp(positions, np.arange(joined.size), joined)
+            self._upsample_state = (source_rate, float(samples[-1]))
+            return np.clip(np.round(converted), -32768, 32767).astype(
                 np.int16).tobytes()
 
         indices, weights, reach = _resample_plan(
@@ -983,6 +1023,7 @@ class AudioRecorder:
     def _reset_resampler(self) -> None:
         """Forget the last recording's tail: a new one starts from quiet."""
         self._resample_state = None
+        self._upsample_state = None
 
     def _note_capture_result(self, frames: list, duration_s: float) -> None:
         """Learn from a finished capture.
@@ -1183,54 +1224,103 @@ class AudioRecorder:
         name = self._device_name(device)
         native = self._open_native_echo(device, name, start)
         if native is not None:
-            self._capture_rate = self.config.sample_rate
-            self._capture_channels = 1
+            self._tag_stream(native, self.config.sample_rate, 1)
             self._last_open_device = (device, name)
             return native
         log(f"[AUDIO] opening input {name} "
             f"{'' if device is None else f'(index {device}) '}"
             f"@ {capture_rate}Hz"
             f"{f', {channels} channels mixed to mono' if channels > 1 else ''}")
-        try:
-            with suppress_alsa_warnings():
-                stream = self.pa.open(
-                    format=pyaudio.paInt16,
-                    channels=channels,
-                    rate=capture_rate,
-                    input_device_index=device,
-                    input=True,
-                    frames_per_buffer=self._capture_frames(chunk, capture_rate),
-                    **extra,
-                )
-            self._capture_rate = capture_rate
-            self._capture_channels = channels
-            if capture_rate != self.config.sample_rate:
-                log(f"[AUDIO] capturing at {capture_rate}Hz, converting to "
+        first_error = None
+        for rate, count in self._open_attempts(device, capture_rate, channels):
+            try:
+                with suppress_alsa_warnings():
+                    stream = self.pa.open(
+                        format=pyaudio.paInt16,
+                        channels=count,
+                        rate=rate,
+                        input_device_index=device,
+                        input=True,
+                        frames_per_buffer=self._capture_frames(chunk, rate),
+                        **extra,
+                    )
+            except Exception as e:
+                if first_error is None:
+                    first_error = e
+                    if device is None:
+                        raise
+                continue
+            if (rate, count) != (capture_rate, channels):
+                log(f"[AUDIO] {name} would not open at {capture_rate}Hz "
+                    f"({first_error}); opened at {rate}Hz, {count} channel(s)")
+            self._tag_stream(stream, rate, count)
+            if rate != self.config.sample_rate:
+                log(f"[AUDIO] capturing at {rate}Hz, converting to "
                     f"{self.config.sample_rate}Hz")
             self._last_open_device = (device, name)
             return stream
-        except Exception as e:
-            self._capture_channels = 1
-            if device is None:
-                self._capture_rate = self.config.sample_rate
-                raise
-            # Whatever the reason, a chosen device must never be the thing
-            # that stops a recording. The platform default is what worked
-            # before any of this and is always the fallback.
-            log(f"[AUDIO] input device {device} would not open ({e}); "
-                f"falling back to the default device")
-            self._capture_rate = self.config.sample_rate
-            self._last_open_device = (None, self._device_name(None))
-            with suppress_alsa_warnings():
-                return self.pa.open(
-                    format=pyaudio.paInt16,
-                    channels=1,
-                    rate=self.config.sample_rate,
-                    input_device_index=None,
-                    input=True,
-                    frames_per_buffer=chunk,
-                    **extra,
-                )
+        # Whatever the reason, a chosen device must never be the thing that
+        # stops a recording. The platform default is what worked before any
+        # of this and is always the fallback.
+        log(f"[AUDIO] input device {device} would not open ({first_error}); "
+            f"falling back to the default device")
+        self._last_open_device = (None, self._device_name(None))
+        with suppress_alsa_warnings():
+            stream = self.pa.open(
+                format=pyaudio.paInt16,
+                channels=1,
+                rate=self.config.sample_rate,
+                input_device_index=None,
+                input=True,
+                frames_per_buffer=chunk,
+                **extra,
+            )
+        self._tag_stream(stream, self.config.sample_rate, 1)
+        return stream
+
+    def _open_attempts(self, device, rate: int, channels: int):
+        """The formats to try a chosen device at, its reported one first.
+
+        PortAudio reads a device's rate once, when it starts. Changing the
+        microphone's format in Sound settings (48kHz to 44.1kHz) - or a
+        driver update doing it - made the open fail with an invalid sample
+        rate, and the fallback was the MME default: possibly another
+        microphone, and a quieter path to the same one. The rates a
+        microphone runs at, with its own channel count and then one, come
+        before giving up on it.
+        """
+        attempts = [(rate, channels)]
+        if device is None:
+            return attempts
+        for other in (48000, 44100, 32000, 16000, 96000):
+            for count in dict.fromkeys((channels, 1)):
+                if (other, count) not in attempts:
+                    attempts.append((other, count))
+        return attempts
+
+    def _tag_stream(self, stream, rate: int, channels: int) -> None:
+        """Remember the format a stream was opened at, on the stream.
+
+        On the recorder alone it was whatever the last open on any thread
+        wrote: a prime opening a 16kHz mono stream while a recording opened
+        48kHz stereo left the recording reading its stereo stream as mono
+        16kHz (issue #26's garbage again), and a warm stream reused later
+        kept whatever the last fresh open had set.
+        """
+        self._capture_rate = rate
+        self._capture_channels = channels
+        try:
+            stream.whisper_flow_format = (rate, channels)
+        except Exception:
+            pass
+
+    def _stream_format(self, stream) -> tuple[int, int]:
+        tagged = getattr(stream, "whisper_flow_format", None)
+        if (isinstance(tagged, tuple) and len(tagged) == 2
+                and all(isinstance(v, int) for v in tagged)):
+            return tagged
+        return (getattr(self, "_capture_rate", self.config.sample_rate),
+                getattr(self, "_capture_channels", 1))
 
     def _wants_native_echo(self) -> bool:
         return (sys.platform == "win32"
@@ -1502,11 +1592,11 @@ class AudioRecorder:
         voice detector, the level file, the wav - keeps seeing the rate it
         was written for.
         """
-        capture_rate = getattr(self, "_capture_rate", self.config.sample_rate)
+        capture_rate, channels = self._stream_format(stream)
         try:
             data = stream.read(self._capture_frames(chunk, capture_rate),
                                exception_on_overflow=False)
-            data = self._to_mono(data, getattr(self, "_capture_channels", 1))
+            data = self._to_mono(data, channels)
         except Exception as e:
             log(f"Audio read error: {e}")
             # Remembered, so a stream that failed to read is closed instead of
@@ -2197,7 +2287,7 @@ class AudioRecorder:
         the stream throws it away. Bounded, and never raises.
         """
         try:
-            rate = getattr(self, "_capture_rate", self.config.sample_rate)
+            rate, _ = self._stream_format(stream)
             need = self._capture_frames(chunk, rate)
             for _ in range(limit):
                 available = stream.get_read_available()

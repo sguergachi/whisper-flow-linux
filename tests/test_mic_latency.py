@@ -512,7 +512,46 @@ def test_a_device_that_will_not_open_falls_back_to_the_default(recorder, monkeyp
 
     recorder.pa.open.side_effect = lambda **kw: fake_open(**kw)
     assert recorder._open_input_stream(480) is not None
-    assert opened == [9, None]
+    # Its other formats first, then the default.
+    assert opened[-1] is None and set(opened[:-1]) == {9}
+
+
+def test_a_microphone_whose_rate_changed_opens_at_its_new_one(recorder, monkeypatch):
+    """PortAudio reads the rate once. Switched to 44.1kHz in Sound settings,
+    the microphone refused 48kHz, and the fallback was the MME default -
+    maybe another microphone, and a quieter path to the same one."""
+    monkeypatch.setattr(recorder, "_input_device_index", lambda: 9)
+    monkeypatch.setattr(recorder, "_native_rate", lambda device: 48000)
+    monkeypatch.setattr(recorder, "_native_channels", lambda device: 2)
+    tried = []
+
+    def fake_open(**kw):
+        tried.append((kw["input_device_index"], kw["rate"], kw["channels"]))
+        if kw["rate"] != 44100:
+            raise OSError("[Errno -9997] Invalid sample rate")
+        return Mock(spec=["read", "close"])
+
+    recorder.pa.open.side_effect = lambda **kw: fake_open(**kw)
+    stream = recorder._open_input_stream(480)
+    assert tried[-1] == (9, 44100, 2)
+    assert None not in [t[0] for t in tried]
+    assert recorder._stream_format(stream) == (44100, 2)
+
+
+def test_each_stream_is_read_at_the_format_it_was_opened_at(recorder):
+    """A prime opening 16kHz mono while a recording opened 48kHz stereo left
+    the recording reading its stereo stream as mono."""
+    import numpy as np
+
+    stereo = Mock()
+    recorder._tag_stream(stereo, 48000, 2)
+    recorder._tag_stream(Mock(), 16000, 1)          # someone else's open
+    frame = np.zeros((1440, 2), dtype=np.int16)
+    frame[:, 0] = 1000
+    stereo.read.return_value = frame.tobytes()
+    out = recorder._read_audio_with_timeout(stereo, 480)
+    stereo.read.assert_called_with(1440, exception_on_overflow=False)
+    assert len(out) == 480 * 2
 
 
 def _wasapi_device(recorder, channels, api="Windows WASAPI"):
@@ -1077,3 +1116,51 @@ def test_a_stream_that_cannot_say_what_is_pending_is_left_alone(primable):
     frames = []
     primable._drain_pending(Mock(), 480, frames, None)      # a Mock answer
     assert frames == []
+
+
+def test_one_microphone_on_a_two_input_interface_keeps_its_level(recorder):
+    """Averaged with the empty input, the voice lost 6dB and gained hiss."""
+    import numpy as np
+
+    rng = np.random.default_rng(3)
+    voice = (rng.normal(0, 3000, 480)).astype(np.int16)
+    hiss = (rng.normal(0, 20, 480)).astype(np.int16)
+    both = np.stack([hiss, voice], axis=1).tobytes()
+    out = np.frombuffer(recorder._to_mono(both, 2), dtype=np.int16)
+    assert np.array_equal(out, voice)
+
+
+def test_a_stereo_pair_hearing_the_same_voice_is_still_averaged(recorder):
+    import numpy as np
+
+    left = np.full(480, 1000, dtype=np.int16)
+    right = np.full(480, 600, dtype=np.int16)
+    out = np.frombuffer(recorder._to_mono(
+        np.stack([left, right], axis=1).tobytes(), 2), dtype=np.int16)
+    assert out[0] == 800
+
+
+def test_an_8khz_headset_is_upsampled_without_a_seam_every_chunk(recorder):
+    """Chunk by chunk, each was stretched over its own samples and the step
+    to the next chunk was never interpolated: a jump every 30ms."""
+    import numpy as np
+
+    recorder.config.sample_rate = 16000
+    recorder._reset_resampler()
+    t = np.arange(8000) / 8000
+    tone = (8000 * np.sin(2 * np.pi * 300 * t)).astype(np.int16)
+    out = np.concatenate([
+        np.frombuffer(recorder._resample(tone[i:i + 240].tobytes(), 8000, 480),
+                      dtype=np.int16)
+        for i in range(0, 7920, 240)]).astype(float)
+    ideal = 8000 * np.sin(2 * np.pi * 300 * (np.arange(out.size) - 1) / 16000)
+    assert np.abs(out[16:] - ideal[16:]).max() < 120
+
+
+def test_two_full_names_alike_for_31_characters_are_two_microphones():
+    from whisper_flow.audio import _same_device
+
+    a = "Microphone Array (Intel Smart Sound Technology for Digital Microphones)"
+    b = "Microphone Array (Intel Smart Sound Technology for USB Microphones)"
+    assert not _same_device(a, b)
+    assert _same_device(a[:31], a) and _same_device(a, a)

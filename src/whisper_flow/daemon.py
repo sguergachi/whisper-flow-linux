@@ -2695,12 +2695,15 @@ class WhisperFlowDaemon:
         except Exception:
             pass
         try:
-            from .audio_debug import last_dir, wait_for_capture
+            from .audio_debug import last_dir, last_report_text, wait_for_capture
             wait_for_capture(2.0)
             capture_report = last_dir(self.config.config_dir) / "report.txt"
             if capture_report.is_file():
                 report += ["", "Last recording (raw and processed)",
                            capture_report.read_text(encoding="utf-8", errors="replace")[:16000]]
+            elif last_report_text():
+                report += ["", "Last recording (measurements only; "
+                           "the audio is not kept)", last_report_text()[:16000]]
         except Exception:
             pass
         report += ["", "Recent log", recent_log(200) or "(nothing recorded)"]
@@ -3256,6 +3259,15 @@ Use 'whisper-flow stop' to exit daemon
                                     "is off.")
                 except Exception:
                     pass
+
+                # Recordings from before they stopped being kept, and from
+                # a crash mid-dictation, are removed unless asked for.
+                try:
+                    from . import audio_debug
+                    if not audio_debug.retaining(self.config):
+                        audio_debug.purge(self.config.config_dir)
+                except Exception as e:
+                    log(f"[DAEMON] could not clear old recordings: {e}")
 
                 # New releases download themselves in the background; the
                 # tray row flips to "Update to X" when one lands. No-op

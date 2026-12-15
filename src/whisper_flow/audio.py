@@ -2454,8 +2454,11 @@ class AudioRecorder:
             except Exception as e:
                 log(f"[AUDIO] smart voice amplify skipped: {e}")
 
-        # Always snapshot last capture for whisper/noise diagnosis. Bounded:
-        # overwrites audio-debug/last/; blank transcripts also go to fail-*.
+        # Snapshot the capture: the retries re-read it, and with "Keep last
+        # recording" on it stays for diagnosis. Otherwise it is removed when
+        # the dictation ends (audio_debug.finalize_capture).
+        # Bounded: overwrites audio-debug/last/; blank transcripts also go
+        # to fail-*.
         try:
             audio_debug.save_capture_in_background(
                 self.config.config_dir,
@@ -2473,6 +2476,7 @@ class AudioRecorder:
                     "audio_speed": speed,
                 },
                 mode=getattr(self, "_debug_mode", "") or "",
+                retain=audio_debug.retaining(self.config),
             )
         except Exception as e:
             log(f"[AUDIO] audio debug capture skipped: {e}")

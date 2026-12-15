@@ -163,6 +163,10 @@ FIELDS = (
           "Debug logging", "General", "bool",
           help="Used by Copy log",
           group="App", live=True),
+    Field("keep_debug_audio", "WHISPER_FLOW_KEEP_DEBUG_AUDIO",
+          "Keep last recording", "General", "bool",
+          help="Saves your last audio, to troubleshoot",
+          group="App", live=True),
 )
 
 

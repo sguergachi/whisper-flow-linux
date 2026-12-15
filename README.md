@@ -147,7 +147,7 @@ Left-click the tray icon to open Settings. Right-click for the rest:
 | **Model** | The speech models and the engine that runs them |
 | **Hotkeys** | Push to talk and Auto-transcribe |
 | **Dictation** | Microphone, Keep mic ready, Boost voice, Cancel echo, Live typing, Lock to starting field, how long silence runs before stopping, and an Engine group for troubleshooting |
-| **General** | Notifications, Sounds, Debug logging, status, version and updates |
+| **General** | Notifications, Sounds, Debug logging, Keep last recording, status, version and updates |
 
 Changes that take effect at the next recording, such as Live typing, Sounds
 and the stopping times, apply on Save without restarting. Hotkeys, the
@@ -285,11 +285,17 @@ Dictation to release the device.
 **What is written to disk**, under `%LOCALAPPDATA%\whisper-flow` (Windows) or
 `~/.config/whisper-flow` (Linux), unencrypted and readable by your user:
 
-- `audio-debug/last/` holds the **most recent dictation's audio** (raw,
-  trimmed and as sent to the model, as WAV files) and a `report.txt`
-  with the first 200 characters of its transcript. It is overwritten by the
-  next dictation. Dictations that came back blank are also kept, up to the
-  last 8, in `audio-debug/fail-*/`. This is on whether or not debug logging is.
+- By default **no recording is left behind.** Audio exists on disk only while
+  a dictation runs, because the retries re-read it, and is removed when the
+  dictation ends. The app keeps the measurements of the last one (peaks,
+  noise floor, diagnosis) in memory for **Copy last error**, never the words.
+  Recordings left by earlier versions are deleted at startup.
+- **Keep last recording** (General) changes that. `audio-debug/last/` then
+  holds the latest dictation's audio (raw, trimmed and as sent to the model)
+  and a `report.txt` with the first 200 characters of its transcript, until
+  the next dictation overwrites it. Blank ones are also kept, up to 8, in
+  `audio-debug/fail-*/`. It is off unless you turn it on
+  (`WHISPER_FLOW_KEEP_DEBUG_AUDIO=true`).
 - `audio-debug/samples/` keeps **every** capture, up to 200, but only if
   `WHISPER_FLOW_KEEP_ALL_CAPTURES=true` or you run `whisper-flow capture-test`.
 - Settings (`.env`), downloaded engines and models, a few state and log files.

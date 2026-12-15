@@ -159,3 +159,88 @@ def test_a_capture_written_in_the_background_is_there_for_its_readers(
     meta = json.loads(
         (audio_debug.last_dir(tmp_path) / ".meta.json").read_text("utf-8"))
     assert meta["transcript"] == "hello"
+
+
+def _save(tmp_path, **extra):
+    raw = _whisper_in_noise().tobytes()
+    return audio_debug.save_capture(
+        tmp_path, rate=RATE, raw_untrimmed=raw, raw_trimmed=raw, sent=raw,
+        floor=400.0, gate_threshold=2.2, mode="transcribe", **extra)
+
+
+def test_retaining_is_off_unless_asked_for():
+    class Cfg:
+        keep_debug_audio = False
+        keep_all_captures = False
+
+    cfg = Cfg()
+    assert not audio_debug.retaining(cfg)
+    cfg.keep_debug_audio = True
+    assert audio_debug.retaining(cfg)
+    cfg.keep_debug_audio = False
+    cfg.keep_all_captures = True
+    assert audio_debug.retaining(cfg)
+
+
+def test_the_app_keeps_no_recording_by_default():
+    from whisper_flow.config import Config
+
+    assert Config.model_fields["keep_debug_audio"].default is False
+    assert not audio_debug.retaining(Config(config_dir=Path("unused")))
+
+
+def test_a_capture_that_is_not_retained_is_gone_when_the_dictation_ends(tmp_path):
+    dest = _save(tmp_path, retain=False)
+    # The retries re-read it while the dictation runs.
+    assert (dest / "sent.wav").exists()
+
+    out = audio_debug.finalize_capture(
+        tmp_path, transcript="private words", rate=RATE, retain=False)
+
+    assert out is None
+    assert not audio_debug.last_dir(tmp_path).exists()
+    assert not list(tmp_path.rglob("*.wav"))
+    assert not list(tmp_path.glob("audio-debug/fail-*"))
+
+
+def test_a_blank_capture_is_not_archived_when_not_retained(tmp_path):
+    _save(tmp_path, retain=False)
+    audio_debug.finalize_capture(
+        tmp_path, transcript=None, rate=RATE, retain=False)
+    assert not list(tmp_path.rglob("*.wav"))
+    assert not list(tmp_path.glob("audio-debug/fail-*"))
+
+
+def test_the_measurements_survive_but_not_the_words(tmp_path):
+    _save(tmp_path, retain=False)
+    audio_debug.finalize_capture(
+        tmp_path, transcript="secret sentence", rate=RATE, retain=False)
+    text = audio_debug.last_report_text()
+    assert text and "raw (untrimmed)" in text
+    assert "secret sentence" not in text
+    assert "15 chars" in text
+
+
+def test_a_retained_capture_stays_as_before(tmp_path):
+    _save(tmp_path)
+    out = audio_debug.finalize_capture(
+        tmp_path, transcript="kept words", rate=RATE)
+    assert out is not None
+    assert (audio_debug.last_dir(tmp_path) / "sent.wav").exists()
+    assert "kept words" in (
+        audio_debug.last_dir(tmp_path) / "report.txt").read_text("utf-8")
+
+
+def test_purge_removes_old_recordings_but_not_the_samples(tmp_path):
+    _save(tmp_path)
+    audio_debug.finalize_capture(tmp_path, transcript=None, rate=RATE)
+    sample = audio_debug.samples_dir(tmp_path) / "sample-1"
+    sample.mkdir(parents=True)
+    (sample / "sent.wav").write_bytes(b"x")
+    assert list(tmp_path.glob("audio-debug/fail-*"))
+
+    audio_debug.purge(tmp_path)
+
+    assert not audio_debug.last_dir(tmp_path).exists()
+    assert not list(tmp_path.glob("audio-debug/fail-*"))
+    assert (sample / "sent.wav").exists()

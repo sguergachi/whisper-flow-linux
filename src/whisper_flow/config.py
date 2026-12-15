@@ -420,6 +420,16 @@ class Config(BaseSettings):
         env="WHISPER_FLOW_LOGGING_ENABLED",
     )
 
+    # Leave the last recording on disk. Off: the audio exists only while its
+    # dictation runs (the retries re-read it) and is removed afterwards, so
+    # no speech is left behind. On: audio-debug/last/ holds the newest
+    # dictation's audio and report, and blank ones are kept under fail-*.
+    keep_debug_audio: bool = Field(
+        default=False,
+        description="Keep the last recording on disk for troubleshooting",
+        env="WHISPER_FLOW_KEEP_DEBUG_AUDIO",
+    )
+
     # Keep a copy of every capture, not just the ones Whisper blanked.
     # The failure ring already archives blanks under audio-debug/fail-*;
     # this archives *everything* under audio-debug/samples/, so a week of

@@ -525,6 +525,7 @@ class WhisperFlow:
                 rate=getattr(config, "sample_rate", 16000),
                 keep_sample=bool(
                     getattr(config, "keep_all_captures", False)),
+                retain=audio_debug.retaining(config),
                 **kwargs,
             )
         except Exception as e:

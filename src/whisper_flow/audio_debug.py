@@ -38,6 +38,48 @@ MAX_FAIL_CAPTURES = 8
 MAX_SAMPLE_CAPTURES = 200
 
 
+def retaining(config) -> bool:
+    """Whether recordings may stay on disk once a dictation is over.
+
+    Off unless the user turned on "Keep last recording" or "keep every
+    capture". A capture still exists while its dictation runs, because the
+    retries re-read it, but it is removed when the dictation ends.
+    """
+    return bool(getattr(config, "keep_debug_audio", False)
+                or getattr(config, "keep_all_captures", False))
+
+
+# The newest report, kept in memory. When recordings are not retained the
+# files are gone, but Copy last error still wants the peaks, floor and
+# diagnosis. It never holds the words that were said.
+_last_report: str | None = None
+
+
+def last_report_text() -> str | None:
+    return _last_report
+
+
+def _remember_report(meta: dict) -> None:
+    global _last_report
+    _last_report = format_report(meta, show_text=False)
+
+
+def purge(config_dir: Path) -> None:
+    """Remove the last capture and the failed ones. Never touches samples/,
+    which only exists because someone asked for it."""
+    root = debug_root(config_dir)
+    try:
+        doomed = [last_dir(config_dir), *root.glob("fail-*")]
+    except OSError:
+        return
+    for path in doomed:
+        try:
+            if path.is_dir():
+                shutil.rmtree(path)
+        except OSError:
+            pass
+
+
 def debug_root(config_dir: Path) -> Path:
     return Path(config_dir) / "audio-debug"
 
@@ -168,8 +210,11 @@ def _diagnose(*, peak, floor, speech_line, above, snr_db, duration) -> list[str]
     return reasons
 
 
-def format_report(meta: dict) -> str:
-    """Human-readable report for report.txt and the log ring."""
+def format_report(meta: dict, show_text: bool = True) -> str:
+    """Human-readable report for report.txt and the log ring.
+
+    ``show_text=False`` says how long the transcript was and nothing more.
+    """
     lines = [
         f"whisper-flow audio debug  {meta.get('timestamp', '')}",
         f"mode={meta.get('mode', '?')}  rate={meta.get('sample_rate', '?')}Hz",
@@ -206,7 +251,9 @@ def format_report(meta: dict) -> str:
     if meta.get("transcript") is not None:
         lines.append("")
         t = meta["transcript"]
-        if t:
+        if t and not show_text:
+            lines.append(f"transcript: {len(t)} chars (not kept)")
+        elif t:
             lines.append(f"transcript ({len(t)} chars): {t[:200]!r}")
         else:
             lines.append("transcript: (blank / None)")
@@ -214,8 +261,12 @@ def format_report(meta: dict) -> str:
         lines.append(f"boost_gain: {meta['boost_gain']}")
     if meta.get("boost_transcript") is not None:
         bt = meta["boost_transcript"]
-        lines.append(
-            f"boost_transcript: {bt[:200]!r}" if bt else "boost_transcript: (blank)")
+        if bt and not show_text:
+            lines.append(f"boost_transcript: {len(bt)} chars (not kept)")
+        else:
+            lines.append(
+                f"boost_transcript: {bt[:200]!r}" if bt
+                else "boost_transcript: (blank)")
 
     lines.append("")
     lines.append(f"files: {meta.get('dir', '')}")
@@ -259,8 +310,13 @@ def save_capture(
     gate_threshold: float | None = None,
     settings: dict | None = None,
     mode: str = "",
+    retain: bool = True,
 ) -> Path | None:
-    """Write last/ capture folder. Returns the directory, or None on failure."""
+    """Write last/ capture folder. Returns the directory, or None on failure.
+
+    With ``retain=False`` the folder is only working space for this dictation:
+    finalize_capture removes it when the dictation ends.
+    """
     try:
         dest = last_dir(config_dir)
         # Written over in place, not deleted and made again. Wiping the
@@ -337,6 +393,7 @@ def save_capture(
         # Stash for finalize_capture to amend with transcript results.
         (dest / ".meta.json").write_text(
             json.dumps(meta, indent=2), encoding="utf-8")
+        _remember_report(meta)
 
         # Always surface the diagnosis in the ring buffer (Copy log).
         for line in report.strip().splitlines():
@@ -418,12 +475,17 @@ def finalize_capture(
     boosted_wav: bytes | np.ndarray | None = None,
     rate: int = 16000,
     keep_sample: bool = False,
+    retain: bool = True,
 ) -> Path | None:
     """Attach transcription outcome; archive under fail-* if blank.
 
     ``keep_sample=True`` archives the capture under samples/ regardless of
     outcome - the "keep every capture" toggle, which turns everyday dictation
     into a corpus of real recordings for testing denoise and decode changes.
+
+    ``retain=False`` is the default of the app: the report is kept in memory,
+    without the words, and the capture folder is removed. Nothing from the
+    dictation is left on disk.
     """
     wait_for_capture()
     try:
@@ -435,6 +497,17 @@ def finalize_capture(
         meta["transcript"] = transcript
         meta["boost_gain"] = boost_gain
         meta["boost_transcript"] = boost_transcript
+
+        if not retain:
+            if boosted_wav is not None:
+                data = (boosted_wav.astype(np.int16)
+                        if isinstance(boosted_wav, np.ndarray)
+                        else np.frombuffer(boosted_wav, dtype=np.int16))
+                if data.size:
+                    meta["boosted"] = analyze(data, rate)
+            _remember_report(meta)
+            shutil.rmtree(dest, ignore_errors=True)
+            return None
 
         if boosted_wav is not None:
             if isinstance(boosted_wav, np.ndarray):

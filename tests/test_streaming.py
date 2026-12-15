@@ -244,6 +244,7 @@ def test_frames_are_conditioned_before_a_pass_runs():
         interval=0.05, prepare=lambda frames: frames[:1],
     )
     lt._run_pass([b"\0\0" * 160, b"\1\1" * 160, b"\2\2" * 160])
+    lt.drop_scratch()
     assert seen["frames"] == 160
 
 
@@ -265,6 +266,7 @@ def test_a_prepare_that_throws_falls_back_to_the_raw_audio():
         interval=0.05, prepare=prepare,
     )
     lt._run_pass([b"\0\0" * 160, b"\1\1" * 160])
+    lt.drop_scratch()
     assert seen["frames"] == 320
 
 
@@ -282,6 +284,7 @@ def test_a_prepare_that_returns_nothing_falls_back_to_the_raw_audio():
         interval=0.05, prepare=lambda frames: [],
     )
     lt._run_pass([b"\0\0" * 160, b"\1\1" * 160])
+    lt.drop_scratch()
     assert seen["frames"] == 320
 
 
@@ -790,3 +793,50 @@ def test_a_pass_within_the_same_window_is_still_issued():
         assert not lt.suspended
     finally:
         lt.stop()
+
+
+# ------------------------------------------------------------ the pass file
+def test_every_pass_of_a_dictation_rewrites_one_file():
+    """Not a new temp file per pass, created and deleted once a second: that
+    is what Cortex XDR blocked as ransomware ("sync.ransom_deleter")."""
+    import os
+    import wave
+    paths, sizes = [], []
+
+    def transcribe(path):
+        paths.append(path)
+        with wave.open(path, "rb") as wf:
+            sizes.append(wf.getnframes())
+        return None
+
+    lt = LiveTranscriber(transcribe=transcribe, emit=lambda text: None,
+                         sample_rate=16000, interval=0.05)
+    lt._run_pass([b"\1\1" * 160] * 3)
+    lt._run_pass([b"\1\1" * 160])          # shorter: truncated, not appended
+    lt._run_pass([b"\1\1" * 160] * 2)
+    assert len(set(paths)) == 1
+    assert sizes == [480, 160, 320]
+    assert os.path.exists(paths[0])
+    lt.drop_scratch()
+    assert not os.path.exists(paths[0])
+
+
+def test_the_pass_file_goes_when_the_loop_ends():
+    import os
+    import time
+    paths = []
+
+    def transcribe(path):
+        paths.append(path)
+        return None
+
+    lt = LiveTranscriber(transcribe=transcribe, emit=lambda text: None,
+                         sample_rate=16000, interval=0.05)
+    lt.start()
+    lt.offer([b"\1\1" * 1600])
+    deadline = time.monotonic() + 5
+    while not paths and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert paths, "no pass ran"
+    lt.stop()
+    assert not os.path.exists(paths[0]), "the pass file was left behind"

@@ -195,6 +195,9 @@ class LiveTranscriber:
         self._wake = threading.Event()
         self._running = False
         self._thread = None
+        # The one file every pass of this dictation is written into; see
+        # _run_pass. Removed by the loop as it ends, once, after its last pass.
+        self._scratch: str | None = None
 
         self._prev: list[str] = []       # previous pass's full hypothesis
         self._typed: list[str] = []      # words actually typed, in order
@@ -242,6 +245,23 @@ class LiveTranscriber:
         self._wake.set()
 
     def _loop(self):
+        try:
+            self._passes()
+        finally:
+            # Here, on the thread that runs the passes, so none is still
+            # reading it - on Windows an open file cannot be deleted.
+            self.drop_scratch()
+
+    def drop_scratch(self) -> None:
+        """Remove the pass file. Never raises."""
+        path, self._scratch = self._scratch, None
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def _passes(self):
         while self._running:
             self._wake.wait(timeout=0.2)
             self._wake.clear()
@@ -345,8 +365,19 @@ class LiveTranscriber:
             if self._sample_rate:
                 self._pass_audio_seconds = sum(
                     len(frame) for frame in frames) / (2 * self._sample_rate)
-            fd, path = tempfile.mkstemp(suffix=".wav", prefix="whisper-flow-live-")
-            os.close(fd)
+            # One file for the whole dictation, rewritten by every pass.
+            #
+            # Each pass used to make a new temp file and delete it: a file
+            # holding the whole utterance so far, created and deleted about
+            # once a second - megabytes of audio by a few minutes in. That is
+            # the shape endpoint protection reads as ransomware working
+            # through files, and Cortex XDR said so: "Behavioral threat
+            # detected, rule sync.ransom_deleter", and killed the app.
+            if self._scratch is None:
+                fd, self._scratch = tempfile.mkstemp(
+                    suffix=".wav", prefix="whisper-flow-live-")
+                os.close(fd)
+            path = self._scratch
             with wave.open(path, "wb") as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
@@ -359,12 +390,6 @@ class LiveTranscriber:
             self._last_pass_failed = True
             log(f"[LIVE] pass failed: {e}")
             return None
-        finally:
-            if path:
-                try:
-                    os.unlink(path)
-                except OSError:
-                    pass
 
     def _break_agreement(self) -> None:
         with self._emit_lock:

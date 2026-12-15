@@ -263,9 +263,30 @@ def save_capture(
     """Write last/ capture folder. Returns the directory, or None on failure."""
     try:
         dest = last_dir(config_dir)
-        if dest.exists():
-            shutil.rmtree(dest)
+        # Written over in place, not deleted and made again. Wiping the
+        # folder took six files with it on every recording, and a process
+        # that deletes files as fast as it writes them is what endpoint
+        # protection takes for ransomware (Cortex XDR blocked the app as
+        # "sync.ransom_deleter"). Only what this capture does not write
+        # again is removed, so nothing stale is read as part of it.
         dest.mkdir(parents=True, exist_ok=True)
+        keep = {"report.json", "report.txt", ".meta.json"}
+        if raw_untrimmed is not None and len(raw_untrimmed):
+            keep.add("raw_untrimmed.wav")
+        if raw_trimmed is not None and len(raw_trimmed):
+            keep.add("raw_trimmed.wav")
+        if sent is not None and len(sent):
+            keep.add("sent.wav")
+        for stale in list(dest.iterdir()):
+            if stale.name in keep:
+                continue
+            try:
+                if stale.is_dir():
+                    shutil.rmtree(stale)
+                else:
+                    stale.unlink()
+            except OSError:
+                pass
 
         def as_i16(data) -> np.ndarray:
             if data is None:

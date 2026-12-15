@@ -292,6 +292,12 @@ MAX_LIFETIME_S = 600
 # (hud.log), a few times a recording.
 LATE_FRAME_S = 0.15
 LATE_FRAMES_LOGGED = 3
+# Levels arriving this long after the last are logged (hud.log), a few times
+# a recording. The waveform carries on through the gap either way, so this
+# is how "it stopped" is told apart: here, the levels stopped coming - the
+# recorder was held up (its own log line says so) or this reader was.
+LEVEL_GAP_S = 0.25
+LEVEL_GAPS_LOGGED = 3
 # How often the level thread looks for new samples. Its own thread, so this
 # costs nothing the render loop can feel.
 LEVEL_POLL_S = 0.02
@@ -701,6 +707,8 @@ class HudWindow(Gtk.Window):
         self._boost_for = None      # (level file, whether it is boosted)
         self.level_pos = 0
         self.echo_pos = 0
+        self._levels_at = None
+        self._level_gaps = 0
         self.echo_shown = [0.0] * BARS
         self.start = time.monotonic()
         self._blur = None
@@ -1598,6 +1606,8 @@ class HudWindow(Gtk.Window):
         self.stop_hover_target = 0.0
         self.level_pos = 0
         self.echo_pos = 0
+        self._levels_at = None
+        self._level_gaps = 0
         self.echo_shown = [0.0] * BARS
         self.peak = PEAK_FLOOR
         self.shown = [0.0] * BARS
@@ -2239,6 +2249,7 @@ class HudWindow(Gtk.Window):
                 values = struct.unpack("<%di" % (len(data) // 4), data)
             except Exception:
                 continue
+            self._note_level_gap()
             boosted = self._boosted(path)
             # With the boost the peak may come down to a whisper's: the
             # room is taken off below it (hud_anim.bar_level), so the
@@ -2287,6 +2298,17 @@ class HudWindow(Gtk.Window):
                         self.noise_risk = risk
                     if lift is not None:
                         self.boost_lift = lift
+
+    def _note_level_gap(self) -> None:
+        """Log a level that arrived long after the one before it."""
+        now = time.monotonic()
+        last, self._levels_at = self._levels_at, now
+        if last is None or now - last < LEVEL_GAP_S:
+            return
+        self._level_gaps += 1
+        if self._level_gaps <= LEVEL_GAPS_LOGGED:
+            print(f"[HUD] no audio levels for {(now - last) * 1000:.0f}ms; "
+                  f"the waveform kept time through it", flush=True)
 
     def _read_echo(self, path: str) -> tuple:
         """The levels before echo cancelling written since the last poll,

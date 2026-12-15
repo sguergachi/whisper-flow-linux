@@ -79,4 +79,8 @@ rule was written against.
    on the display's own frame clock, the oldest bar shrinking out on the
    left as the newest grows in on the right, however unevenly the levels
    reach the pill. It never jumps a slot at a time. *"HUD animation needs
-   to be butter smooth."*
+   to be butter smooth."* And it never stops while recording: time moves
+   whether or not its level has arrived, so a late level's slot comes in
+   as the last bar falling away, and the level grows into it when it
+   lands. *"It shouldn't ever stop... the waveform should be on a
+   continuous time."*

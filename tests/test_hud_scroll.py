@@ -101,18 +101,83 @@ def test_positions_are_continuous_across_a_shift():
             where[index] = slot
 
 
-def test_running_dry_rests_rather_than_jumping():
+def test_nothing_moves_before_the_first_level():
     scroll = Scroll(4)
-    scroll.push([0.5])
-    for _ in range(120):
+    for _ in range(60):
         scroll.advance(FRAME)
-    assert scroll.phase == 1.0
-    newest = scroll.placed()[-1]
-    assert newest[0] == pytest.approx(3.0)        # rests in the last slot
-    assert newest[3] == pytest.approx(1.0)        # fully grown in
-    scroll.push([0.7])
+    assert scroll.phase == 0.0 and scroll.filled == 0
+    scroll.push([0.5])
     scroll.advance(FRAME)
-    assert scroll.placed()[-2][0] == pytest.approx(3.0, abs=0.6)
+    assert scroll.phase > 0.0
+
+
+def test_running_dry_never_stops_the_row():
+    """"It shouldn't ever stop": a level that is late does not hold the row
+    up. Every frame moves, the gap comes in as bars falling away, and the
+    pace is never below the slowest it eases to."""
+    _, frames = _run(lambda t: int(t / SAMPLE) if not 1.0 <= t < 1.8
+                     else int(1.0 / SAMPLE), 3.0)
+    moves = _steps(frames[30:])
+    slowest = FRAME / SAMPLE * hud_anim.SCROLL_MIN_RATE
+    assert min(moves) >= slowest * 0.99, "the row stopped"
+
+
+def test_a_placeholder_falls_away_and_its_level_replaces_it():
+    scroll = Scroll(16)
+    scroll.push([0.8])
+    for _ in range(6):                      # 100ms: three slots of no data
+        scroll.advance(FRAME)
+    held = dict(zip(scroll._row_index, scroll.row))
+    assert held[1][2] == pytest.approx(0.8 * hud_anim.SCROLL_FILL_DECAY)
+    assert held[2][2] < held[1][2]
+    scroll.push([0.3, 0.9])                 # frames 1 and 2, late
+    for _ in range(15):
+        scroll.advance(FRAME)
+    by_index = {i: bar[0] for i, bar in zip(scroll._row_index, scroll.row)}
+    assert by_index[1] == pytest.approx(0.3, abs=1e-2)
+    assert by_index[2] == pytest.approx(0.9, abs=1e-2)
+
+
+def test_a_late_level_grows_into_place_rather_than_popping():
+    scroll = Scroll(8)
+    scroll.push([0.0])
+    for _ in range(6):
+        scroll.advance(FRAME)
+    late = scroll._next - 1                 # the newest placeholder
+    scroll.push([0.0] * (late - 1) + [1.0])
+    scroll.advance(FRAME)
+    by_index = {i: bar[0] for i, bar in zip(scroll._row_index, scroll.row)}
+    assert 0.0 < by_index[late] < 1.0
+
+
+def test_audio_lost_in_a_stall_does_not_leave_the_row_behind():
+    """The capture dropped a second while it was held up: the frames that
+    follow are what is being said now and come in at the right edge, not a
+    second's worth of slots back - or, past the row's length, nowhere."""
+    scroll = Scroll(26)
+    scroll.push([0.1] * 10)
+    for _ in range(90):                     # 1.5s, the recorder silent
+        scroll.advance(FRAME)
+    scroll.push([0.9] * 3)                  # frames 10-12 by the file
+    for _ in range(3):
+        scroll.advance(FRAME)
+    tall = [slot for slot, level, _, _ in scroll.placed() if level > 0.5]
+    assert tall, "the new levels never came on screen"
+    assert min(tall) > 26 - 4 - hud_anim.SCROLL_RESYNC_SLOTS
+
+
+def test_a_stall_that_loses_nothing_puts_each_level_on_its_own_bar():
+    scroll = Scroll(26)
+    scroll.push([0.1] * 4)
+    for _ in range(18):                     # 300ms held up
+        scroll.advance(FRAME)
+    shown = scroll._next
+    scroll.push([0.1 + 0.02 * i for i in range(shown - 4 + 2)])
+    for _ in range(20):                     # long enough to grow into place
+        scroll.advance(FRAME)
+    for i, bar in zip(scroll._row_index, scroll.row):
+        if 4 <= i < shown:
+            assert bar[0] == pytest.approx(0.1 + 0.02 * (i - 4), abs=2e-3)
 
 
 def test_a_backlog_is_dropped_not_raced_through():
@@ -125,17 +190,17 @@ def test_a_backlog_is_dropped_not_raced_through():
 
 
 def test_a_shadow_lands_behind_its_own_bar_even_read_late():
-    scroll = Scroll(4)
+    scroll = Scroll(6)
     scroll.push([0.1, 0.2, 0.3])
     scroll.push(echoes=[0.4])               # level 0's shadow, a poll late
-    for _ in range(40):
+    for _ in range(8):
         scroll.advance(FRAME)
     scroll.push(echoes=[0.5, 0.6])          # 1 and 2: those bars are in now
-    by_level = {round(level, 1): shadow for _, level, shadow, _
-                in scroll.placed()}
-    assert by_level[0.1] == pytest.approx(0.4)
-    assert by_level[0.2] == pytest.approx(0.5)
-    assert by_level[0.3] == pytest.approx(0.6)
+    by_index = {index: (level, shadow) for index, (_, level, shadow, _)
+                in zip(scroll._row_index, scroll.placed())}
+    assert by_index[0] == (pytest.approx(0.1), pytest.approx(0.4))
+    assert by_index[1] == (pytest.approx(0.2), pytest.approx(0.5))
+    assert by_index[2] == (pytest.approx(0.3), pytest.approx(0.6))
 
 
 def test_the_ends_fade_and_the_middle_does_not():
@@ -171,3 +236,6 @@ def test_the_pace_follows_the_recorder_not_the_display(hz):
     # Five seconds of levels, all but a few in hand let out.
     shown = max(scroll._row_index)
     assert shown >= int(5.0 / SAMPLE) - hud_anim.SCROLL_DEPTH - 2
+    # Nor ahead of it, filling in for levels that were on their way.
+    assert shown <= int(5.0 / SAMPLE) + 1
+    assert scroll.filled <= 2

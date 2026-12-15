@@ -395,15 +395,32 @@ def fade_out_alpha(start: float, t: float) -> float:
 # pace, and the row glides between slots on the display's own frame clock:
 # a bar is always somewhere between two slots, never jumping from one to the
 # next.
+#
+# And it never stops. When the buffer ran dry the row used to rest until the
+# next level came, and a recorder held up by a live transcription pass - or a
+# reader held up by anything - froze the waveform mid-sentence, then started
+# it again: "it shouldn't ever stop, the waveform should be on a continuous
+# time." Time goes on whether or not its level has arrived, so the row does
+# too: a slot whose level is late comes in as a placeholder, the last bar
+# falling away, and the level takes its place when it lands.
 SCROLL_SAMPLE_S = 0.03     # one bar per recorder frame
-SCROLL_DEPTH = 2.0         # levels kept in hand against the clumping (60ms)
+SCROLL_DEPTH = 3.0         # levels kept in hand against the clumping (90ms)
 SCROLL_GAIN = 0.35         # how hard the pace leans on how many are in hand
-SCROLL_MIN_RATE = 0.5      # running dry: slow down, rather than stop dead
+SCROLL_MIN_RATE = 0.8      # running low: ease off a little, never stop
 SCROLL_MAX_RATE = 1.6      # behind: catch up, but as a quicker glide, not a lurch
 SCROLL_RATE_EASE_S = 0.12  # the pace itself changes smoothly, never in a step
 # More than this in hand is a stall's backlog: the oldest are dropped rather
 # than raced through, which would read as the waveform lurching forward.
 SCROLL_MAX_DEPTH = 10
+# A placeholder is the bar before it, this much smaller: a voice cut off
+# falls away to nothing over a tenth of a second rather than holding flat.
+SCROLL_FILL_DECAY = 0.6
+# Levels that land this many slots behind the row have not been held up but
+# lost (the capture dropped audio while it was stalled), and the frames still
+# coming would always be that far behind: they are taken as the newest again.
+SCROLL_RESYNC_SLOTS = 4
+# A late level grows to its height over this long, not in one frame.
+SCROLL_PATCH_EASE_S = 0.05
 
 
 def _smoothstep(t: float) -> float:
@@ -415,68 +432,98 @@ class Scroll:
     """The waveform as it slides left, one bar per recorder frame.
 
     `push` is called by the reader thread and `advance` and `placed` by the
-    render loop, both under the caller's lock. `row` holds bars + 1 levels,
+    render loop, both under the caller's lock. `row` holds bars + 1 entries,
     oldest first: the first is leaving on the left while the last comes in on
     the right, and `phase` is how far through that one step the row is.
-    Each level carries the echo-cancelling shadow written for the same frame,
-    matched by its index in the file, so a shadow read a poll later than its
-    level still lands behind the right bar.
+    Each entry is [height drawn, shadow, height it is growing to] and carries
+    the index of the recorder frame it stands for, so the echo-cancelling
+    shadow written for that frame lands behind it even when read a poll
+    later, and a level that arrives after its slot came in as a placeholder
+    replaces the placeholder.
     """
 
     def __init__(self, bars: int):
         self.bars = max(1, int(bars))
-        self.row = [[0.0, 0.0] for _ in range(self.bars + 1)]
+        self.row = [[0.0, 0.0, 0.0] for _ in range(self.bars + 1)]
         self.phase = 0.0
         self.rate = 1.0
         self.pending: list = []        # [index, level] waiting their turn
         self.echo: dict = {}           # index -> shadow, until its bar is in
-        self._levels = 0               # index the next level will have
+        self.filled = 0                # placeholders shown, for the log
+        self._levels = 0               # file position of the next level
         self._echoes = 0
+        self._offset = 0               # file position -> frame index
+        self._next = 0                 # frame index the next bar stands for
         self._row_index = [-1] * (self.bars + 1)
 
     def push(self, levels=(), echoes=()) -> None:
+        levels = [float(value) for value in levels]
+        if levels:
+            newest = self._levels + self._offset + len(levels) - 1
+            if newest < self._next - SCROLL_RESYNC_SLOTS:
+                # Lost, not late: what comes now is what is being said now.
+                self._offset += self._next - newest
         for value in levels:
-            self.pending.append([self._levels, float(value)])
+            index = self._levels + self._offset
             self._levels += 1
+            if index < self._next:
+                self._patch(index, value, 0)
+            else:
+                self.pending.append([index, value])
         for value in echoes:
-            self._place_echo(self._echoes, float(value))
+            self._place_echo(self._echoes + self._offset, float(value))
             self._echoes += 1
         if len(self.pending) > SCROLL_MAX_DEPTH:
             del self.pending[:len(self.pending) - int(SCROLL_DEPTH)]
 
+    def _patch(self, index: int, value: float, field: int) -> bool:
+        """Put a value on the bar on screen for frame `index`, if there is
+        one: a level grows to its height, a shadow is set."""
+        for slot, at in enumerate(self._row_index):
+            if at == index:
+                self.row[slot][2 if field == 0 else 1] = value
+                return True
+        return False
+
     def _place_echo(self, index: int, value: float) -> None:
         # Its bar may already be on screen: the shadow is written after the
         # level, so a poll can fall between the two.
-        for slot, at in enumerate(self._row_index):
-            if at == index:
-                self.row[slot][1] = value
-                return
-        if index >= (self.pending[0][0] if self.pending else self._levels):
+        if not self._patch(index, value, 1) and index >= self._next:
             self.echo[index] = value
 
     def advance(self, dt: float) -> None:
         """Move the row on by `dt` seconds of display time."""
         dt = min(max(float(dt), 0.0), 0.25)
+        grow = 1.0 - math.exp(-dt / SCROLL_PATCH_EASE_S)
+        for bar in self.row:
+            bar[0] += (bar[2] - bar[0]) * grow
+        if not self.pending and self._levels == 0:
+            # Nothing has come yet: there is no time to keep until the
+            # recorder starts, and the first level comes in at the edge.
+            return
         want = 1.0 + SCROLL_GAIN * (len(self.pending) - SCROLL_DEPTH)
         want = min(SCROLL_MAX_RATE, max(SCROLL_MIN_RATE, want))
         self.rate += (want - self.rate) * min(1.0, dt / SCROLL_RATE_EASE_S)
         self.phase += dt / SCROLL_SAMPLE_S * self.rate
         while self.phase >= 1.0:
-            if not self.pending:
-                # Run dry: the newest bar rests fully in, at the right edge,
-                # until the next level comes.
-                self.phase = 1.0
-                return
-            index, level = self.pending.pop(0)
+            if self.pending:
+                index, level = self.pending.pop(0)
+                entry = [level, self.echo.pop(index, 0.0), level]
+            else:
+                # Its level is late. Time does not wait for it.
+                index = self._next
+                level = self.row[-1][2] * SCROLL_FILL_DECAY
+                entry = [level, self.echo.pop(index, 0.0), level]
+                self.filled += 1
             self.row.pop(0)
             self._row_index.pop(0)
-            self.row.append([level, self.echo.pop(index, 0.0)])
+            self.row.append(entry)
             self._row_index.append(index)
+            self._next = index + 1
             self.phase -= 1.0
         if len(self.echo) > 4 * SCROLL_MAX_DEPTH:
             # Shadows whose bars were dropped with a backlog.
-            oldest = self.pending[0][0] if self.pending else self._levels
-            self.echo = {k: v for k, v in self.echo.items() if k >= oldest}
+            self.echo = {k: v for k, v in self.echo.items() if k >= self._next}
 
     def placed(self) -> list:
         """(slot, level, shadow, weight) for each bar to draw. `slot` is in
@@ -486,7 +533,7 @@ class Scroll:
         ease = _smoothstep(self.phase)
         out = []
         last = len(self.row) - 1
-        for i, (level, shadow) in enumerate(self.row):
+        for i, (level, shadow, _) in enumerate(self.row):
             weight = (1.0 - ease if i == 0 else ease if i == last else 1.0)
             out.append((i - self.phase, level, shadow, weight))
         return out

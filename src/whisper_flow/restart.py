@@ -17,10 +17,24 @@ import sys
 import time
 from pathlib import Path
 
-from .logging import log
+from .logging import last_stage, log
 from .paths import pid_file
 
 UNIT = "whisper-flow.service"
+
+# Set on a daemon started to replace another: it waits for the old one to let
+# go of the single-instance lock instead of exiting at once as a second copy.
+# Holds the old daemon's pid, for its log.
+REPLACING_ENV = "WHISPER_FLOW_REPLACING"
+# How long to wait for the old daemon to go before starting its replacement.
+# The replacement waits on its own as well (daemon.REPLACE_WAIT_S), so this
+# only keeps the two from starting at the same instant.
+OLD_EXIT_S = 3.0
+# A replacement that exits without coming up is started again, this many
+# times in all: whatever made one launch fail - the old daemon's lock not yet
+# released, a scanner holding the executable - is usually gone a moment later.
+SPAWN_ATTEMPTS = 3
+RETRY_PAUSE_S = 1.5
 
 
 def systemd_unit_active() -> bool:
@@ -273,31 +287,74 @@ def _restart_daemon() -> tuple[bool, str]:
 
     pid = daemon_pid()
     if pid:
-        try:
-            # SIGTERM on POSIX; on Windows os.kill maps to TerminateProcess,
-            # which is also how `whisper-flow stop` has always done it.
-            os.kill(pid, 15)
-        except OSError as e:
-            log(f"[SETTINGS] could not signal daemon {pid}: {e}")
-        # Wait for the old process to actually die: respawning while it still
-        # holds the single-instance mutex makes the replacement exit at once
-        # ("already running") and the tray never comes back.
-        if not _wait_for_exit(pid, timeout=3.0):
-            log(f"[SETTINGS] daemon {pid} still running after SIGTERM; "
-                "starting a replacement anyway")
+        _stop_old(pid)
 
+    reason = "it exited during startup"
+    for attempt in range(1, SPAWN_ATTEMPTS + 1):
+        started = time.time()
+        try:
+            proc = _spawn(cmd, replacing=pid)
+        except Exception as e:
+            reason = f"could not start it: {e}"
+            log(f"[SETTINGS] restart attempt {attempt}: {reason}")
+            time.sleep(RETRY_PAUSE_S)
+            continue
+        # Popen succeeding only means a process started, not that the daemon
+        # stayed up: an instant exit (stale mutex, platform check) used to be
+        # reported as success while the tray never returned.
+        if _replacement_is_up(pid, proc):
+            return True, ("daemon restarted" if attempt == 1 else
+                          f"daemon restarted (attempt {attempt})")
+        reason = _why_it_exited(proc, started)
+        log(f"[SETTINGS] restart attempt {attempt}: the new daemon {reason}")
+        # Whatever is running now - this attempt handed over, or something
+        # else started one - is a daemon that read the saved settings.
+        now = daemon_pid()
+        if now and now != pid and _pid_alive(now):
+            return True, "daemon restarted"
+        if pid and _pid_alive(pid):
+            _stop_old(pid)
+        time.sleep(RETRY_PAUSE_S)
+    return False, (f"the daemon did not stay up after restart ({reason}) "
+                   f"— launch WhisperFlow once by hand, then use Copy log "
+                   f"from its tray menu")
+
+
+def _stop_old(pid: int) -> None:
+    """Ask the daemon being replaced to go, and give it a moment to."""
     try:
-        proc = _spawn(cmd)
-    except Exception as e:
-        return False, f"could not start the daemon: {e}"
-    # Popen succeeding only means a process started, not that the daemon
-    # stayed up: an instant exit (stale mutex, platform check) used to be
-    # reported as success while the tray never returned.
-    if _replacement_is_up(pid, proc):
-        return True, "daemon restarted"
-    return False, ("the daemon did not stay up after restart "
-                   "(tray missing?) — launch WhisperFlow once by hand, "
-                   "then use Copy log from its tray menu")
+        # SIGTERM on POSIX; on Windows os.kill maps to TerminateProcess,
+        # which is also how `whisper-flow stop` has always done it.
+        os.kill(pid, 15)
+    except OSError as e:
+        log(f"[SETTINGS] could not signal daemon {pid}: {e}")
+    # The replacement waits for the instance lock itself, so this need not
+    # be long - only long enough that the usual case is already clear.
+    if not _wait_for_exit(pid, timeout=OLD_EXIT_S):
+        log(f"[SETTINGS] daemon {pid} still running after SIGTERM; "
+            "its replacement will wait for it")
+
+
+def _why_it_exited(proc, started: float) -> str:
+    """What a replacement that did not come up said about it, in words.
+
+    The daemon writes each stage of its startup to a file as it goes
+    (logging.trace_stage); the last one it wrote is why it stopped. The
+    settings window used to say only that it "did not stay up", which
+    could be any of a dozen things.
+    """
+    code = None
+    try:
+        code = proc.poll()
+    except Exception:
+        pass
+    stage = last_stage(since=started)
+    parts = []
+    if stage:
+        parts.append(f"last said: {stage}")
+    if code not in (None, 0):
+        parts.append(f"exit code {code}")
+    return "; ".join(parts) or "it exited during startup"
 
 
 def stop_daemon(timeout: float = 3.0) -> bool:
@@ -319,17 +376,25 @@ def stop_daemon(timeout: float = 3.0) -> bool:
     return True
 
 
-def _spawn(cmd: list[str]) -> subprocess.Popen:
-    """Start `cmd` detached from this process, with no console."""
+def _spawn(cmd: list[str], replacing: int | None = None) -> subprocess.Popen:
+    """Start `cmd` detached from this process, with no console.
+
+    `replacing` is the daemon this one takes over from, if any: see
+    REPLACING_ENV.
+    """
     # CREATE_NO_WINDOW: a source checkout respawns python.exe; without
     # this a Save-triggered restart flashes a console on Windows.
     flags = 0
     if sys.platform == "win32":
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    env = dict(os.environ)
+    env.pop(REPLACING_ENV, None)
+    if replacing:
+        env[REPLACING_ENV] = str(replacing)
     return subprocess.Popen(
         cmd,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, env=env,
         start_new_session=sys.platform != "win32",
         creationflags=flags,
     )

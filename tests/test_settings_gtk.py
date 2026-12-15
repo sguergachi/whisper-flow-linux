@@ -317,9 +317,11 @@ elif scenario == "save_write_fail":
     assert pump(lambda: w._banner.get_revealed()), (
         "dirty strip stayed hidden after a failed save")
 elif scenario == "save_restart_fail":
-    # .env is written; only restart fails - toast offers Retry.
+    # .env is written; only restart fails - toast offers Retry. Keep mic
+    # ready is set up once, at startup, so saving it restarts.
     settings_gtk.restart.restart_daemon = lambda: (False, "unit missing")
-    w._rows["live_interval"].set_value(1.4)
+    hot = not w._rows["keep_mic_hot"].get_active()
+    w._rows["keep_mic_hot"].set_active(hot)
     w._on_save()
     assert pump(lambda: (
         not w._working
@@ -327,13 +329,32 @@ elif scenario == "save_restart_fail":
         and "couldn't restart" in (w._last_toast_title or "").lower()
     )), f"restart failure never toasted: {w._last_toast_title!r}"
     # Values are committed (file on disk); dirty strip stays clear.
-    assert abs(w._rows["live_interval"].get_value() - 1.4) < 1e-6
+    assert w._rows["keep_mic_hot"].get_active() is hot
     assert not w._banner.get_revealed()
+    print("HOT", "true" if hot else "false")
+elif scenario == "save_live_no_restart":
+    # Silence to stop, live typing and the rest are read by the daemon at
+    # its next recording: saving them takes nothing down.
+    calls = []
+
+    def counting_restart():
+        calls.append(1)
+        return False, "should not have been called"
+    settings_gtk.restart.restart_daemon = counting_restart
+    w._rows["live_interval"].set_value(1.4)
+    w._rows["auto_stop_silence_duration"].set_value(42.0)
+    w._rows["live_transcription"].set_active(
+        not w._rows["live_transcription"].get_active())
+    w._on_save()
+    assert pump(lambda: (
+        not w._working and (w._last_toast_title or "") == "Saved"
+    )), f"live save never finished: toast={w._last_toast_title!r}"
+    assert calls == [], "a live-only save restarted the daemon"
 elif scenario == "restart_fail_dialog":
     # The same failure now offers Copy error and Retry, and the toast title
     # the old surface used is still the one reported.
     settings_gtk.restart.restart_daemon = lambda: (False, "unit missing")
-    w._rows["live_interval"].set_value(1.4)
+    w._rows["keep_mic_hot"].set_active(not w._rows["keep_mic_hot"].get_active())
     w._on_save()
     assert pump(lambda: not w._working), "async save never finished"
     assert "couldn't restart" in (w._last_toast_title or "").lower()
@@ -1647,8 +1668,19 @@ def test_a_failed_restart_still_keeps_the_saved_file(tmp_path):
     result = _run(tmp_path, "save_restart_fail")
     assert "OK" in result.stdout, result.stderr
     from whisper_flow import envfile
+    hot = "true" if "HOT true" in result.stdout else "false"
     assert envfile.get(tmp_path / ".env",
-                       "WHISPER_FLOW_LIVE_INTERVAL") == "1.4"
+                       "WHISPER_FLOW_KEEP_MIC_HOT") == hot
+
+
+def test_saving_only_live_settings_does_not_restart_the_daemon(tmp_path):
+    """"Couldn't restart: the daemon did not stay up" - after changing
+    nothing the daemon needed a restart for. It reads these itself."""
+    result = _run(tmp_path, "save_live_no_restart")
+    assert "OK" in result.stdout, result.stderr
+    from whisper_flow import envfile
+    assert envfile.get(tmp_path / ".env",
+                       "WHISPER_FLOW_AUTO_STOP_SILENCE") == "42"
 
 
 def test_a_failed_restart_offers_copy_error_and_retry(tmp_path):

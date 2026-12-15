@@ -996,6 +996,99 @@ class TestSingleInstance:
         assert second._acquire_single_instance() is True
         second._instance_lock.close()
 
+    def test_a_replacement_waits_for_the_daemon_it_replaces(
+            self, tmp_path, monkeypatch):
+        """Started by a restart while the old daemon is still going: it
+        waits its turn instead of exiting as a second copy - which left no
+        daemon at all, and "Couldn't restart" in the settings window."""
+        if sys.platform == "win32":
+            pytest.skip("Linux flock path")
+        import os
+        import threading
+        from whisper_flow import restart
+        monkeypatch.setattr(daemon_module, "_lock_file",
+                            lambda: tmp_path / "daemon.lock")
+        monkeypatch.setattr(daemon_module, "trace_stage", lambda name: None)
+        monkeypatch.setenv(restart.REPLACING_ENV, "4321")
+
+        old = WhisperFlowDaemon.__new__(WhisperFlowDaemon)
+        old._instance_lock = None
+        assert old._acquire_single_instance() is True
+        # The test's own process is the one asking: put the marker back
+        # for the replacement, which the old daemon's acquire took out.
+        monkeypatch.setenv(restart.REPLACING_ENV, "4321")
+        threading.Timer(0.5, old._instance_lock.close).start()
+
+        new = WhisperFlowDaemon.__new__(WhisperFlowDaemon)
+        new._instance_lock = None
+        assert new._acquire_single_instance() is True
+        new._instance_lock.close()
+        # Taken out, so nothing the new daemon starts inherits it.
+        assert restart.REPLACING_ENV not in os.environ
+
+    def test_without_the_marker_a_second_copy_still_leaves_at_once(
+            self, tmp_path, monkeypatch):
+        if sys.platform == "win32":
+            pytest.skip("Linux flock path")
+        import time as _time
+        from whisper_flow import restart
+        monkeypatch.setattr(daemon_module, "_lock_file",
+                            lambda: tmp_path / "daemon.lock")
+        monkeypatch.delenv(restart.REPLACING_ENV, raising=False)
+        first = WhisperFlowDaemon.__new__(WhisperFlowDaemon)
+        first._instance_lock = None
+        assert first._acquire_single_instance() is True
+        second = WhisperFlowDaemon.__new__(WhisperFlowDaemon)
+        second._instance_lock = None
+        began = _time.monotonic()
+        assert second._acquire_single_instance() is False
+        assert _time.monotonic() - began < 1.0
+        first._instance_lock.close()
+
+
+class TestLiveSettings:
+    """Settings saved without a restart reach the running daemon."""
+
+    def _daemon(self, tmp_path):
+        from whisper_flow.config import Config
+        d = WhisperFlowDaemon.__new__(WhisperFlowDaemon)
+        d.config = Config(config_dir=tmp_path)
+        d.transcribe_app = Mock(config=Config(config_dir=tmp_path))
+        d.auto_transcribe_app = Mock(config=Config(config_dir=tmp_path))
+        d.max_recording_duration = d.config.max_recording_duration
+        d._settings_stamp = d._settings_file_stamp()
+        return d
+
+    def test_a_saved_live_setting_is_taken_up_by_every_config(self, tmp_path):
+        d = self._daemon(tmp_path)
+        (tmp_path / ".env").write_text(
+            "WHISPER_FLOW_AUTO_STOP_SILENCE=42\n"
+            "WHISPER_FLOW_MAX_RECORDING_DURATION=900\n"
+            "WHISPER_FLOW_LIVE_TRANSCRIPTION=false\n", encoding="utf-8")
+        d._take_saved_settings()
+        for config in (d.config, d.transcribe_app.config,
+                       d.auto_transcribe_app.config):
+            assert config.auto_stop_silence_duration == 42.0
+            assert config.max_recording_duration == 900.0
+            assert config.live_transcription is False
+        assert d.max_recording_duration == 900.0
+
+    def test_a_setting_that_needs_a_restart_is_left_for_it(self, tmp_path):
+        d = self._daemon(tmp_path)
+        before = d.config.hotkey_transcribe
+        (tmp_path / ".env").write_text(
+            "WHISPER_FLOW_HOTKEY_TRANSCRIBE=ctrl+f9\n", encoding="utf-8")
+        d._take_saved_settings()
+        assert d.config.hotkey_transcribe == before
+
+    def test_a_broken_file_changes_nothing_and_raises_nothing(self, tmp_path):
+        d = self._daemon(tmp_path)
+        (tmp_path / ".env").write_text(
+            "WHISPER_FLOW_AUTO_STOP_SILENCE=banana\n", encoding="utf-8")
+        before = d.config.auto_stop_silence_duration
+        d._take_saved_settings()
+        assert d.config.auto_stop_silence_duration == before
+
 
 class TestTrayMenu:
     """What the menu says before anything is clicked."""

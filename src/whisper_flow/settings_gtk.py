@@ -3956,6 +3956,11 @@ class SettingsWindow(Adw.ApplicationWindow):
                 log(f"[SETTINGS] could not write {env_path}: {e}")
                 return ("write_failed", _format_error(e))
             log(f"[SETTINGS] saved {sorted(updates)} to {env_path}")
+            if not settings_def.needs_restart(updates):
+                # The daemon reads these again at its next recording
+                # (daemon._take_saved_settings): nothing to take down, so
+                # nothing that can fail to come back.
+                return ("ok", "taken up at the next recording")
             try:
                 restart_ok, detail = restart.restart_daemon()
             except Exception as e:

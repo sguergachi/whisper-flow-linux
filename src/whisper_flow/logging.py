@@ -120,3 +120,25 @@ def trace_stage(name: str) -> None:
             fh.write(f"{datetime.now():%H:%M:%S} {name}\n")
     except Exception:
         pass
+
+
+def last_stage(since: float | None = None) -> str | None:
+    """The last line of the startup transcript, without its time, or None.
+
+    `since` (a time.time()) ignores a transcript last written before then:
+    an old daemon's stages say nothing about a new one that never got as
+    far as starting its own. Never raises.
+    """
+    try:
+        path = _stage_path()
+        if since is not None and path.stat().st_mtime < since - 1.0:
+            return None
+        lines = [line.strip() for line in
+                 path.read_text(encoding="utf-8", errors="replace").splitlines()
+                 if line.strip()]
+    except Exception:
+        return None
+    if not lines:
+        return None
+    stamp, _, rest = lines[-1].partition(" ")
+    return rest or stamp

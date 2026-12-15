@@ -22,7 +22,7 @@ from . import updater
 from .icon import ICON_IDLE, ICON_RECORDING
 from .app import WhisperFlow
 from .backend import LocalBackend
-from .config import Config
+from .config import Config, reload_config
 from .hotkey_manager import HotkeyManager, HotkeyMode
 from .hud import CANCEL_SUFFIX, ECHO_SUFFIX, HUD, STOP_SUFFIX, mark_boost
 from .hud import take_early as take_early_hud
@@ -31,8 +31,9 @@ from .logging import reset_stage_log, trace_stage
 from .paths import lock_file as _lock_file
 from .paths import pid_file as _pid_file
 from .paths import find_wayland_socket
-from .settings_def import hotkey_caps, model_title
+from .settings_def import LIVE_KEYS, hotkey_caps, model_title
 from .version import build_version
+from .restart import REPLACING_ENV
 
 
 def _keys(value: str) -> str:
@@ -211,6 +212,13 @@ class PressToListen:
         log(f"[PTL] {total:.0f}ms press-to-listen ({breakdown})")
 
 
+# How long a daemon started by a restart waits for the one it replaces to let
+# go of the instance. Ending a process can take this long on Windows when it
+# has I/O outstanding - an audio device that is slow to close, say - and the
+# old daemon is gone well inside it in every case seen.
+REPLACE_WAIT_S = 30.0
+
+
 class WhisperFlowDaemon:
     """Background daemon with system tray icon and global hotkey support."""
 
@@ -279,8 +287,67 @@ class WhisperFlowDaemon:
         log("[DAEMON] Creating WhisperFlow instances...")
         self.transcribe_app = WhisperFlow(config_dir, "transcribe")
         self.auto_transcribe_app = WhisperFlow(config_dir, "auto_transcribe")
+        # What the settings file looked like when the config above was read;
+        # see _take_saved_settings.
+        self._settings_stamp = self._settings_file_stamp()
 
         log("[DAEMON] WhisperFlowDaemon initialization complete")
+
+    def _settings_file(self) -> Path:
+        return Path(self.config.config_dir) / ".env"
+
+    def _settings_file_stamp(self):
+        """When the settings file was last written, or None. Never raises."""
+        try:
+            st = self._settings_file().stat()
+            return (st.st_mtime_ns, st.st_size)
+        except Exception:
+            return None
+
+    def _take_saved_settings(self) -> None:
+        """Take up settings saved since the daemon last looked. Never raises.
+
+        The settings window saves the live ones (settings_def.LIVE_KEYS) -
+        silence to stop, live typing, sounds - without restarting the daemon,
+        because a restart is the one part of Save that can fail, and it did:
+        "Couldn't restart: the daemon did not stay up". This is the other
+        half: at the start of each recording, a settings file that has
+        changed is read again and those values are copied onto every config
+        this process holds. Copied in place, not swapped, so whatever kept a
+        reference to a config - the recorders, the typer - sees them too.
+
+        Only a stat when nothing has changed, which is every recording but
+        the first after a save.
+        """
+        try:
+            stamp = self._settings_file_stamp()
+            if stamp == self._settings_stamp:
+                return
+            self._settings_stamp = stamp
+            fresh = reload_config(self.config.config_dir)
+            targets = [self.config]
+            for app in (getattr(self, "transcribe_app", None),
+                        getattr(self, "auto_transcribe_app", None)):
+                config = getattr(app, "config", None)
+                if config is not None and all(config is not t for t in targets):
+                    targets.append(config)
+            changed = []
+            for key in sorted(LIVE_KEYS):
+                value = getattr(fresh, key)
+                for config in targets:
+                    if getattr(config, key, value) != value:
+                        setattr(config, key, value)
+                        if key not in changed:
+                            changed.append(key)
+            if "max_recording_duration" in changed:
+                self.max_recording_duration = fresh.max_recording_duration
+            if "logging_enabled" in changed:
+                set_logging_enabled(fresh.logging_enabled)
+            if changed:
+                log(f"[DAEMON] took up saved settings without a restart: "
+                    f"{', '.join(changed)}")
+        except Exception as e:
+            log(f"[DAEMON] could not take up saved settings: {e}")
 
     def _start_watchdog(self):
         """Start the watchdog thread to monitor system health."""
@@ -942,6 +1009,8 @@ class WhisperFlowDaemon:
         if self.is_recording:
             log(f"[DAEMON] Already recording, ignoring start request for mode: {mode}")
             return False
+
+        self._take_saved_settings()
 
         # No server and bytes still landing: recording now would capture
         # speech that can never transcribe and end in "Recording failed".
@@ -3005,9 +3074,31 @@ Use 'whisper-flow stop' to exit daemon
         a named mutex is the check: a stale PID file is not, because PIDs
         are reused aggressively there.
         """
-        if sys.platform == "win32":
-            return self._acquire_windows_instance()
-        return self._acquire_linux_instance()
+        acquire = (self._acquire_windows_instance if sys.platform == "win32"
+                   else self._acquire_linux_instance)
+        # Taken out of the environment either way, so nothing this daemon
+        # starts inherits it.
+        replacing = os.environ.pop(REPLACING_ENV, None)
+        if acquire():
+            return True
+        # Started by a restart (restart.REPLACING_ENV) to take over from a
+        # daemon that was just told to stop: that one holds the instance
+        # until it has finished going, and a replacement that gave up at
+        # once was the "Couldn't restart: the daemon did not stay up" the
+        # settings window reported, with no daemon left running at all.
+        # So wait for it to go - only then is a daemon still there really
+        # another copy.
+        if not replacing:
+            return False
+        log(f"[DAEMON] waiting for the daemon being replaced ({replacing}) "
+            f"to finish going")
+        trace_stage("waiting for the daemon being replaced")
+        deadline = time.monotonic() + REPLACE_WAIT_S
+        while time.monotonic() < deadline:
+            time.sleep(0.2)
+            if acquire():
+                return True
+        return False
 
     def _acquire_windows_instance(self) -> bool:
         try:
@@ -3034,6 +3125,13 @@ Use 'whisper-flow stop' to exit daemon
             # transcript typed twice.
             if error == ERROR_ALREADY_EXISTS or (
                     not self._instance_mutex and error == ERROR_ACCESS_DENIED):
+                # Let go of it: the named mutex lives as long as any handle
+                # to it does, so one kept here would outlive the daemon that
+                # made it and every later try would find it "running".
+                if self._instance_mutex:
+                    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+                    kernel32.CloseHandle(self._instance_mutex)
+                    self._instance_mutex = None
                 return False
             return True
         except Exception:

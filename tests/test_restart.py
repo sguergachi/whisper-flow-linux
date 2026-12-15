@@ -244,6 +244,7 @@ def test_a_replacement_that_never_comes_up_is_reported_not_claimed(monkeypatch):
     popen = Mock()
     monkeypatch.setattr(restart.subprocess, "Popen", popen)
     monkeypatch.setattr(restart, "_replacement_is_up", lambda old_pid, proc=None: False)
+    monkeypatch.setattr(restart, "RETRY_PAUSE_S", 0.0)
     monkeypatch.setattr(restart, "respawn_command", lambda: [
         sys.executable, "-m", "whisper_flow.cli", "daemon", "--foreground"])
 
@@ -251,7 +252,7 @@ def test_a_replacement_that_never_comes_up_is_reported_not_claimed(monkeypatch):
 
     assert ok is False
     assert "did not stay up" in detail
-    popen.assert_called_once()
+    assert popen.call_count == restart.SPAWN_ATTEMPTS
 
 
 
@@ -401,3 +402,71 @@ def test_the_spawned_process_is_what_restart_watches(monkeypatch):
         sys.executable, "-m", "whisper_flow.cli", "daemon", "--foreground"])
     assert restart.restart_daemon()[0] is True
     assert seen == [proc]
+
+
+# ------------------------------------------------- a restart that holds up
+def _restart_harness(monkeypatch, up):
+    """restart_daemon against a daemon 4321, with `up` deciding, per spawn,
+    whether that replacement came up. Returns the Popen calls."""
+    monkeypatch.setattr(restart, "systemd_unit_active", lambda: False)
+    monkeypatch.setattr(restart, "daemon_pid", lambda: 4321)
+    monkeypatch.setattr(restart, "_wait_for_exit",
+                        lambda pid, timeout=10.0: True)
+    monkeypatch.setattr(restart, "_pid_alive", lambda pid: False)
+    monkeypatch.setattr(restart.os, "kill", Mock())
+    monkeypatch.setattr(restart, "RETRY_PAUSE_S", 0.0)
+    calls = []
+
+    def popen(cmd, **kwargs):
+        calls.append(kwargs)
+        proc = Mock()
+        proc.poll.return_value = 1
+        return proc
+    monkeypatch.setattr(restart.subprocess, "Popen", popen)
+    monkeypatch.setattr(restart, "_replacement_is_up",
+                        lambda old_pid, proc=None: up(len(calls)))
+    monkeypatch.setattr(restart, "respawn_command", lambda: [
+        sys.executable, "-m", "whisper_flow.cli", "daemon", "--foreground"])
+    return calls
+
+
+def test_a_replacement_that_fails_once_is_started_again(monkeypatch):
+    """"Couldn't restart: the daemon did not stay up" - for a launch that
+    would have worked a moment later. One failed start is not the answer."""
+    calls = _restart_harness(monkeypatch, lambda n: n >= 2)
+    ok, detail = restart.restart_daemon()
+    assert ok, detail
+    assert len(calls) == 2
+
+
+def test_the_replacement_is_told_which_daemon_it_replaces(monkeypatch):
+    monkeypatch.delenv(restart.REPLACING_ENV, raising=False)
+    calls = _restart_harness(monkeypatch, lambda n: True)
+    assert restart.restart_daemon()[0]
+    assert calls[0]["env"][restart.REPLACING_ENV] == "4321"
+    import os
+    assert restart.REPLACING_ENV not in os.environ
+
+
+def test_a_failed_restart_says_what_the_new_daemon_last_said(monkeypatch):
+    _restart_harness(monkeypatch, lambda n: False)
+    monkeypatch.setattr(restart, "last_stage",
+                        lambda since=None: "exit: another instance is "
+                                           "already running")
+    ok, detail = restart.restart_daemon()
+    assert ok is False
+    assert "another instance is already running" in detail
+    assert "exit code 1" in detail
+
+
+def test_last_stage_reads_the_newest_line(tmp_path, monkeypatch):
+    import time
+    from whisper_flow import logging as wf_logging
+    stages = tmp_path / "startup-stages.log"
+    stages.write_text("10:00:00 worker starting\n"
+                      "10:00:01 exit: unsupported platform (x)\n",
+                      encoding="utf-8")
+    monkeypatch.setattr(wf_logging, "_stage_path", lambda: stages)
+    assert wf_logging.last_stage() == "exit: unsupported platform (x)"
+    # Written before this start: it is another daemon's.
+    assert wf_logging.last_stage(since=time.time() + 60) is None

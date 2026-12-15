@@ -37,6 +37,10 @@ class Field:
     # timeouts. Shown behind one expander so the page opens on the settings
     # people actually came for, without hiding anything from those who did.
     advanced: bool = False
+    # Read by the daemon as it goes - at the start of each recording, or each
+    # time it is needed - rather than once at startup, so a saved change is
+    # taken up without restarting it. See needs_restart.
+    live: bool = False
 
 
 SECTIONS = ("Model", "Hotkeys", "Dictation", "General")
@@ -110,23 +114,23 @@ FIELDS = (
     Field("live_transcription", "WHISPER_FLOW_LIVE_TRANSCRIPTION",
           "Live typing", "Dictation", "bool",
           help="Types while you speak",
-          group="Typing"),
+          group="Typing", live=True),
     Field("live_interval", "WHISPER_FLOW_LIVE_INTERVAL",
           "Update interval (s)", "Dictation", "float", 0.3, 5.0,
           help="Lower is snappier, uses more CPU",
-          group="Typing"),
+          group="Typing", live=True),
     Field("lock_on_target", "WHISPER_FLOW_LOCK_ON_TARGET",
           "Lock to starting field", "Dictation", "bool",
           help="Even if you switch windows",
-          group="Typing"),
+          group="Typing", live=True),
 
     Field("auto_stop_silence_duration", "WHISPER_FLOW_AUTO_STOP_SILENCE",
           "Silence to stop (s)", "Dictation", "float", 0.5, 600.0,
           help="Auto-transcribe only",
-          group="Stopping"),
+          group="Stopping", live=True),
     Field("max_recording_duration", "WHISPER_FLOW_MAX_RECORDING_DURATION",
           "Max recording (s)", "Dictation", "float", 60.0, 1800.0,
-          group="Stopping"),
+          group="Stopping", live=True),
 
     # The engine: kept out of sight. Its defaults are what nearly everyone
     # wants, so it sits collapsed at the foot of Dictation.
@@ -150,16 +154,34 @@ FIELDS = (
 
     # --------------------------------------------------------------- General
     Field("notifications_enabled", "WHISPER_FLOW_NOTIFICATIONS_ENABLED",
-          "Notifications", "General", "bool", group="App"),
+          "Notifications", "General", "bool", group="App", live=True),
     Field("sounds_enabled", "WHISPER_FLOW_SOUNDS_ENABLED",
           "Sounds", "General", "bool",
           help="When dictation starts and stops",
-          group="App"),
+          group="App", live=True),
     Field("logging_enabled", "WHISPER_FLOW_LOGGING_ENABLED",
           "Debug logging", "General", "bool",
           help="Used by Copy log",
-          group="App"),
+          group="App", live=True),
 )
+
+
+# The Config attributes a running daemon takes from the file without a restart.
+LIVE_KEYS = frozenset(field.key for field in FIELDS if field.live)
+_LIVE_ENV = frozenset(field.env for field in FIELDS if field.live)
+
+
+def needs_restart(updates) -> bool:
+    """Whether saving these .env writes needs the daemon restarted.
+
+    A restart is the riskiest thing Save does - the app goes away and has to
+    come back - and most of what people change does not need one: how long
+    silence runs before stopping, live typing, sounds. Those the daemon reads
+    from the file again at its next recording. Only what is set up once, at
+    startup - the hotkeys, the microphone, the engine, the model - is worth
+    taking it down for.
+    """
+    return any(env not in _LIVE_ENV for env in updates)
 
 
 def serialize(value) -> str:

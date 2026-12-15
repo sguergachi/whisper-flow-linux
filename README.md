@@ -234,6 +234,190 @@ status` prints what is in effect.
 On Windows, applications running as administrator will not accept typed text
 unless WhisperFlow does too. That is a Windows security boundary.
 
+## Security and privacy
+
+For anyone reviewing this before it goes on a managed machine.
+
+**What leaves the machine.** Audio and transcripts never do. Speech is
+recognised locally. There is no telemetry, analytics, crash upload or account.
+The app makes outbound HTTPS requests to three hosts, all over TLS:
+
+| Host | When | What |
+|---|---|---|
+| `github.com`, `api.github.com` | About every 6 hours, and on **Check for updates** | Looks for a newer release of this repository and downloads it in the background. Applying it waits for a click |
+| `github.com` (ggml-org/whisper.cpp) | Only when you set up the GPU engine or the app repairs its engine | A prebuilt engine, or on Linux the engine's source, which is then built on your machine |
+| `huggingface.co` | Only when you pick a model that is not installed | The model file |
+
+Nothing large is ever downloaded without being asked, and nothing is
+downloaded while recording. The speech engine listens on `127.0.0.1` only,
+and the default Windows engine is a private worker process talking over
+pipes, with no listening port at all.
+
+**What it reads from the keyboard.** It needs your hotkeys, so it watches
+the keyboard. It does not record, log or send what you type.
+
+- *Windows.* A small helper process installs a low-level keyboard hook
+  (`WH_KEYBOARD_LL`) so Windows does not act on a held hotkey. The hook
+  looks at each key event only to decide whether it belongs to a hotkey
+  chord, swallows those and passes every other key through untouched. The
+  app also reads key state with `GetAsyncKeyState` at about 60 Hz. While a
+  tap shortcut is under way it checks the other keys too, to tell a lone
+  `Win` tap from `Win+E`. Typing uses `SendInput`, or the clipboard.
+  This is the part most likely to be noticed by endpoint protection.
+- *Linux.* Hotkeys come from the desktop's global-shortcut portal where there
+  is one. Otherwise a read-only observer reads the keyboard devices, which is
+  why you must be in the `input` group. The observer never grabs a device
+  and has no way to forward events. `ydotool` types the text on Wayland.
+
+**What it reads from other apps.** The title and window class of the
+focused window, to decide whether focus moved. With **Lock to starting
+field** on, the accessibility element of the field you started in (UI
+Automation on Windows, AT-SPI on Linux), to put the text back there. On
+Windows it also reads which apps are using the microphone, from the
+registry's microphone-consent records, so that **Keep mic ready** can step
+aside for a meeting.
+
+**The microphone.** **Keep mic ready** is on by default: the microphone
+device stays open between recordings, so Windows shows its microphone-in-use
+indicator. Nothing is captured or kept while idle. Turn it off under
+Dictation to release the device.
+
+**What is written to disk**, under `%LOCALAPPDATA%\whisper-flow` (Windows) or
+`~/.config/whisper-flow` (Linux), unencrypted and readable by your user:
+
+- `audio-debug/last/` holds the **most recent dictation's audio** (raw,
+  trimmed and as sent to the model, as WAV files) and a `report.txt`
+  with the first 200 characters of its transcript. It is overwritten by the
+  next dictation. Dictations that came back blank are also kept, up to the
+  last 8, in `audio-debug/fail-*/`. This is on whether or not debug logging is.
+- `audio-debug/samples/` keeps **every** capture, up to 200, but only if
+  `WHISPER_FLOW_KEEP_ALL_CAPTURES=true` or you run `whisper-flow capture-test`.
+- Settings (`.env`), downloaded engines and models, a few state and log files.
+  Nothing in them is a secret: the app has no passwords, keys or tokens.
+- An in-memory log of the last 300 lines, which can contain pieces of a
+  transcript. It reaches the clipboard only when you choose **Copy log** or
+  **Copy last error**.
+
+When a dictation cannot be typed, the transcript goes to the clipboard,
+marked to stay out of Windows clipboard history and cloud sync.
+
+**Privileges.** Installation is per user and needs no administrator rights on
+either platform. The one elevated step is optional: **Install for all users**
+on Windows asks for a UAC prompt, then copies the engine and models into
+`%PROGRAMDATA%\whisper-flow`, where only an administrator can change them.
+IT can also seed that folder itself. Nothing is installed as a service,
+driver or scheduled task, and no firewall rule is added. It starts at sign-in
+through a Startup shortcut (Windows) or an autostart entry (Linux). The
+optional Linux source install can register a `systemd --user` unit instead.
+
+**Self-diagnosis.** If the speech engine crashes natively on Windows, the app
+runs a one-off diagnosis on a background thread. It reads the CPU and GPU, the
+Windows crash report, the names of installed antivirus and EDR products, the
+Smart App Control state and Defender's own event log. The findings go to a
+local file and into **Copy last error**. They are never sent anywhere. It can
+also hide ggml CPU kernels the engine ships with, or pin one thread, to get
+the engine running again.
+
+**Child processes.** Windows runs `powershell -NoProfile` for notification
+toasts (text is quoted) and for reading Defender's event log during a
+diagnosis. Linux runs `ydotool`, `xdotool`, `kdotool`, `wtype`, `xclip`,
+`wl-paste`, `xsel`, `systemctl --user` and `nvidia-smi`. None goes through a
+shell, apart from one `sh -c` that relaunches the AppImage after an update,
+with its path quoted.
+
+**What is not done.**
+
+- **The Windows build is not code-signed.** An unsigned executable with a
+  keyboard hook is the kind of thing endpoint protection flags, and has
+  blocked this app before. IT can allow it by path, or by the hash of the
+  build they approve.
+- Downloaded models and engines are checked for size, not against a pinned
+  hash. The update feed's hash comes from the same release as the file it
+  describes, so it catches a bad download but not a compromised release.
+  Update and model downloads are over HTTPS from GitHub and Hugging Face.
+- The local speech engine on `127.0.0.1` has no authentication.
+  Any process on the same machine can send it audio. Windows' default
+  engine avoids this by using pipes.
+
+## Third-party software
+
+Everything here is open source. Versions float unless a pin is shown, and the
+shipped build takes whatever was current when it was built, so the exact set is
+whatever the release's build log recorded.
+
+### Python packages (from PyPI)
+
+| Package | Used for | Platform |
+|---|---|---|
+| PyYAML (≥6.0) | Reading configuration | All |
+| requests (≥2.31) | Talking to the local speech engine | All |
+| pyaudio (≥0.2.11), PortAudio | Recording from the microphone | All |
+| webrtcvad (≥2.0.10) | Detecting speech in audio | All |
+| typer (≥0.9) | The command line | All |
+| setuptools (≥69, <81) | `webrtcvad` imports `pkg_resources` | All |
+| pydantic (≥2.5), pydantic-settings (≥2.1) | Configuration | All |
+| numpy (≥1.24) | Audio processing, echo cancellation | All |
+| pystray (≥0.19) | Tray icon | All |
+| pillow (≥10.0) | Tray and pill images | All |
+| evdev (≥1.6.1) | Reading keyboard devices | Linux |
+| pynput (≥1.7.6) | Hotkeys on X11 | Linux |
+| pywin32 (≥306) | Windows APIs | Windows |
+| velopack (≥0.0.1) | Install and delta updates | Windows |
+
+Their own dependencies come with them. Build and test tools, which do not ship
+in the release: hatchling, PyInstaller (≥6.0), pytest (pinned 9.2.0), ruff
+(pinned 0.16.4), black, isort, mypy.
+
+### Native components
+
+| Component | Used for | Where it comes from |
+|---|---|---|
+| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) v1.9.6 (ggml) | Whisper and Parakeet speech engine, compiled into the resident worker | Source, pinned to commit `96ec4d9` |
+| [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0 | Cohere Transcribe engine, in its own worker | Source, pinned to commit `fcdf11c` |
+| whisper.cpp prebuilt `whisper-server` | The engine for the Whisper models | Release `b5907`, bundled and downloaded |
+| Vulkan loader, SPIRV-Headers, shaderc | GPU engine on Windows | MSYS2 packages |
+| Microsoft Visual C++ runtime | Runs the worker on Windows | Bundled app-locally |
+| CUDA toolkit, cmake | Building the GPU engine on Linux | Your system, only if you want it |
+
+The workers are our own code on top of those libraries. They read audio
+from a pipe and write text to one.
+
+### Desktop libraries
+
+| Library | Used for | Platform |
+|---|---|---|
+| GTK 4, libadwaita, PyGObject, pycairo | Settings window and the pill | Windows: MSYS2, bundled. Linux: your distro |
+| gtk4-layer-shell | The pill on Wayland | Linux, your distro |
+| ydotool, xdotool, kdotool, wtype | Typing and focus on Wayland and X11 | Linux, your distro |
+| xclip, xsel, wl-clipboard | Clipboard | Linux, your distro |
+| PulseAudio or PipeWire (`parec`) | Capturing system audio, for echo cancellation | Linux, your distro |
+| Python 3.11+ | Runtime | Bundled in the AppImage and the Windows build |
+
+GTK is not pinned: Windows takes MSYS2's newest GTK 4 and libadwaita on every
+build, and the AppImage uses the host's.
+
+### Speech models
+
+Downloaded from Hugging Face, one file each. The Whisper models are 8-bit
+quantised builds, for size.
+
+| Model | Source |
+|---|---|
+| Whisper Large v3 Turbo, Medium, Small, Base, Tiny | `ggerganov/whisper.cpp`, from OpenAI's Whisper |
+| Parakeet v3 (0.6B) | `ggml-org/parakeet-GGUF`, from NVIDIA |
+| Cohere Transcribe 2 and Nano | `handy-computer/cohere-transcribe-2.0-gguf`, from Cohere |
+
+Licences differ per component, and a few (pystray, pynput, GTK and PyGObject)
+are LGPL. Read each project's own licence before relying on any of them.
+
+### Build and release
+
+GitHub Actions builds from this repository on every push. It uses
+`actions/checkout`, `setup-python`, `upload-artifact`, `download-artifact`,
+`msys2/setup-msys2` and the Velopack `vpk` tool, referenced by version tag
+rather than commit hash. `anthropics/claude-code-action` runs the review
+workflows and uses a repository secret. It never runs in the release build.
+
 ## Development
 
 ```bash

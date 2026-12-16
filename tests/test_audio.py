@@ -430,6 +430,78 @@ def test_silence_on_the_default_has_nowhere_to_fall_back():
     assert recorder._avoid_device is None
 
 
+def test_silence_on_the_default_still_drops_the_warm_stream():
+    """The default is never avoided, but its stream is not kept either.
+
+    A stream that delivered a whole utterance of exact zeros - a WASAPI
+    client Windows stopped feeding, a communications stream left over
+    from before a device change - reads back fine next time and hands
+    out the same zeros. Held warm (the Windows default), it would be
+    handed to every later press until the app restarted.
+    """
+    from unittest.mock import Mock
+
+    recorder = _live_recorder(pinned=None)
+    recorder.config.mic_device_index = None
+    recorder._last_open_device = (None, "default")
+    stream = Mock()
+    recorder._warm_stream = stream
+    frames = [b"\x00" * 960 for _ in range(40)]
+    recorder._note_capture_result(frames, 2.0)
+    assert recorder._avoid_device is None
+    assert recorder._warm_stream is None
+    stream.close.assert_called_once()
+
+
+def test_a_stream_that_goes_silent_mid_recording_is_opened_again():
+    """Zeros are not a read error, so the read-error reopen never fires.
+
+    WASAPI hands out silent packets for a stream it has stopped feeding,
+    and the recording would collect zeros until the key came up. Two
+    seconds of uninterrupted exact zeros reopens the microphone, and
+    what is said after that is captured.
+    """
+    import threading
+
+    recorder = _live_recorder()
+    stop = threading.Event()
+    dead = _zero_stream(200, stop)
+    heard = []
+    loud = (np.zeros(1440, dtype=np.int16) + 2000).tobytes()
+
+    def read_loud(n, *a, **k):
+        heard.append(n)
+        if len(heard) >= 5:
+            stop.set()
+        return loud
+
+    live = Mock()
+    live.is_active.return_value = True
+    live.read.side_effect = read_loud
+    recorder.pa.open.side_effect = [dead, live]
+    path = recorder.record_push_to_talk("super+alt", stop_event=stop)
+    assert path is not None
+    assert recorder.pa.open.call_count == 2
+    assert heard                        # the reopened stream was read
+    assert recorder._avoid_device is None
+
+
+def test_a_muted_microphone_is_not_reopened_for_a_whole_recording():
+    """Exact zeros with no recovery: the reopen budget is spent, then
+    the recording carries on rather than reopening until the key is up."""
+    import threading
+
+    from whisper_flow.audio import MAX_REOPENS
+
+    recorder = _live_recorder()
+    stop = threading.Event()
+    recorder.pa.open.side_effect = [
+        _zero_stream(300, stop) for _ in range(MAX_REOPENS + 2)]
+    path = recorder.record_push_to_talk("super+alt", stop_event=stop)
+    assert path is not None
+    assert recorder.pa.open.call_count == 1 + MAX_REOPENS
+
+
 def test_short_silence_does_not_count():
     recorder = _live_recorder()
     recorder._last_open_device = (7, "Test Mic")

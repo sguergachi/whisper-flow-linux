@@ -81,6 +81,16 @@ MONO_PICK_RATIO = 10.0
 REOPEN_AFTER_ERRORS = 3
 MAX_REOPENS = 2
 
+# Uninterrupted exact zeros this long before the stream is opened afresh
+# mid-recording, on the same budget. A stream Windows has stopped feeding
+# does not error: WASAPI delivers silent packets, and a communications
+# stream hands them on as zeros, so the failed-read reopen above never
+# fires and the whole dictation is silence. Well past a cold open's
+# 0.3-0.5s of zeros, and a live microphone in a quiet room reads its
+# noise floor, not exact zeros, so only a dead stream or a muted one
+# reaches it - and a muted one spends the budget and carries on.
+SILENT_REOPEN_S = 2.0
+
 # The longest single recording, whatever the configured ceiling says. The
 # resident speech worker refuses more than ten minutes of audio outright, and
 # a deterministic refusal is retried and then loses the whole utterance.
@@ -1209,6 +1219,12 @@ class AudioRecorder:
                 log("[AUDIO] the default input delivered only digital "
                     "silence — check the OS default microphone and mute "
                     "switches")
+                # The device is not avoided, but the stream is not kept:
+                # held warm, the very stream that just handed out a whole
+                # utterance of zeros would be handed to every later press
+                # (a fresh open of the same device is a new WASAPI client,
+                # which is what revives a stream Windows stopped feeding).
+                self.drop_warm_stream()
                 return
             if getattr(self, "_avoid_device", None) == device:
                 return
@@ -1975,6 +1991,9 @@ class AudioRecorder:
             started_at = time.monotonic()
             read_errors = 0
             reopens = 0
+            silent_frames = 0
+            silent_limit = max(
+                1, int(SILENT_REOPEN_S * 1000 / self.config.frame_ms))
             try:
                 while not stop_flag["stop"]:
                     # Check if stop event is set (for daemon control)
@@ -2011,6 +2030,22 @@ class AudioRecorder:
                         time.sleep(READ_ERROR_PAUSE_S)
                         continue
                     read_errors = 0
+                    if any(buf):
+                        silent_frames = 0
+                    else:
+                        # No error, only zeros: see SILENT_REOPEN_S.
+                        silent_frames += 1
+                        if (silent_frames >= silent_limit
+                                and reopens < MAX_REOPENS):
+                            reopens += 1
+                            silent_frames = 0
+                            log(f"[AUDIO] the microphone has delivered "
+                                f"only silence for {SILENT_REOPEN_S:g}s; "
+                                f"opening it again")
+                            fresh = self._reopen_capture(stream, chunk)
+                            if fresh is not None:
+                                stream = fresh
+                            continue
 
                     for out in self._cancel_echo(aec, buf):
                         frames.append(out)
@@ -2158,6 +2193,9 @@ class AudioRecorder:
             recording_started = False
             read_errors = 0
             reopens = 0
+            silent_frames = 0
+            silent_limit = max(
+                1, int(SILENT_REOPEN_S * 1000 / self.config.frame_ms))
 
             try:
                 while not stop_flag["stop"]:
@@ -2194,6 +2232,22 @@ class AudioRecorder:
                         time.sleep(READ_ERROR_PAUSE_S)
                         continue
                     read_errors = 0
+                    if any(buf):
+                        silent_frames = 0
+                    else:
+                        # No error, only zeros: see SILENT_REOPEN_S.
+                        silent_frames += 1
+                        if (silent_frames >= silent_limit
+                                and reopens < MAX_REOPENS):
+                            reopens += 1
+                            silent_frames = 0
+                            log(f"[AUDIO] the microphone has delivered "
+                                f"only silence for {SILENT_REOPEN_S:g}s; "
+                                f"opening it again")
+                            fresh = self._reopen_capture(stream, chunk)
+                            if fresh is not None:
+                                stream = fresh
+                            continue
 
                     ready = self._cancel_echo(aec, buf)
                     for out in ready:

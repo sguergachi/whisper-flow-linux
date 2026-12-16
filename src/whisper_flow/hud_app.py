@@ -656,6 +656,12 @@ class HudWindow(Gtk.Window):
             (monitor.get_connector() or "default")
             if monitor is not None and hasattr(monitor, "get_connector")
             else "default")
+        # Watch the output itself as well as the display's list of outputs:
+        # unplugging another monitor can change this one's geometry or scale
+        # without replacing it, and both decide how wide the capsule may be.
+        self._monitor_watch = None
+        self._surface_watch = None
+        self._watch_monitor(monitor)
 
         # A Wayland client cannot place its own window, but a layer surface's
         # margins are under our control: anchoring top-left turns them into
@@ -892,17 +898,94 @@ class HudWindow(Gtk.Window):
         except Exception:
             return True
 
+    def _watch_monitor(self, monitor) -> None:
+        """Follow `monitor`'s own geometry and scale-factor changes."""
+        old = getattr(self, "_monitor_watch", None)
+        if old is not None:
+            watched, handlers = old
+            for handler in handlers:
+                try:
+                    watched.disconnect(handler)
+                except Exception:
+                    pass
+        self._monitor_watch = None
+        if monitor is None:
+            return
+        handlers = []
+        for prop in ("geometry", "scale-factor", "connector"):
+            connect = getattr(monitor, "connect", None)
+            if connect is None:
+                break
+            try:
+                handlers.append(
+                    connect(f"notify::{prop}", self._on_monitor_changed))
+            except Exception:
+                continue
+        if handlers:
+            self._monitor_watch = (monitor, handlers)
+
+    def _watch_surface_scale(self) -> None:
+        """Follow the window's own logical-to-physical factor.
+
+        On Windows the surface lives on one output and its scale changes as
+        the window crosses outputs, which changes the physical size GTK
+        gives the pill even when the logical width is unchanged.
+        """
+        old = getattr(self, "_surface_watch", None)
+        if old is not None:
+            surface, handler = old
+            try:
+                surface.disconnect(handler)
+            except Exception:
+                pass
+        self._surface_watch = None
+        try:
+            surface = self.get_surface()
+            if surface is None:
+                return
+            handler = surface.connect(
+                "notify::scale-factor", self._on_monitor_changed)
+            self._surface_watch = (surface, handler)
+        except Exception:
+            pass
+
+    def _on_monitor_changed(self, *_):
+        """An output or its scale changed: re-fit the capsule to it."""
+        self._reflow_for_monitor()
+
+    def _reflow_for_monitor(self) -> None:
+        """Make the capsule's size and place match the current output.
+
+        A label's width is capped by the screen it was shown on, and the
+        window's physical size follows the output's scale factor. Neither
+        used to be revisited when displays changed: after unplugging a
+        second monitor the capsule kept the old width on the remaining one.
+        Re-measure the label now, force the window back to the width it
+        should have, and place it afresh on the new geometry.
+        """
+        text = getattr(self, "toast_text", None)
+        if text is not None:
+            self._toast_w = self._toast_width(text)
+        try:
+            self._window_resize(force=True)
+        except Exception as e:
+            print(f"[HUD] could not refit the pill: {e}", flush=True)
+        try:
+            self._apply_position()
+        except Exception as e:
+            print(f"[HUD] could not reposition the pill: {e}", flush=True)
+
     def _on_monitors_changed(self, *_):
-        """Screens came or went: leave a screen that is no longer there."""
+        """Screens came, went or changed: re-fit to the output we are on."""
         if self._monitor_still_there():
+            self._reflow_for_monitor()
             return
         monitor = self._pick_monitor(None, None)
         if monitor is None:
             return
         self._adopt_monitor(monitor)
         print(f"[HUD] screens changed; now on {self._connector}", flush=True)
-        if self.get_visible():
-            self._apply_position()
+        self._reflow_for_monitor()
 
     def _adopt_monitor(self, monitor) -> None:
         self._monitor = monitor
@@ -914,11 +997,13 @@ class HudWindow(Gtk.Window):
         saved = _load_positions().get(self._connector)
         self._pos = (tuple(saved[:2])
                      if isinstance(saved, list) and len(saved) >= 2 else None)
+        self._watch_monitor(monitor)
         if LayerShell is not None:
             LayerShell.set_monitor(self, monitor)
 
     def _on_realize(self, *_):
         """Attach platform window effects once there is a surface for them."""
+        self._watch_surface_scale()
         if IS_WINDOWS:
             self._realize_win32()
             return
@@ -976,7 +1061,15 @@ class HudWindow(Gtk.Window):
             print(f"[HUD] relative pointer unavailable: {e}", flush=True)
 
     def _on_unrealize(self, *_):
-        if self._relative_pointer is not None:
+        old = getattr(self, "_surface_watch", None)
+        if old is not None:
+            surface, handler = old
+            self._surface_watch = None
+            try:
+                surface.disconnect(handler)
+            except Exception:
+                pass
+        if getattr(self, "_relative_pointer", None) is not None:
             self._relative_pointer.close()
             self._relative_pointer = None
 
@@ -1378,19 +1471,30 @@ class HudWindow(Gtk.Window):
                 STOP_BTN_X, HEIGHT - STOP_OVERLAP)
         return rows
 
-    def _window_resize(self):
+    def _window_resize(self, force: bool = False):
         """Fit the window to what this recording needs: pill only, or pill
         plus the stop button. Also moves the blur and the Win32 cut with it,
         so the shape on screen and the shape the compositor blurs never
-        disagree."""
+        disagree.
+
+        `force` re-issues the size even when GTK still reports the same
+        logical width and height: after an output or scale-factor change the
+        physical window can keep the old size while the widget says it is
+        already WIDTH, and the pill then stays at the wrong size.
+        """
         width, height = self._window_width(), self._window_height()
-        if height == self.get_height() and width == self.get_width():
+        if (not force and height == self.get_height()
+                and width == self.get_width()):
             return
         self.set_default_size(width, height)
         # Pin the min and max too. set_default_size alone does not reliably
         # shrink an already-mapped, non-resizable window on Windows, so after
         # an auto-transcribe session the window stayed tall and the pill with
-        # it. With min == max there is nowhere else for it to go.
+        # it. With min == max there is nowhere else for it to go. Clearing
+        # the request first makes a forced refit re-run GTK's sizing against
+        # the surface's current scale instead of hitting its cached size.
+        if force:
+            self.set_size_request(-1, -1)
         self.set_size_request(width, height)
         self.area.set_content_width(width)
         self.area.set_content_height(height)

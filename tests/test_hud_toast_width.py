@@ -75,3 +75,46 @@ def test_a_wide_label_grows_about_the_dragged_pills_centre():
                   monitor_width=1920)
     extra = win._window_width() - H.WIDTH
     assert win._centred((500, 40)) == (500 - extra // 2, 40)
+
+
+def test_a_label_is_refitted_when_the_monitor_changes():
+    """Unplugging a screen must not leave the label capped by the old one."""
+    text = "Mic: " + "Very Long Device Name " * 12
+    win = _window(text, monitor_width=1920)
+    assert win._window_width() == H.TOAST_MAX_W
+    resized, placed = [], []
+    win._window_resize = lambda force=False: resized.append(force)
+    win._apply_position = lambda: placed.append(True)
+    win._monitor = SimpleNamespace(get_geometry=lambda: SimpleNamespace(
+        x=0, y=0, width=400, height=1080))
+    win._reflow_for_monitor()
+    assert win._window_width() == 400 - 48
+    assert resized == [True]
+    assert placed == [True]
+
+
+def test_the_pill_is_refitted_and_repositioned_when_the_monitor_changes():
+    win = _window()
+    events = []
+    win._window_resize = lambda force=False: events.append(("resize", force))
+    win._apply_position = lambda: events.append(("place",))
+    win._reflow_for_monitor()
+    assert win._window_width() == H.WIDTH
+    assert events == [("resize", True), ("place",)]
+
+
+def test_screen_changes_refit_even_when_the_monitor_object_stays():
+    win = _window()
+    win._monitor_still_there = lambda: True
+    refitted = []
+    win._reflow_for_monitor = lambda: refitted.append(True)
+    win._on_monitors_changed()
+    assert refitted == [True]
+
+
+def test_a_surface_scale_change_refits_the_capsule():
+    win = _window()
+    refitted = []
+    win._reflow_for_monitor = lambda: refitted.append(True)
+    win._on_monitor_changed()
+    assert refitted == [True]

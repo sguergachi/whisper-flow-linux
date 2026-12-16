@@ -989,6 +989,37 @@ def test_nothing_is_drawn_before_the_pill_has_been_placed():
         "through by the time the pill is where it belongs")
 
 
+def test_the_capsule_refits_when_the_monitor_changes():
+    """A monitor going away must reset the capsule's size for the new one.
+
+    Only the row's text was ever capped to the screen, and neither the
+    window's size nor its scale was re-applied on a screen change, so the
+    pill kept the width and physical size it had on the old output.
+    """
+    source = _hud_app_source()
+    refit = source.split("def _reflow_for_monitor(", 1)[1].split(
+        "\n    def ", 1)[0]
+    assert "_toast_width" in refit, (
+        "a label's width has to be re-measured against the current monitor")
+    assert "_window_resize(force=True)" in refit, (
+        "the window size must be re-issued even if GTK reports the old "
+        "logical width")
+    assert "_apply_position" in refit, (
+        "the pill must be placed again for the new monitor's geometry")
+    change = source.split("def _on_monitors_changed(", 1)[1].split(
+        "\n    def ", 1)[0]
+    assert "_reflow_for_monitor" in change
+    refit_monitor = source.split("def _on_monitor_changed(", 1)[1].split(
+        "\n    def ", 1)[0]
+    assert "_reflow_for_monitor" in refit_monitor
+    realize = source.split("def _on_realize(", 1)[1].split(
+        "\n    def ", 1)[0]
+    assert "_watch_surface_scale" in realize
+    resize = source.split("def _window_resize(", 1)[1].split(
+        "\n    def ", 1)[0]
+    assert "force" in resize and "set_size_request(-1, -1)" in resize
+
+
 def test_the_capsule_chrome_is_always_the_pills_own_height():
     """The pill is the top HEIGHT of the window, always.
 

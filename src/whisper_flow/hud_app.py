@@ -1619,6 +1619,12 @@ class HudWindow(Gtk.Window):
         # the label (see _level_file_gone), and nothing it said is shown.
         self.level_file = ""
         self.waiting = False
+        # Measured against the screen it lands on, not the one the pill
+        # last adopted: a microphone switch is exactly what a monitor
+        # unplug produces, and this label was being capped by the
+        # disconnected screen's width. Adopt the current output first,
+        # where the old one has gone.
+        self._move_to_monitor("")
         self.toast_text = text
         self._toast_w = self._toast_width(text)
         self.processing = False
@@ -1626,7 +1632,7 @@ class HudWindow(Gtk.Window):
         self.start = time.monotonic()
         self._start_fade_in()
         self._quitting = False
-        self._window_resize()
+        self._window_resize(force=True)
         self._apply_position()
         self._placed = (not IS_WINDOWS or self.get_mapped()
                         or self._pin_proc is not None)
@@ -1729,7 +1735,14 @@ class HudWindow(Gtk.Window):
         self.start = time.monotonic()
         self._start_fade_in()
         self._quitting = False
-        self._window_resize()
+        # Forced, every show: the pill's logical width never changes, so
+        # an unforced resize is always a no-op, and a physical size left
+        # over from a disconnected monitor's scale factor - one whose
+        # change no signal caught, or caught while the pill was hidden -
+        # would ride into this recording. Re-issuing it here, against
+        # the output just adopted above, is the one place it cannot be
+        # missed.
+        self._window_resize(force=True)
         self._apply_position()
         # A window already on screen gets no map event, so no correction is
         # coming and the position applied just above is the final one. Nor is

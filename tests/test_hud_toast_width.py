@@ -118,3 +118,60 @@ def test_a_surface_scale_change_refits_the_capsule():
     win._reflow_for_monitor = lambda: refitted.append(True)
     win._on_monitor_changed()
     assert refitted == [True]
+
+
+def test_a_toast_is_measured_against_the_monitor_it_lands_on():
+    """A toast after a disconnect must not keep the old screen's cap.
+
+    The mic-switch toast is exactly what a monitor unplug produces, and
+    begin_toast measured it against whatever monitor the pill last
+    adopted - the disconnected one's width - and resized without
+    forcing, so a stale physical size survived too.
+    """
+    text = "Mic: " + "Very Long Device Name " * 12
+    win = _window(text, monitor_width=1920)
+    win._toast_token = 0
+    win._quit_gen = 0
+    win._resident = True
+    win._quitting = False
+
+    def adopt_current(point):
+        win._monitor = SimpleNamespace(
+            get_geometry=lambda: SimpleNamespace(
+                x=0, y=0, width=400, height=1080))
+
+    win._move_to_monitor = adopt_current
+    resized = []
+    win._window_resize = lambda force=False: resized.append(force)
+    win._apply_position = lambda: None
+    win._start_fade_in = lambda: None
+    win._put_up = lambda: None
+    win.begin_toast(text)
+    assert win._window_width() == 400 - 48
+    assert resized == [True]
+
+
+def test_every_show_reissues_the_window_size():
+    """The pill's logical width never changes, so an unforced resize is
+    always a no-op - and a physical size left over from a disconnected
+    monitor's scale factor rides into the next recording. Each show
+    forces it, against whatever output the pill is on by then."""
+    import threading
+    from collections import deque
+
+    win = _window()
+    win.waiting = False
+    win._quitting = False
+    win.level_file = ""
+    win._quit_gen = 0
+    win._toast_token = 0
+    win._levels_lock = threading.Lock()
+    win._rms_history = deque()
+    win._move_to_monitor = lambda point: None
+    resized = []
+    win._window_resize = lambda force=False: resized.append(force)
+    win._apply_position = lambda: None
+    win._start_fade_in = lambda: None
+    win._put_up = lambda: None
+    win._begin_show("levels", "", False, False)
+    assert resized == [True]

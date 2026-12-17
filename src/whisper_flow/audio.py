@@ -81,15 +81,16 @@ MONO_PICK_RATIO = 10.0
 REOPEN_AFTER_ERRORS = 3
 MAX_REOPENS = 2
 
-# Uninterrupted exact zeros this long before the stream is opened afresh
-# mid-recording, on the same budget. A stream Windows has stopped feeding
-# does not error: WASAPI delivers silent packets, and a communications
-# stream hands them on as zeros, so the failed-read reopen above never
-# fires and the whole dictation is silence. Well past a cold open's
-# 0.3-0.5s of zeros, and a live microphone in a quiet room reads its
-# noise floor, not exact zeros, so only a dead stream or a muted one
-# reaches it - and a muted one spends the budget and carries on.
-SILENT_REOPEN_S = 2.0
+# Uninterrupted digital silence this long before the stream is opened
+# afresh mid-recording, on the same budget. A stream Windows has stopped
+# feeding does not error: WASAPI delivers silent packets, and a
+# communications stream hands them on as zeros, so the failed-read reopen
+# above never fires and the whole dictation is silence. Twice a cold
+# open's 0.3-0.5s of zeros, and a live microphone in a quiet room reads
+# its noise floor - above digital silence, see _frame_is_digital_silence
+# - so only a dead stream or a muted one reaches it, and a muted one
+# spends the budget and carries on.
+SILENT_REOPEN_S = 1.0
 
 # The longest single recording, whatever the configured ceiling says. The
 # resident speech worker refuses more than ten minutes of audio outright, and
@@ -1187,19 +1188,27 @@ class AudioRecorder:
 
         A pinned device delivering bit-exact zeros for a whole utterance
         is avoided for the rest of the session in favour of the system
-        default; the system default itself is never avoided. Gated on
-        exact silence (peak == 0), never mere quiet: a
-        live mic in a silent room still reads noise floor above zero,
-        while a muted mic or a device node handing nothing back reads
-        exactly 0. Short captures (<1s) never count - cold opens start
-        with transients. Any sign of life forgives: a nonzero capture
-        clears the avoidance, so an unmuted mic restores its own pin.
+        default; the system default itself is never avoided. Avoidance is
+        gated on exact silence (peak == 0), never mere quiet: a live mic
+        in a silent room still reads noise floor above zero, while a
+        muted mic or a device node handing nothing back reads exactly 0.
+
+        The stream that delivered it is dropped on a wider gate, though:
+        anything under DEAD_PEAK - what Boost voice already calls a muted
+        or dead input - is not held warm for the next press, pinned or
+        default, avoided or not. A fresh open of the same device is a
+        new WASAPI client, which is what revives a stream Windows
+        stopped feeding; a quiet room that merely read low costs one
+        cold open, and its device keeps its pin. Short captures (<1s)
+        never count - cold opens start with transients. A capture at or
+        above DEAD_PEAK forgives: it clears the avoidance, so an unmuted
+        mic restores its own pin; a hiss under it does not.
         """
         try:
             if not frames:
                 return
             peak, _ = self._loudness(frames)
-            if peak != 0:
+            if peak >= DEAD_PEAK:
                 if getattr(self, "_avoid_device", None) is not None:
                     self._avoid_device = None
                     log("[AUDIO] capture device is delivering audio again; "
@@ -1209,8 +1218,8 @@ class AudioRecorder:
                 return
             device, name = getattr(
                 self, "_last_open_device", None) or (None, "default")
-            if device is None or getattr(
-                    self.config, "mic_device_index", None) is None:
+            if peak == 0 and (device is None or getattr(
+                    self.config, "mic_device_index", None) is None):
                 # System default is never avoided. The same silence from
                 # a mic the user pinned means that device is dead; from
                 # the system default it means a muted mic, and quietly
@@ -1219,22 +1228,22 @@ class AudioRecorder:
                 log("[AUDIO] the default input delivered only digital "
                     "silence — check the OS default microphone and mute "
                     "switches")
-                # The device is not avoided, but the stream is not kept:
-                # held warm, the very stream that just handed out a whole
-                # utterance of zeros would be handed to every later press
-                # (a fresh open of the same device is a new WASAPI client,
-                # which is what revives a stream Windows stopped feeding).
-                self.drop_warm_stream()
-                return
-            if getattr(self, "_avoid_device", None) == device:
-                return
-            self._avoid_device = device
-            log(f"[AUDIO] {name} (index {device}) delivered "
-                f"{duration_s:.1f}s of digital silence — avoiding it for "
-                f"now, next recording uses the default input")
-            # And not held ready either. A warm stream is reused without
-            # choosing a device again, so with the microphone hot the one that
-            # just proved dead would be handed to every later press.
+            elif peak == 0:
+                if getattr(self, "_avoid_device", None) == device:
+                    # Already avoided; still not held ready below.
+                    pass
+                else:
+                    self._avoid_device = device
+                    log(f"[AUDIO] {name} (index {device}) delivered "
+                        f"{duration_s:.1f}s of digital silence — avoiding "
+                        f"it for now, next recording uses the default input")
+            else:
+                log(f"[AUDIO] {name} delivered only digital silence "
+                    f"(peak {peak}) over {duration_s:.1f}s — not holding "
+                    f"its stream ready for the next recording")
+            # Whatever the device, this stream is not held ready. A warm
+            # stream is reused without choosing a device again, so the one
+            # that just proved dead would be handed to every later press.
             self.drop_warm_stream()
         except Exception as e:
             log(f"[AUDIO] silence check failed: {e}")
@@ -1830,6 +1839,28 @@ class AudioRecorder:
                 f"{' (no more of these logged this recording)' if count == CAPTURE_STALLS_LOGGED else ''}")
 
     @staticmethod
+    def _frame_is_digital_silence(buf: bytes) -> bool:
+        """Whether one captured frame is digital silence, not a quiet room.
+
+        The mean-absolute test _skip_cold_open_silence already uses: a
+        live microphone's noise floor sits above DIGITAL_SILENCE_LEVEL,
+        while a stream handing back nothing - exact zeros, or zeros with
+        a stray sample of dither in them - sits under it. Counting only
+        bit-exact zeros (`any(buf)`) let one stray nonzero sample per
+        frame make a dead stream look alive for a whole dictation.
+        """
+        if not buf:
+            return True
+        try:
+            samples = np.frombuffer(buf, dtype=np.int16)
+            if samples.size == 0:
+                return True
+            return bool(np.abs(samples.astype(np.float64)).mean()
+                        < DIGITAL_SILENCE_LEVEL)
+        except Exception:
+            return not any(buf)
+
+    @staticmethod
     def _loudness(frames: list) -> tuple[int, int]:
         """Peak and mean amplitude of a recording, 0-32767.
 
@@ -2030,10 +2061,10 @@ class AudioRecorder:
                         time.sleep(READ_ERROR_PAUSE_S)
                         continue
                     read_errors = 0
-                    if any(buf):
+                    if not self._frame_is_digital_silence(buf):
                         silent_frames = 0
                     else:
-                        # No error, only zeros: see SILENT_REOPEN_S.
+                        # No error, only silence: see SILENT_REOPEN_S.
                         silent_frames += 1
                         if (silent_frames >= silent_limit
                                 and reopens < MAX_REOPENS):
@@ -2232,10 +2263,10 @@ class AudioRecorder:
                         time.sleep(READ_ERROR_PAUSE_S)
                         continue
                     read_errors = 0
-                    if any(buf):
+                    if not self._frame_is_digital_silence(buf):
                         silent_frames = 0
                     else:
-                        # No error, only zeros: see SILENT_REOPEN_S.
+                        # No error, only silence: see SILENT_REOPEN_S.
                         silent_frames += 1
                         if (silent_frames >= silent_limit
                                 and reopens < MAX_REOPENS):

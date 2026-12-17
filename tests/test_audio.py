@@ -486,6 +486,81 @@ def test_a_stream_that_goes_silent_mid_recording_is_opened_again():
     assert recorder._avoid_device is None
 
 
+def test_a_stream_handing_back_dither_is_not_alive_either():
+    """A dead stream need not be bit-exact zeros to be dead.
+
+    One stray sample per frame - dither, a quantised nothing - made
+    `any(buf)` read as a live microphone, so the stream was never
+    reopened mid-recording, never dropped afterwards, and held warm
+    for the next press. Digital silence is the mean-absolute test the
+    cold-open cut already uses.
+    """
+    import threading
+
+    recorder = _live_recorder(rate=16000)
+    stop = threading.Event()
+    near = np.zeros(480, dtype=np.int16)
+    near[0] = 20                            # peak 20, mean 0.04
+    dead = Mock()
+    dead.is_active.return_value = True
+    reads = {"n": 0}
+
+    def read_dead(n, *a, **k):
+        reads["n"] += 1
+        if reads["n"] >= 200:               # so a failure here still ends
+            stop.set()
+        return near.tobytes()
+
+    dead.read.side_effect = read_dead
+    heard = []
+    loud = (np.zeros(480, dtype=np.int16) + 2000).tobytes()
+
+    def read_loud(n, *a, **k):
+        heard.append(n)
+        if len(heard) >= 5:
+            stop.set()
+        return loud
+
+    live = Mock()
+    live.is_active.return_value = True
+    live.read.side_effect = read_loud
+    recorder.pa.open.side_effect = [dead, live]
+    path = recorder.record_push_to_talk("super+alt", stop_event=stop)
+    assert path is not None
+    assert recorder.pa.open.call_count == 2
+    assert heard
+
+
+def test_a_capture_under_the_dead_peak_drops_the_stream_but_keeps_the_device():
+    """Peak 10 for a whole utterance is a dead stream, not a quiet room:
+    Boost voice calls anything under DEAD_PEAK a muted or dead input,
+    and the recording log calls it SILENT. It must not be held warm -
+    but the device is not avoided either, where exact zeros would
+    avoid it: a very quiet room can read this low, and only the
+    stream, not the microphone, has proved anything.
+    """
+    from unittest.mock import Mock
+
+    frames = [(np.zeros(480, dtype=np.int16) + 10).tobytes()
+              for _ in range(40)]
+    recorder = _live_recorder()
+    recorder._last_open_device = (7, "Test Mic")
+    stream = Mock()
+    recorder._warm_stream = stream
+    recorder._note_capture_result(frames, 2.0)
+    assert recorder._avoid_device is None   # the device is not avoided
+    assert recorder._warm_stream is None    # but its stream is not kept
+    stream.close.assert_called_once()
+    # And a hiss does not forgive a device avoided for exact zeros.
+    recorder = _live_recorder()
+    recorder._last_open_device = (7, "Test Mic")
+    recorder._avoid_device = 7
+    recorder._warm_stream = Mock()
+    recorder._note_capture_result(frames, 2.0)
+    assert recorder._avoid_device == 7
+    assert recorder._warm_stream is None
+
+
 def test_a_muted_microphone_is_not_reopened_for_a_whole_recording():
     """Exact zeros with no recovery: the reopen budget is spent, then
     the recording carries on rather than reopening until the key is up."""

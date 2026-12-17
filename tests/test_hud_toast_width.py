@@ -141,6 +141,7 @@ def test_a_toast_is_measured_against_the_monitor_it_lands_on():
                 x=0, y=0, width=400, height=1080))
 
     win._move_to_monitor = adopt_current
+    win.get_mapped = lambda: True      # an uninitialised window cannot say
     resized = []
     win._window_resize = lambda force=False: resized.append(force)
     win._apply_position = lambda: None
@@ -168,6 +169,7 @@ def test_every_show_reissues_the_window_size():
     win._levels_lock = threading.Lock()
     win._rms_history = deque()
     win._move_to_monitor = lambda point: None
+    win.get_mapped = lambda: True      # an uninitialised window cannot say
     resized = []
     win._window_resize = lambda force=False: resized.append(force)
     win._apply_position = lambda: None

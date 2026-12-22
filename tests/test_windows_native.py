@@ -636,6 +636,79 @@ def test_a_frozen_overlay_is_replaced_and_the_pill_shown(overlay, tmp_path,
         "the frozen overlay was left running")
 
 
+def _size(hwnd):
+    import ctypes
+    rect = (ctypes.c_long * 4)()
+    ctypes.windll.user32.GetWindowRect(ctypes.c_void_p(hwnd),
+                                       ctypes.byref(rect))
+    return rect[2] - rect[0], rect[3] - rect[1]
+
+
+def test_the_pill_is_its_own_width_again_after_a_wide_label(overlay, tmp_path):
+    """Unplug a monitor and the microphone changes with it: a wide "Mic: ..."
+    label, then a dictation. GDK's layout never shrinks a window below the
+    size it finds it at, so the recording could keep the label's width.
+
+    Pressed while the label is up, while it fades, and once it is gone.
+    """
+    level = _recording(tmp_path, 0)
+    overlay.show(level_file=level)
+    assert overlay._ping(overlay._process, 10) == "ok", overlay.messages
+    hwnd = _overlay_window(overlay._process.pid)
+    time.sleep(0.5)
+    pill = _size(hwnd)
+    overlay.hide()
+    assert _until(lambda: not _on_screen(hwnd), 5)
+    seen = {}
+    for n, wait in enumerate((0.05, 0.6, 3.05, 4.5), start=1):
+        overlay.toast("Mic: Microphone Array (Realtek(R) Audio) on the dock")
+        assert _until(lambda: _size(hwnd)[0] > pill[0], 3), (
+            f"the label never widened the pill: {_size(hwnd)}")
+        time.sleep(wait)
+        level = _recording(tmp_path, n)
+        overlay.show(level_file=level)
+        time.sleep(0.8)
+        seen[wait] = _size(hwnd)
+        overlay.hide()
+        assert _until(lambda: not _on_screen(hwnd), 5)
+    assert set(seen.values()) == {pill}, f"pill {pill}, after a label {seen}"
+
+
+def test_the_pill_loses_the_stop_tabs_height(overlay, tmp_path):
+    """The same shrink, the other way: the tab goes when processing starts."""
+    level = _recording(tmp_path, 0)
+    overlay.show(level_file=level)
+    assert overlay._ping(overlay._process, 10) == "ok", overlay.messages
+    hwnd = _overlay_window(overlay._process.pid)
+    time.sleep(0.5)
+    pill = _size(hwnd)
+    overlay.hide()
+    assert _until(lambda: not _on_screen(hwnd), 5)
+    level = _recording(tmp_path, 1)
+    overlay.show(level_file=level, stop_button=True)
+    assert _until(lambda: _size(hwnd)[1] > pill[1], 3), _size(hwnd)
+    overlay.processing(level)
+    assert _until(lambda: _size(hwnd) == pill, 3), (
+        f"pill {pill}, processing {_size(hwnd)}")
+
+
+def test_a_size_forced_from_outside_does_not_stick(overlay, tmp_path):
+    """What a display change does: the window is resized behind the pill."""
+    import ctypes
+    user32 = ctypes.windll.user32
+    level = _recording(tmp_path, 0)
+    overlay.show(level_file=level)
+    assert overlay._ping(overlay._process, 10) == "ok", overlay.messages
+    hwnd = _overlay_window(overlay._process.pid)
+    time.sleep(0.5)
+    pill = _size(hwnd)
+    NOMOVE_NOZORDER_NOACTIVATE = 0x2 | 0x4 | 0x10
+    user32.SetWindowPos(ctypes.c_void_p(hwnd), None, 0, 0,
+                        pill[0] * 2, pill[1], NOMOVE_NOZORDER_NOACTIVATE)
+    time.sleep(0.5)
+    assert _size(hwnd) == pill
+
+
 def test_a_restarted_daemon_gets_a_working_pill(overlay, tmp_path):
     """Restarting the app is what the user reported the pill going missing
     around: the old overlay must leave with the old daemon, and the new one

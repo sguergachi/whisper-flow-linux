@@ -1304,6 +1304,57 @@ class HudWindow(Gtk.Window):
             ctypes.c_void_p(self._hwnd), None, int(x), int(y), 0, 0,
             0x1 | SWP_NOZORDER | SWP_NOACTIVATE)          # NOSIZE
 
+    def _physical_size(self) -> tuple[int, int]:
+        """The size the window should have now, in physical pixels.
+
+        By the surface's own scale, which is what GDK reads the window's
+        rectangle back with. Rounded down: GDK rounds up on the way back, so
+        this returns to exactly the logical size it came from.
+        """
+        scale = 0.0
+        try:
+            scale = float(self.get_surface().get_scale())
+        except Exception:
+            pass
+        if scale <= 0:
+            scale = self._monitor_scale()
+        return (int(self._window_width() * scale + 1e-6),
+                int(self._window_height() * scale + 1e-6))
+
+    def _fit_win32(self):
+        """Give the window its size through Windows, not only through GTK.
+
+        GTK can grow this window and cannot be relied on to shrink it. When
+        a window has been moved or shown, GDK's next layout takes the size
+        Windows reports as the one wanted and only ever raises it to the
+        minimum (gdk_win32_toplevel_compute_size) - and every show here
+        resizes and moves in the same breath. So the width of a "Mic: ..."
+        label, which is what unplugging a monitor brings up, was read back
+        as the pill's own and the next recording was drawn that wide.
+
+        Set directly, the size GDK reads back is already the right one. The
+        window procedure holds it there: see _pin_position_win32.
+        """
+        if not IS_WINDOWS or not getattr(self, "_hwnd", None):
+            return
+        try:
+            user32 = ctypes.windll.user32
+            rect = (ctypes.c_long * 4)()
+            user32.GetWindowRect(ctypes.c_void_p(self._hwnd),
+                                 ctypes.byref(rect))
+            had = (rect[2] - rect[0], rect[3] - rect[1])
+            want = self._physical_size()
+            if had == want:
+                return
+            SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE = 0x2, 0x4, 0x10
+            user32.SetWindowPos(
+                ctypes.c_void_p(self._hwnd), None, 0, 0, *want,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
+            print(f"[HUD] window size {had[0]}x{had[1]} -> "
+                  f"{want[0]}x{want[1]}", flush=True)
+        except Exception as e:
+            print(f"[HUD] could not size the window: {e}", flush=True)
+
     def _pin_position_win32(self):
         """Refuse every move of this window that is not ours.
 
@@ -1334,7 +1385,7 @@ class HudWindow(Gtk.Window):
         try:
             user32 = ctypes.windll.user32
             WM_WINDOWPOSCHANGING = 0x0046
-            SWP_NOMOVE = 0x2
+            SWP_NOSIZE, SWP_NOMOVE, SWP_STATECHANGED = 0x1, 0x2, 0x8000
             GWLP_WNDPROC = -4
 
             def hook(hwnd, msg, wparam, lparam):
@@ -1356,8 +1407,20 @@ class HudWindow(Gtk.Window):
                 previous = self._pin_previous
                 if not previous:
                     return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
-                return user32.CallWindowProcW(
+                answer = user32.CallWindowProcW(
                     previous, hwnd, msg, wparam, lparam)
+                # The size after GDK and Windows have had their say, not
+                # before: both clamp it to limits GDK took from the size the
+                # window used to have. See _fit_win32. A minimise or restore
+                # (SWP_STATECHANGED) is not a size to correct.
+                try:
+                    if msg == WM_WINDOWPOSCHANGING and lparam:
+                        pos = _WINDOWPOS.from_address(lparam)
+                        if not pos.flags & (SWP_NOSIZE | SWP_STATECHANGED):
+                            pos.cx, pos.cy = self._physical_size()
+                except Exception:
+                    pass
+                return answer
 
             for name in ("CallWindowProcW", "DefWindowProcW"):
                 # Handles and message parameters are pointer-sized, and the
@@ -1500,6 +1563,7 @@ class HudWindow(Gtk.Window):
         self.area.set_content_height(height)
         self._chrome = None
         self._chrome_size = None
+        self._fit_win32()
         if self._blur is not None:
             self._blur.set_region(self._blur_rows())
         if IS_WINDOWS:
@@ -1766,6 +1830,7 @@ class HudWindow(Gtk.Window):
         cannot steal focus: SW_SHOWNOACTIVATE, on a NOACTIVATE window.
         """
         self.present()
+        self._fit_win32()
         self._shown_at = time.monotonic()
         self._draws_at_show = self._draws
         if IS_WINDOWS and self._hwnd:
@@ -2567,6 +2632,10 @@ class HudWindow(Gtk.Window):
 
     def _draw(self, area, cr, w, h):
         self._draws += 1
+        # The capsule is as wide as what it says, never as wide as the
+        # window happens to be: a window left too big by a display change
+        # is then a few transparent pixels, not a stretched pill.
+        w = min(w, self._window_width())
         if not getattr(self, "_drew", False):
             self._drew = True
             _mark("first draw")

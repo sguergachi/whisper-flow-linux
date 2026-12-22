@@ -177,3 +177,40 @@ def test_every_show_reissues_the_window_size():
     win._put_up = lambda: None
     win._begin_show("levels", "", False, False)
     assert resized == [True]
+
+
+def test_the_capsule_is_not_stretched_by_a_window_left_too_wide():
+    """A display change can leave the window wider than the pill. The pill
+    was drawn across whatever width it was given."""
+    win = _window()
+    win._draws = 0
+    win.alpha = win.grow = 1.0
+    win._quitting = False
+    win.stop_button = False
+    painted = []
+
+    class Stop(Exception):
+        pass
+
+    def chrome(w, h):
+        painted.append(w)
+        raise Stop
+
+    win._chrome_surface = chrome
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 700, H.HEIGHT)
+    with pytest.raises(Stop):
+        win._draw(None, cairo.Context(surface), 700, H.HEIGHT)
+    assert painted == [H.WIDTH]
+
+
+def test_the_physical_size_reads_back_as_the_logical_one():
+    """GDK rounds up when it converts the window's size back."""
+    import math
+    win = _window("Mic: Microphone Array (Realtek(R) Audio)",
+                  monitor_width=1920)
+    win.stop_button = win.processing = False
+    for scale in (1.0, 1.25, 1.5, 1.75, 2.0, 2.25):
+        win.get_surface = lambda: SimpleNamespace(get_scale=lambda: scale)
+        width, height = win._physical_size()
+        assert math.ceil(width / scale) == win._window_width()
+        assert math.ceil(height / scale) == win._window_height()

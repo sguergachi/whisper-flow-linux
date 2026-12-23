@@ -39,6 +39,8 @@ jobs:
 
       - name: Install system dependencies
         run: |
+          # A package server that is down for a minute is not a failed build.
+          echo 'Acquire::Retries "8";' | sudo tee /etc/apt/apt.conf.d/80-retries
           sudo apt-get update
           # portaudio and libevdev are needed to build pyaudio and evdev;
           # gobject/gtk4/libadwaita so the HUD and the settings window import.
@@ -205,6 +207,8 @@ jobs:
 
       - name: Install system dependencies
         run: |
+          # A package server that is down for a minute is not a failed build.
+          echo 'Acquire::Retries "8";' | sudo tee /etc/apt/apt.conf.d/80-retries
           sudo apt-get update
           # deadsnakes: 22.04's python3 is 3.10; the project needs >=3.11.
           # Building on 22.04 still keeps glibc old enough for most desktops.

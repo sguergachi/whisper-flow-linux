@@ -32,6 +32,32 @@ def _mark(label):
     if _TIMING:
         print(f"[HUD] +{(time.monotonic() - _T0) * 1000:6.1f}ms {label}", flush=True)
 
+
+def _see_real_pixels():
+    """Have Windows report every screen as it is. Before GTK loads: it asks
+    for less, and the first to ask decides for the life of the process.
+
+    GTK 4.24 asks to be "system" aware: one scale for every screen, the main
+    one's from when the program started, with the others translated into it.
+    With a 150% laptop beside a 100% monitor that translation puts the
+    monitor's rectangle over part of the laptop's, so one pair of numbers
+    names two places, and a pill sent to one could land on the other, or
+    where nobody sees it. It is invisible on any set of screens that share a
+    scale, which is how it outlived every earlier fix.
+    """
+    os.environ["GDK_WIN32_PER_MONITOR_HIDPI"] = "1"
+    try:
+        declare = ctypes.WinDLL("user32").SetProcessDpiAwarenessContext
+        declare.argtypes = [ctypes.c_void_p]
+        PER_MONITOR_AWARE_V2 = -4
+        declare(ctypes.c_void_p(PER_MONITOR_AWARE_V2))
+    except Exception as e:
+        print(f"[HUD] could not ask for real pixels: {e}", flush=True)
+
+
+if IS_WINDOWS:
+    _see_real_pixels()
+
 import cairo
 import gi
 
@@ -1330,6 +1356,15 @@ class HudWindow(Gtk.Window):
             ctypes.c_void_p(self._hwnd), None, int(x), int(y), 0, 0,
             0x1 | SWP_NOZORDER | SWP_NOACTIVATE)          # NOSIZE
 
+    # How much larger than GTK's units the pill is drawn. GTK 4.24 has only
+    # whole scales on Windows, 1x for everything up to 199%, so on a 150%
+    # screen the pill itself makes up the half. 1 with a GTK that has
+    # fractions, and everywhere but Windows.
+    _zoom = 1.0
+
+    def _zoom_win32(self) -> float:
+        return self._monitor_scale() / (self._surface_scale() or 1.0)
+
     def _surface_scale(self) -> float:
         """The scale GDK draws the window at; 0 when it cannot say."""
         try:
@@ -1338,15 +1373,23 @@ class HudWindow(Gtk.Window):
             return 0.0
 
     def _physical_size(self) -> tuple[int, int]:
-        """The size the window should have now, in physical pixels.
-
-        By the surface's own scale, which is what GDK reads the window's
-        rectangle back with. Rounded down: GDK rounds up on the way back, so
-        this returns to exactly the logical size it came from.
-        """
-        scale = self._surface_scale() or self._monitor_scale()
+        """The size the window should have now, in physical pixels: by the
+        true scale of the screen it is on, not the one GDK draws at."""
+        scale = self._monitor_scale()
         return (int(self._window_width() * scale + 1e-6),
                 int(self._window_height() * scale + 1e-6))
+
+    def _gtk_size(self) -> tuple[int, int]:
+        """The same size in GTK's units, which is what GTK is asked for.
+
+        On Windows never more than GDK will read back from the window's
+        rectangle, or it would grow the window at every layout, for ever.
+        """
+        if not IS_WINDOWS or not hasattr(self._monitor, "now"):
+            return self._window_width(), self._window_height()
+        drawn = self._surface_scale() or 1.0
+        width, height = self._physical_size()
+        return int(width / drawn), int(height / drawn)
 
     def _fit_win32(self):
         """Give the window its size through Windows, not only through GTK.
@@ -1578,10 +1621,12 @@ class HudWindow(Gtk.Window):
         physical window can keep the old size while the widget says it is
         already WIDTH, and the pill then stays at the wrong size.
         """
-        width, height = self._window_width(), self._window_height()
+        width, height = self._gtk_size()
         if (not force and height == self.get_height()
                 and width == self.get_width()):
             return
+        if IS_WINDOWS:
+            self._zoom = self._zoom_win32()
         self.set_default_size(width, height)
         # Pin the min and max too. set_default_size alone does not reliably
         # shrink an already-mapped, non-resizable window on Windows, so after
@@ -2114,9 +2159,8 @@ class HudWindow(Gtk.Window):
         want = (*self._target_win32(), *self._physical_size())
         if had != want:
             return f"at {had}, not {want}"
-        drawn, screen = self._surface_scale(), self._monitor_scale()
-        if drawn and abs(drawn - screen) > 0.01:
-            return f"drawn at {drawn:g}x on a {screen:g}x screen"
+        if abs(self._zoom - self._zoom_win32()) > 0.001:
+            return f"drawn at {self._zoom:g}, not {self._zoom_win32():g}"
         return None
 
     def _keep_placed_win32(self) -> str | None:
@@ -2149,6 +2193,9 @@ class HudWindow(Gtk.Window):
             # Clamped: a position saved on a larger screen, or at another
             # resolution, put the pill off the edge of this one.
             self._apply_position_win32(*self._target_win32())
+            if IS_WINDOWS and abs(self._zoom - self._zoom_win32()) > 0.001:
+                # The move took it to a screen GDK draws at another scale.
+                self._window_resize(force=True)
             return
         if self._pos is None:
             LayerShell.set_anchor(self, LayerShell.Edge.LEFT, False)
@@ -2200,7 +2247,7 @@ class HudWindow(Gtk.Window):
 
     def _on_drag_begin(self, gesture, sx, sy):
         self._drag_origin = self._pos if self._pos is not None else self._default_pos()
-        self._drag_start_xy = (sx, sy)
+        self._drag_start_xy = (sx / self._zoom, sy / self._zoom)
         self._dragging = True
         pointer = getattr(self, "_relative_pointer", None)
         # Touch sequences have no wl_pointer relative motion.
@@ -2355,10 +2402,10 @@ class HudWindow(Gtk.Window):
     def _on_enter(self, _, x, y):
         # Enter carries the position too, so a pointer that lands on the
         # button and never moves still lights it.
-        self._hover_targets(x, y)
+        self._hover_targets(x / self._zoom, y / self._zoom)
 
     def _on_motion(self, _, x, y):
-        self._hover_targets(x, y)
+        self._hover_targets(x / self._zoom, y / self._zoom)
 
     def _on_leave(self, *_):
         self.want_hover = False
@@ -2718,10 +2765,17 @@ class HudWindow(Gtk.Window):
 
     def _chrome_surface(self, w, h):
         """The chrome at full opacity, drawn once and kept."""
-        size = (int(w), int(h))
+        size = (int(math.ceil(w)), int(math.ceil(h)))
         if self._chrome is not None and self._chrome_size == size:
             return self._chrome
-        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, *size)
+        # In the screen's own pixels on Windows, so that a scaled pill is
+        # drawn large rather than enlarged. The cache goes with every resize,
+        # and a change of scale is one.
+        dots = self._monitor_scale() if IS_WINDOWS else 1.0
+        surface = cairo.ImageSurface(
+            cairo.FORMAT_ARGB32, math.ceil(size[0] * dots),
+            math.ceil(size[1] * dots))
+        surface.set_device_scale(dots, dots)
         context = cairo.Context(surface)
         context.set_antialias(cairo.ANTIALIAS_BEST)
         self._paint_chrome(context, w, h, 1.0)
@@ -2757,7 +2811,12 @@ class HudWindow(Gtk.Window):
         # The capsule is as wide as what it says, never as wide as the
         # window happens to be: a window left too big by a display change
         # is then a few transparent pixels, not a stretched pill.
-        w = min(w, self._window_width())
+        zoom = self._zoom
+        if zoom != 1.0:
+            cr.scale(zoom, zoom)
+            w, h = w / zoom, h / zoom
+        want = self._window_width()
+        w = want if w > want - 1.5 else w    # a rounding short is not narrow
         if not getattr(self, "_drew", False):
             self._drew = True
             _mark("first draw")

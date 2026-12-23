@@ -203,14 +203,47 @@ def test_the_capsule_is_not_stretched_by_a_window_left_too_wide():
     assert painted == [H.WIDTH]
 
 
-def test_the_physical_size_reads_back_as_the_logical_one():
-    """GDK rounds up when it converts the window's size back."""
+@pytest.mark.parametrize("scale", [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0])
+@pytest.mark.parametrize("fractions", [False, True])
+def test_gdk_never_reads_back_less_than_gtk_asked_for(
+        monkeypatch, scale, fractions):
+    """GDK reads the window's size back rounded up, in its own units, and
+    grows any window smaller than GTK's request - at every layout, for ever,
+    against the size held by the window procedure."""
     import math
+    monkeypatch.setattr(H, "IS_WINDOWS", True)
     win = _window("Mic: Microphone Array (Realtek(R) Audio)",
                   monitor_width=1920)
     win.stop_button = win.processing = False
-    for scale in (1.0, 1.25, 1.5, 1.75, 2.0, 2.25):
-        win.get_surface = lambda: SimpleNamespace(get_scale=lambda: scale)
-        width, height = win._physical_size()
-        assert math.ceil(width / scale) == win._window_width()
-        assert math.ceil(height / scale) == win._window_height()
+    win._monitor.now = lambda: None
+    win._monitor.get_scale = lambda: scale
+    drawn = scale if fractions else max(1, int(scale))
+    win.get_surface = lambda: SimpleNamespace(get_scale=lambda: drawn)
+    physical, asked = win._physical_size(), win._gtk_size()
+    assert abs(physical[0] - win._window_width() * scale) < 1
+    for real, gtk in zip(physical, asked):
+        assert gtk <= math.ceil(real / drawn) <= gtk + 1
+    # And GTK's units times the zoom fill the window.
+    assert abs(asked[0] / win._zoom_win32() - win._window_width()) < 1.5
+
+
+def test_a_scaled_pill_is_drawn_large_not_in_a_corner():
+    win = _window()
+    win._draws, win.alpha, win.grow = 0, 1.0, 1.0
+    win._quitting = win.stop_button = win.processing = False
+    win._zoom = 1.5
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def chrome(w, h):
+        seen.append((w, h, context.get_matrix().xx))
+        raise Stop
+
+    win._chrome_surface = chrome
+    size = (int(H.WIDTH * 1.5), int(H.HEIGHT * 1.5))
+    context = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, *size))
+    with pytest.raises(Stop):
+        win._draw(None, context, *size)
+    assert seen == [(H.WIDTH, pytest.approx(H.HEIGHT, abs=1), 1.5)]

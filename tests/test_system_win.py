@@ -43,34 +43,6 @@ def system_win():
     return module
 
 
-# ------------------------------------------------------------ powershell quoting
-def test_an_apostrophe_cannot_end_the_powershell_string(system_win):
-    """'can't open device' used to terminate the literal and run as code."""
-    quoted = system_win._ps_literal("can't open device")
-    assert quoted == "can''t open device"
-
-
-def test_quotes_are_doubled_not_dropped(system_win):
-    assert system_win._ps_literal("'; Remove-Item C:\\ ;'") == (
-        "''; Remove-Item C:\\ ;''")
-
-
-def test_newlines_are_flattened(system_win):
-    """A newline would end the command line mid-script."""
-    assert "\n" not in system_win._ps_literal("first\nsecond\r\nthird")
-    assert system_win._ps_literal("first\nsecond") == "first second"
-
-
-def test_quoting_survives_non_string_input(system_win):
-    assert system_win._ps_literal(42) == "42"
-
-
-def test_a_quoted_message_still_reads_as_itself(system_win):
-    """Escaping must not mangle ordinary text."""
-    assert system_win._ps_literal("Recording failed (transcribe)") == (
-        "Recording failed (transcribe)")
-
-
 # ------------------------------------------------------------------- clipboard
 def test_the_clip_exe_fallback_sends_a_byte_order_mark(system_win, monkeypatch):
     """Without a BOM clip.exe reads the bytes as the console code page."""

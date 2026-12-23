@@ -1643,35 +1643,3 @@ def _copy_via_clip_exe(text: str) -> bool:
         return proc.returncode == 0
     except Exception:
         return False
-
-
-def _ps_literal(text: str) -> str:
-    """Quote text for a PowerShell single-quoted string.
-
-    Doubling the quote is the only escape such a string has. Without this an
-    apostrophe ended the literal and the remainder of the message was parsed
-    as code - so an error like "can't open device" silently produced no
-    notification at all, and any text reaching here decided what ran.
-    """
-    flattened = " ".join(str(text).split())     # newlines would break the line
-    return flattened.replace("'", "''")
-
-
-def notify(title: str, message: str) -> None:
-    """Best-effort desktop notification via PowerShell toast."""
-    script = (
-        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications,"
-        " ContentType=WindowsRuntime] > $null;"
-        "$t=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent(0);"
-        f"$t.GetElementsByTagName('text').Item(0).AppendChild("
-        f"$t.CreateTextNode('{_ps_literal(title)}')) > $null;"
-        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
-        "'whisper-flow').Show([Windows.UI.Notifications.ToastNotification]::new($t))"
-    )
-    try:
-        subprocess.Popen(
-            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
-        )
-    except Exception:
-        print(f"[whisper-flow] {title}: {message}")

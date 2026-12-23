@@ -317,15 +317,13 @@ optional Linux source install can register a `systemd --user` unit instead.
 
 **Self-diagnosis.** If the speech engine crashes natively on Windows, the app
 runs a one-off diagnosis on a background thread. It reads the CPU and GPU, the
-Windows crash report, the names of installed antivirus and EDR products, the
+Windows crash report, the
 Smart App Control state and Defender's own event log. The findings go to a
 local file and into **Copy last error**. They are never sent anywhere. It can
 also hide ggml CPU kernels the engine ships with, or pin one thread, to get
 the engine running again.
 
-**Child processes.** Windows runs `powershell -NoProfile` for notification
-toasts (text is quoted) and for reading Defender's event log during a
-diagnosis. Linux runs `ydotool`, `xdotool`, `kdotool`, `wtype`, `xclip`,
+**Child processes.** Windows runs no shell and no PowerShell. Linux runs `ydotool`, `xdotool`, `kdotool`, `wtype`, `xclip`,
 `wl-paste`, `xsel`, `systemctl --user` and `nvidia-smi`. None goes through a
 shell, apart from one `sh -c` that relaunches the AppImage after an update,
 with its path quoted.

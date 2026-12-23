@@ -44,13 +44,16 @@ class SystemManager:
         # skip the Alt-menu repair, which would otherwise send a stray
         # Escape into the user's editor for a chord no app ever saw.
         self.hotkey_consumer = None
+        # Optional provider of the tray icon, once it is on screen. Set by
+        # the daemon, the only process with one.
+        self.tray = None
 
     def notify(self, message: str) -> None:
         """Send a desktop notification, unless it is a repeat.
 
         A failure that recurs - a mic that will not open, a transcription
         server that is down - fires this on every attempt, and on Windows each
-        one spawns a PowerShell toast. Identical messages are suppressed for a
+        would be a toast of its own. Identical messages are suppressed for a
         short window so a persistent fault stays one notification.
 
         Args:
@@ -61,7 +64,17 @@ class SystemManager:
             return
 
         if IS_WINDOWS:
-            system_win.notify("Whisper Flow", message)
+            # The tray icon's own balloon, or the log. Never a helper process:
+            # this used to start a hidden PowerShell per message, which is
+            # what endpoint protection is there to look for.
+            tray = self.tray() if self.tray is not None else None
+            if tray is not None:
+                try:
+                    tray.notify(message, "Whisper Flow")
+                    return
+                except Exception as e:
+                    log(f"[NOTIFY] the tray could not show it: {e}")
+            log(f"[NOTIFY] {message}")
             return
         if shutil.which("notify-send"):
             subprocess.Popen(

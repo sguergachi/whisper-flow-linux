@@ -50,6 +50,16 @@ def _discard(path) -> None:
         pass
 
 
+def _retry_wav(audio_file) -> str:
+    """The one file every retry of a recording is written to.
+
+    Rewritten by each, and removed once at the end. They had one each, made
+    and deleted within seconds of the others, and files deleted as fast as
+    they are written is what Cortex XDR blocked the app for before.
+    """
+    return f"{audio_file}.retry.wav"
+
+
 def _read_pcm(path):
     """(samples, rate) of a 16-bit WAV."""
     import numpy as np
@@ -98,6 +108,13 @@ class WhisperFlow:
         self.transcription_service = TranscriptionService(self.config)
 
     def _transcribe_allowing_for_a_whisper(self, audio_file: str) -> str | None:
+        """Transcribe, with every retry that can recover a blank answer."""
+        try:
+            return self._transcribe_with_retries(audio_file)
+        finally:
+            _discard(_retry_wav(audio_file))
+
+    def _transcribe_with_retries(self, audio_file: str) -> str | None:
         """Transcribe, and if nothing comes back, retry louder / café-rescued.
 
         Two blank-transcript causes share this path:
@@ -152,7 +169,7 @@ class WhisperFlow:
 
         boost_gain = None
         boost_text = None
-        louder = f"{audio_file}.louder.wav"
+        louder = _retry_wav(audio_file)
         # Once the raw capture has been boosted and heard nothing, boosting
         # this file is the same audio again: with Boost voice off it is the
         # raw capture trimmed, and with it on it is already at full level, so
@@ -160,23 +177,20 @@ class WhisperFlow:
         gain = (None if getattr(self, "_raw_boost_tried", False)
                 else boost_wav(audio_file, louder))
         if gain:
-            try:
-                boost_text = self.transcription_service.transcribe_audio(louder)
-                boost_gain = gain
-                if boost_text:
-                    log(f"[BOOST] {len(boost_text)} characters recovered "
-                        f"at {gain:.0f}x")
-                    self._copy_debug_wav(louder, "boosted.wav")
-                    self._finalize_audio_debug(
-                        transcript=text,
-                        boost_gain=gain,
-                        boost_transcript=boost_text,
-                    )
-                    return boost_text
-                log(f"[BOOST] still nothing after {gain:.0f}x")
+            boost_text = self.transcription_service.transcribe_audio(louder)
+            boost_gain = gain
+            if boost_text:
+                log(f"[BOOST] {len(boost_text)} characters recovered "
+                    f"at {gain:.0f}x")
                 self._copy_debug_wav(louder, "boosted.wav")
-            finally:
-                _discard(louder)
+                self._finalize_audio_debug(
+                    transcript=text,
+                    boost_gain=gain,
+                    boost_transcript=boost_text,
+                )
+                return boost_text
+            log(f"[BOOST] still nothing after {gain:.0f}x")
+            self._copy_debug_wav(louder, "boosted.wav")
 
         rescued_text = self._retry_cafe_rescue(audio_file)
         if rescued_text:
@@ -237,29 +251,24 @@ class WhisperFlow:
             start = first[0] * frame if first.size else 0
             clean = samples[start:]
 
-            clean_path = f"{audio_file}.clean.wav"
-            with wave.open(clean_path, "wb") as wf:
+            louder = _retry_wav(audio_file)
+            with wave.open(louder, "wb") as wf:
                 wf.setnchannels(channels)
                 wf.setsampwidth(width)
                 wf.setframerate(rate)
                 wf.writeframes(clean.tobytes())
-            louder = f"{audio_file}.boosted.wav"
-            try:
-                gain = boost_wav(clean_path, louder)
-                if not gain:
-                    return None
-                self._raw_boost_tried = True
-                text = self.transcription_service.transcribe_audio(louder)
-                self._copy_debug_wav(louder, "boosted.wav")
-                if text:
-                    log(f"[BOOST] {len(text)} characters recovered from the "
-                        f"raw capture at {gain:.0f}x")
-                    return text
-                log(f"[BOOST] still nothing after {gain:.0f}x on the raw capture")
+            gain = boost_wav(louder, louder)
+            if not gain:
                 return None
-            finally:
-                _discard(clean_path)
-                _discard(louder)
+            self._raw_boost_tried = True
+            text = self.transcription_service.transcribe_audio(louder)
+            self._copy_debug_wav(louder, "boosted.wav")
+            if text:
+                log(f"[BOOST] {len(text)} characters recovered from the "
+                    f"raw capture at {gain:.0f}x")
+                return text
+            log(f"[BOOST] still nothing after {gain:.0f}x on the raw capture")
+            return None
         except Exception as e:
             log(f"[BOOST] raw retry failed: {e}")
             return None
@@ -296,20 +305,17 @@ class WhisperFlow:
                 pcm, rate, denoise_mod.whisper_lift_plan(),
                 floor=floor, noise_ref=noise_ref,
             )
-            out = f"{audio_file}.whisper.wav"
+            out = _retry_wav(audio_file)
             with wave.open(out, "wb") as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
                 wf.setframerate(rate)
                 wf.writeframes(lifted.tobytes())
-            try:
-                text = self.transcription_service.transcribe_audio(out)
-                self._copy_debug_wav(out, "whisper_lift.wav")
-                if text:
-                    log(f"[VOICE] whisper-lift recovered {len(text)} chars")
-                return text
-            finally:
-                _discard(out)
+            text = self.transcription_service.transcribe_audio(out)
+            self._copy_debug_wav(out, "whisper_lift.wav")
+            if text:
+                log(f"[VOICE] whisper-lift recovered {len(text)} chars")
+            return text
         except Exception as e:
             log(f"[VOICE] whisper-lift retry failed: {e}")
             return None
@@ -371,7 +377,7 @@ class WhisperFlow:
             return None
         try:
             source, untrimmed = self._retry_sources(audio_file)
-            out = f"{audio_file}.rescue.wav"
+            out = _retry_wav(audio_file)
             # Second pass is the retroactive correction when live never
             # latched in time.
             floor = _room_floor(untrimmed or source)
@@ -382,17 +388,14 @@ class WhisperFlow:
             )
             if not gain:
                 return None
-            try:
-                text = self.transcription_service.transcribe_audio(out)
-                self._copy_debug_wav(out, "rescued.wav")
-                if text:
-                    log(f"[RESCUE] {len(text)} characters recovered "
-                        f"(café/whisper path)")
-                else:
-                    log("[RESCUE] still nothing after speech-band path")
-                return text
-            finally:
-                _discard(out)
+            text = self.transcription_service.transcribe_audio(out)
+            self._copy_debug_wav(out, "rescued.wav")
+            if text:
+                log(f"[RESCUE] {len(text)} characters recovered "
+                    f"(café/whisper path)")
+            else:
+                log("[RESCUE] still nothing after speech-band path")
+            return text
         except Exception as e:
             log(f"[RESCUE] retry failed: {e}")
             return None
@@ -452,33 +455,30 @@ class WhisperFlow:
             # The bed is what spectral subtraction should be told about.
             floor = _room_floor(untrimmed or source)
 
-            out = f"{audio_file}.music.wav"
-            try:
-                gain = rescue_wav(
-                    str(source), out,
-                    noise_ref_path=str(untrimmed) if untrimmed else None,
-                    floor=float(floor) if floor else None,
-                )
-                if not gain:
-                    return None
-                steered = self.transcription_service.transcribe_audio(
-                    out,
-                    prompt=MUSIC_STEER_PROMPT,
-                    temperature=MUSIC_STEER_TEMPERATURE,
-                )
-                self._copy_debug_wav(out, "music_steer.wav")
-                if not steered or is_hallucination(steered):
-                    log("[MUSIC] steered re-decode came back blank or tagged")
-                    return None
-                if len(steered) / duration < pace:
-                    log(f"[MUSIC] steered re-decode ({len(steered)} chars) no "
-                        f"better than the first pass ({pace:.1f} ch/s)")
-                    return None
-                log(f"[MUSIC] steered re-decode recovered {len(steered)} chars "
-                    f"(first pass {len(first_text)} chars at {pace:.1f} ch/s)")
-                return steered
-            finally:
-                _discard(out)
+            out = _retry_wav(audio_file)
+            gain = rescue_wav(
+                str(source), out,
+                noise_ref_path=str(untrimmed) if untrimmed else None,
+                floor=float(floor) if floor else None,
+            )
+            if not gain:
+                return None
+            steered = self.transcription_service.transcribe_audio(
+                out,
+                prompt=MUSIC_STEER_PROMPT,
+                temperature=MUSIC_STEER_TEMPERATURE,
+            )
+            self._copy_debug_wav(out, "music_steer.wav")
+            if not steered or is_hallucination(steered):
+                log("[MUSIC] steered re-decode came back blank or tagged")
+                return None
+            if len(steered) / duration < pace:
+                log(f"[MUSIC] steered re-decode ({len(steered)} chars) no "
+                    f"better than the first pass ({pace:.1f} ch/s)")
+                return None
+            log(f"[MUSIC] steered re-decode recovered {len(steered)} chars "
+                f"(first pass {len(first_text)} chars at {pace:.1f} ch/s)")
+            return steered
         except Exception as e:
             log(f"[MUSIC] steered retry failed: {e}")
             return None

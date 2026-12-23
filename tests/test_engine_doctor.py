@@ -186,14 +186,12 @@ def test_a_server_that_starts_clears_a_stale_cli_mode(doctor, monkeypatch):
 def test_verdict_reports_what_was_found(doctor, monkeypatch):
     monkeypatch.setattr(doctor, "_probe", _probe_decider(lambda l, e: False))
     doctor._findings["no_crash_report"] = True
-    doctor._findings["security_products"] = "CrowdStrike Falcon"
 
     doctor.run("cpu died")
 
     log = recent_log(300)
     assert "verdict" in log
     assert "no crash report was written" in log
-    assert "CrowdStrike Falcon" in log
 
 
 # ------------------------------------------------- trigger isolation
@@ -279,7 +277,6 @@ def test_bundled_engine_is_probed_but_not_for_gpu_models(
 def test_verdict_prints_an_it_exclusion_request(doctor):
     """The verdict hands IT the exact paths to allowlist."""
     doctor._findings["no_crash_report"] = True
-    doctor._findings["security_products"] = "Cortex XDR"
     clear_log()
 
     doctor._verdict([doctor.backend._exe], doctor.backend.model_path())

@@ -677,6 +677,7 @@ class WhisperFlowDaemon:
             # reach applications, so no Alt-menu repair must follow a paste.
             for app in (self.transcribe_app, self.auto_transcribe_app):
                 try:
+                    app.system_manager.tray = self._shown_tray
                     app.system_manager.hotkey_consumer = (
                         self.hotkey_manager.hotkeys_consumed)
                 except Exception as e:
@@ -1750,12 +1751,15 @@ class WhisperFlowDaemon:
         """Send a desktop notification.
 
         Prefers the tray icon's own notification: it is native, costs nothing,
-        and on Windows avoids spawning a PowerShell process per message - which
-        is slow and, without the right flags, flashes a console window.
+        and starts no process.
         """
         log(f"[DAEMON] Notification: {message}")
         manager = self.transcribe_app.system_manager
         if not getattr(self.config, "notifications_enabled", True):
+            return
+        if getattr(self, "_tray_starting", False):
+            # Said while the tray icon is still being set up: kept for it.
+            self._unsaid = [*getattr(self, "_unsaid", []), message][-5:]
             return
         if self.tray_icon is not None:
             try:
@@ -1769,6 +1773,24 @@ class WhisperFlowDaemon:
                 # would be suppressed as a repeat. Hand the stamp back first.
                 manager._last_notified.pop(message, None)
         manager.notify(message)
+
+    def _shown_tray(self):
+        """The tray icon, if it is up and can show a message."""
+        icon = self.tray_icon
+        if icon is None or getattr(icon, "visible", True) is False:
+            return None
+        return icon
+
+    def _tray_is_up(self, icon) -> None:
+        """Runs once the tray icon's loop has started (Windows)."""
+        icon.visible = True
+        self._say_what_waited()
+
+    def _say_what_waited(self) -> None:
+        self._tray_starting = False
+        waiting, self._unsaid = getattr(self, "_unsaid", []), []
+        for message in waiting:
+            self.notify(message)
 
     def prewarm_settings(self) -> None:
         """Build the settings window now, so opening it later is a map.
@@ -3317,6 +3339,7 @@ Use 'whisper-flow stop' to exit daemon
                 # And a transcription backend, if one is installed. Off this
                 # thread: loading the model takes seconds, and the tray icon
                 # below was waiting for it.
+                self._tray_starting = sys.platform == "win32"
                 threading.Thread(target=self._bring_up_backend, daemon=True,
                                  name="whisper-flow-backend-start").start()
 
@@ -3492,6 +3515,7 @@ Use 'whisper-flow stop' to exit daemon
         """
         attempts = 3
         retry_sleep = retry_sleep or time.sleep
+        self._tray_starting = sys.platform == "win32"
         for attempt in range(1, attempts + 1):
             trace_stage(f"tray starting (attempt {attempt})")
             try:
@@ -3503,13 +3527,17 @@ Use 'whisper-flow stop' to exit daemon
                 )
                 log("[DAEMON] Tray icon created successfully")
                 trace_stage("tray running")
-                self.tray_icon.run()
+                if sys.platform == "win32":
+                    self.tray_icon.run(setup=self._tray_is_up)
+                else:
+                    self.tray_icon.run()
                 return True
             except Exception as e:
                 log(f"[DAEMON] Tray setup failed (attempt {attempt}): {e}")
                 trace_stage(f"tray failed: {e}")
                 if attempt < attempts:
                     retry_sleep(5)
+        self._say_what_waited()             # to the log, with no tray
         return False
 
     @staticmethod

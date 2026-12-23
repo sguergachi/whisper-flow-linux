@@ -651,28 +651,16 @@ class EngineDoctor:
                                       "redistributable"))
 
     def _facts_security(self) -> None:
-        """Name the security software, if any: it is a suspect, not a bug."""
+        """Whether Windows itself is set to block the engine.
+
+        What else is installed is not looked up: asking a machine which
+        security products it runs is what an intruder does first.
+        """
         self._registry_dword(
             "Smart App Control",
             r"SYSTEM\CurrentControlSet\Control\CI\Policy",
             "VerifiedAndReputablePolicyState",
             note="1 blocks untrusted binaries; 0 is off")
-        try:
-            result = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                 "(Get-CimInstance -Namespace root/SecurityCenter2 "
-                 "-ClassName AntiVirusProduct).displayName -join ', '"],
-                capture_output=True, text=True, timeout=30,
-                creationflags=self._no_console(),
-            )
-            names = (result.stdout or "").strip()
-            if names:
-                self._findings["security_products"] = names
-                self._log(f"[DOCTOR] security products on this machine: {names}")
-            else:
-                self._log("[DOCTOR] no security product registered in SecurityCenter2")
-        except Exception as e:
-            self._log(f"[DOCTOR] security-product query failed: {e}")
 
     def _facts_defender_log(self) -> None:
         """Did Defender itself record blocking whisper? Best effort.
@@ -762,9 +750,6 @@ class EngineDoctor:
             parts.append("and no crash report was written, which points at "
                          "something outside the process (security software) or "
                          "disabled crash reporting")
-        products = self._findings.get("security_products")
-        if products:
-            parts.append(f"on a machine running {products}")
         self._log("[DOCTOR] verdict: " + "; ".join(parts) + ". Send this log with "
             "the tray's Copy log before changing anything else.")
         if self._findings.get("help_dies"):
@@ -780,7 +765,7 @@ class EngineDoctor:
         if defender_hit:
             self._log(f"[DOCTOR] Defender recorded this itself: {defender_hit} "
                       f"- quote that event id to IT")
-        if self._findings.get("no_crash_report") and products:
+        if self._findings.get("no_crash_report"):
             self._log("[DOCTOR] exclusion request for IT: allow "
                       f"{self.config_dir}\\runtime\\whisper-server.exe plus "
                       f"{self.config_dir}\\runtime\\cuda\\ and "

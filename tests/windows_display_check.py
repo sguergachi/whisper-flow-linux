@@ -91,6 +91,17 @@ def stage(device, x, y, w=0, h=0, primary=False):
         raise RuntimeError(f"staging {device}: {result}")
 
 
+def detach(device):
+    """Off the desktop, as a laptop's screen is when its lid is shut."""
+    mode = ctypes.create_string_buffer(220)
+    struct.pack_into("<H", mode, 68, 220)
+    struct.pack_into("<I", mode, 72, 0x180020)     # position, width, height: 0
+    result = user32.ChangeDisplaySettingsExW(
+        ctypes.c_wchar_p(device), mode, None, 0x10000001, None)
+    if result != 0:
+        raise RuntimeError(f"detaching {device}: {result}")
+
+
 def commit():
     result = user32.ChangeDisplaySettingsExW(None, None, None, 0, None)
     if result != 0:
@@ -413,7 +424,8 @@ class Check:
 
 
 GROUPS = ("sides", "typing", "unplug", "docking", "scales",
-          "laptop_side", "laptop_above", "laptop_undock")
+          "laptop_side", "laptop_above", "laptop_undock", "laptop_lid",
+          "large")
 
 
 def main(group):
@@ -548,9 +560,46 @@ def main(group):
             point = centre_of(virtual()[0][0])
             check.during(f"laptop undocked {n}", lambda: plug(False), point)
 
+    def laptop_lid():
+        def shut():
+            stage(virtual()[0][0], 0, 0, 1920, 1080, primary=True)
+            detach(home)
+            commit()
+
+        def opened():
+            stage(virtual()[0][0], 0, 0, 1920, 1080, primary=True)
+            stage(home, -1920, 0, 1920, 1080)
+            commit()
+        plug(True)
+        time.sleep(1)
+        for n in range(2):
+            on_the_laptop = centre_of(home)
+            check.during(f"lid shut {n}", shut, on_the_laptop)
+            print("screens:", screens(), flush=True)
+            if len(screens()) != 1:
+                raise RuntimeError("the laptop's screen is still on")
+            check.typing(f"lid shut {n}")
+            check.during(f"lid opened {n}", opened)
+        shut()
+        check.presses("lid shut while idle", (0.0,))
+        opened()
+        check.during("undocked with the lid open", lambda: plug(False))
+
+    def large():
+        plug(True)
+        arrange("right", 3840, 2160)
+        for percent in (200, 225, 300, 150):
+            scale("v", percent)
+            time.sleep(1)
+            check.typing(f"4K at {percent}%")
+        scale("v", 225)
+        arrange("right", 3840, 2160, primary=True)
+        check.presses("4K at 225% as the main screen", (0.0,))
+        check.during("unplugged the 4K screen", lambda: plug(False))
+
     groups = {f.__name__: f for f in (
         sides, typing, unplug, docking, scales,
-        laptop_side, laptop_above, laptop_undock)}
+        laptop_side, laptop_above, laptop_undock, laptop_lid, large)}
     try:
         check.press()
         check.expect("one screen")

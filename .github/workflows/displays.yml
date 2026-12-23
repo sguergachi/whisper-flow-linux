@@ -8,7 +8,7 @@ on:
     branches: ["**"]
     paths:
       - "src/whisper_flow/hud*.py"
-      - "src/whisper_flow/blur_win.py"
+      - "src/whisper_flow/*_win.py"
       - "tests/windows_display_check.py"
       - ".github/workflows/displays.yml"
   workflow_dispatch:
@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [sides, typing, unplug, docking, scales, laptop_side, laptop_above, laptop_undock]
+        group: [sides, typing, unplug, docking, scales, laptop_side, laptop_above, laptop_undock, laptop_lid, large]
     steps:
       - uses: actions/checkout@v4
       # The UI is GTK4, and PyGObject has no PyPI wheels for Windows: MSYS2's

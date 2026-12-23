@@ -93,12 +93,21 @@ jobs:
           # under MSYS2), so the pin is repeated rather than inherited.
           pip install -c /tmp/c.txt -e . "pytest==9.2.0"
 
+      # Kept between runs: ten machines at once, and the vendor's site stops
+      # answering some of them.
+      - uses: actions/cache@v4
+        with:
+          path: usbmmidd.zip
+          key: usbmmidd-629B51E9944762BA
+
       - name: Install the virtual monitor
         # Checked against a known hash: it is a driver from somebody's site.
         shell: pwsh
         run: |
-          $zip="$env:RUNNER_TEMP\usbmmidd.zip"; $dir="$env:RUNNER_TEMP\usbmmidd"
-          Invoke-WebRequest https://www.amyuni.com/downloads/usbmmidd_v2.zip -OutFile $zip -TimeoutSec 60
+          $zip="$env:GITHUB_WORKSPACE\usbmmidd.zip"; $dir="$env:RUNNER_TEMP\usbmmidd"
+          if (-not (Test-Path $zip)) {
+            Invoke-WebRequest https://www.amyuni.com/downloads/usbmmidd_v2.zip -OutFile $zip -TimeoutSec 60 -MaximumRetryCount 6 -RetryIntervalSec 10
+          }
           if ((Get-FileHash $zip).Hash -ne '629B51E9944762BAE73948171C65D09A79595CF4C771A82EBC003FBBA5B24F51') { throw 'usbmmidd changed' }
           Expand-Archive $zip $dir -Force
           cd $dir\usbmmidd_v2

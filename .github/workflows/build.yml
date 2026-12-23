@@ -70,7 +70,7 @@ jobs:
       - name: Test
         # Under xvfb because pystray resolves its backend at import time and
         # its X11 one refuses to load without a display.
-        run: xvfb-run -a .venv/bin/pytest -q -p no:cacheprovider
+        run: xvfb-run -a .venv/bin/pytest -q -p no:cacheprovider --junitxml=results.xml
 
       - name: Confirm the settings-window tests really ran
         # They are skipped whenever GTK4, libadwaita or a display is missing,
@@ -78,21 +78,20 @@ jobs:
         # every one of them sat out. Skips here mean the environment lost
         # something, not that there is nothing to test.
         run: |
-          out=$(xvfb-run -a .venv/bin/pytest tests/test_settings_gtk.py \
-                  -q -p no:cacheprovider 2>&1) || true
-          echo "$out"
-          passed=$(echo "$out" | grep -oE '[0-9]+ passed' \
-                   | grep -oE '^[0-9]+' || true)
-          skipped=$(echo "$out" | grep -oE '[0-9]+ skipped' \
-                    | grep -oE '^[0-9]+' || echo 0)
-          if [ -z "$passed" ] || [ "$passed" -lt 1 ]; then
-            echo "the settings-window tests did not run at all"; exit 1
-          fi
-          if [ "$skipped" -ne 0 ]; then
-            echo "$skipped settings-window tests skipped; GTK4, libadwaita"
-            echo "or the display is missing on this runner"; exit 1
-          fi
-          echo "settings-window tests run here: $passed"
+          .venv/bin/python - <<'EOF'
+          import sys
+          import xml.etree.ElementTree as ET
+          cases = [c for c in ET.parse("results.xml").iter("testcase")
+                   if "test_settings_gtk" in (c.get("classname") or "")]
+          skipped = [c.get("name") for c in cases
+                     if c.find("skipped") is not None]
+          if not cases:
+              sys.exit("the settings-window tests did not run at all")
+          if skipped:
+              sys.exit(f"{len(skipped)} settings-window tests skipped; GTK4, "
+                       f"libadwaita or the display is missing: {skipped}")
+          print(f"settings-window tests run here: {len(cases)}")
+          EOF
 
   test-windows:
     name: test (windows)
@@ -272,6 +271,30 @@ jobs:
           # Require at least a clean Gtk import; display init may vary.
           grep -q "Gtk 4 + Adw import OK" selftest.txt
 
+      - name: Name the toolchain the speech workers are built with
+        id: toolchain
+        run: |
+          set -euo pipefail
+          { gcc --version; cmake --version; . /etc/os-release; echo "$VERSION_ID"; } |
+            sha256sum | cut -c1-16 | sed 's/^/id=/' >> "$GITHUB_OUTPUT"
+
+      - name: Reuse the speech workers when nothing they are made of changed
+        # Compiling them is most of this job, and they change a few times a
+        # year. Only the build is skipped: whichever way they arrive, both are
+        # run on real speech below. Change the flags in the build steps and
+        # the number in the key goes up with them.
+        id: workers
+        uses: actions/cache@v4
+        with:
+          key: workers-1-linux-${{ steps.toolchain.outputs.id }}-${{ hashFiles('native/CMakeLists.txt', 'native/worker.cpp', 'native/cohere/**') }}
+          path: |
+            native-build/whisper-flow-worker
+            native-build/_deps/whisper-src/samples/jfk.wav
+            native-build/_deps/whisper-src/LICENSE
+            cohere-build/whisper-flow-cohere-worker
+            cohere-build/_deps/transcribe-src/LICENSE
+            cohere-build/_deps/transcribe-src/THIRD-PARTY-LICENSES.md
+
       - name: Build the resident speech worker (CPU, for Parakeet)
         # Parakeet runs only in our worker: whisper-server cannot load it.
         # A CPU build is enough - Parakeet decodes 48s of speech in about 4s
@@ -279,16 +302,18 @@ jobs:
         # models keep using the bundled whisper-server.
         run: |
           set -euo pipefail
-          cmake -S native -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DWHISPER_FLOW_VULKAN=OFF
-          cmake --build native-build --target whisper-flow-worker -j 4
+          if [ "${{ steps.workers.outputs.cache-hit }}" != true ]; then
+            cmake -S native -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+              -DWHISPER_FLOW_VULKAN=OFF
+            cmake --build native-build --target whisper-flow-worker -j 4
+          fi
           target=packaging/linux/dist/whisper-flow/worker
           mkdir -p "$target"
           cp native-build/whisper-flow-worker "$target/"
           cp native-build/_deps/whisper-src/samples/jfk.wav "$target/reference.wav"
           cp native-build/_deps/whisper-src/LICENSE "$target/whisper.cpp-LICENSE.txt"
           "$target/whisper-flow-worker" --help
-          curl -fsSL -o /tmp/parakeet.bin \
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/parakeet.bin \
             https://huggingface.co/ggml-org/parakeet-GGUF/resolve/main/ggml-parakeet-tdt-0.6b-v3-q8_0.bin
           .venv/bin/python native/smoke.py "$target/whisper-flow-worker" \
             /tmp/parakeet.bin "$target/reference.wav" --parakeet --unicode-path
@@ -300,16 +325,18 @@ jobs:
         # the 2B is the same engine, four times the weights.
         run: |
           set -euo pipefail
-          cmake -S native/cohere -B cohere-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DWHISPER_FLOW_VULKAN=OFF
-          cmake --build cohere-build --target whisper-flow-cohere-worker -j 4
+          if [ "${{ steps.workers.outputs.cache-hit }}" != true ]; then
+            cmake -S native/cohere -B cohere-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+              -DWHISPER_FLOW_VULKAN=OFF
+            cmake --build cohere-build --target whisper-flow-cohere-worker -j 4
+          fi
           target=packaging/linux/dist/whisper-flow/worker
           cp cohere-build/whisper-flow-cohere-worker "$target/"
           cp cohere-build/_deps/transcribe-src/LICENSE "$target/transcribe.cpp-LICENSE.txt"
           cp cohere-build/_deps/transcribe-src/THIRD-PARTY-LICENSES.md \
             "$target/transcribe.cpp-THIRD-PARTY-LICENSES.md"
           "$target/whisper-flow-cohere-worker" --help
-          curl -fsSL -o /tmp/cohere-nano.bin \
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/cohere-nano.bin \
             https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/main/cohere-transcribe-2.0-nano-Q8_0.gguf
           .venv/bin/python native/smoke.py "$target/whisper-flow-cohere-worker" \
             /tmp/cohere-nano.bin "$target/reference.wav" --cohere --unicode-path
@@ -323,14 +350,14 @@ jobs:
           mkdir -p "$DIST/engine" "$DIST/models"
           # v1.9.6's binaries live on the build-numbered release b5907.
           REL=https://github.com/ggml-org/whisper.cpp/releases/download/b5907
-          curl -fsSL "$REL/whisper-bin-ubuntu-x64.tar.gz" -o /tmp/engine.tar.gz
+          curl -fsSL --retry 5 --retry-all-errors "$REL/whisper-bin-ubuntu-x64.tar.gz" -o /tmp/engine.tar.gz
           mkdir -p /tmp/engine
           tar -xzf /tmp/engine.tar.gz -C /tmp/engine
           # Archive layout varies; find whisper-server and its sibling libs.
           SERVER=$(find /tmp/engine -type f -name whisper-server | head -1)
           test -n "$SERVER"
           cp -a "$(dirname "$SERVER")"/. "$DIST/engine/"
-          curl -fsSL \
+          curl -fsSL --retry 5 --retry-all-errors \
             "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q8_0.bin" \
             -o "$DIST/models/ggml-base.en-q8_0.bin"
           # App icon next to the binary for the AppImage. Use the venv —
@@ -621,8 +648,10 @@ jobs:
 
           # v1.9.6's binaries live on the build-numbered release b5907.
           $rel = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907"
+          # A 504 from either host is a passing thing, and used to fail the build.
+          $retry = @{ MaximumRetryCount = 5; RetryIntervalSec = 10 }
           Write-Host "Downloading whisper.cpp CPU engine..."
-          Invoke-WebRequest "$rel/whisper-blas-bin-x64.zip" -OutFile engine.zip
+          Invoke-WebRequest "$rel/whisper-blas-bin-x64.zip" -OutFile engine.zip @retry
           Expand-Archive engine.zip -DestinationPath engine-tmp -Force
           # The archive nests its binaries a directory deep.
           $src = Get-ChildItem engine-tmp -Recurse -Filter whisper-server.exe |
@@ -634,12 +663,13 @@ jobs:
           Write-Host "Downloading ggml-base.en-q8_0..."
           Invoke-WebRequest `
             "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q8_0.bin" `
-            -OutFile "$models/ggml-base.en-q8_0.bin"
+            -OutFile "$models/ggml-base.en-q8_0.bin" @retry
 
           "{0:N0}MB bundled" -f ((Get-ChildItem $dist -Recurse |
             Measure-Object Length -Sum).Sum / 1MB) | Write-Host
 
-      - name: Build the resident Vulkan speech worker
+      - name: Name the toolchain the speech workers are built with
+        id: toolchain
         shell: msys2 {0}
         run: |
           set -euo pipefail
@@ -650,8 +680,34 @@ jobs:
             mingw-w64-ucrt-x86_64-vulkan-loader \
             mingw-w64-ucrt-x86_64-shaderc \
             mingw-w64-ucrt-x86_64-spirv-headers
-          cmake -S native -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build native-build --target whisper-flow-worker -j 4
+          pacman -Q | grep -E 'ucrt-x86_64-(gcc|crt|headers|binutils|winpthreads|cmake|vulkan|shaderc|spirv|glslang)' |
+            sha256sum | cut -c1-16 | sed 's/^/id=/' >> "$(cygpath -u "$GITHUB_OUTPUT")"
+
+      - name: Reuse the speech workers when nothing they are made of changed
+        # Compiling them is most of this job, and they change a few times a
+        # year. Only the build is skipped: whichever way they arrive, both are
+        # run on real speech below. Change the flags in the build steps and
+        # the number in the key goes up with them.
+        id: workers
+        uses: actions/cache@v4
+        with:
+          key: workers-1-windows-${{ steps.toolchain.outputs.id }}-${{ hashFiles('native/CMakeLists.txt', 'native/worker.cpp', 'native/cohere/**') }}
+          path: |
+            native-build/whisper-flow-worker.exe
+            native-build/_deps/whisper-src/samples/jfk.wav
+            native-build/_deps/whisper-src/LICENSE
+            cohere-build/whisper-flow-cohere-worker.exe
+            cohere-build/_deps/transcribe-src/LICENSE
+            cohere-build/_deps/transcribe-src/THIRD-PARTY-LICENSES.md
+
+      - name: Build the resident Vulkan speech worker
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.workers.outputs.cache-hit }}" != true ]; then
+            cmake -S native -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+            cmake --build native-build --target whisper-flow-worker -j 4
+          fi
           target=packaging/windows/dist/whisper-flow/worker
           mkdir -p "$target"
           cp native-build/whisper-flow-worker.exe "$target/"
@@ -677,8 +733,10 @@ jobs:
         shell: msys2 {0}
         run: |
           set -euo pipefail
-          cmake -S native/cohere -B cohere-build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build cohere-build --target whisper-flow-cohere-worker -j 4
+          if [ "${{ steps.workers.outputs.cache-hit }}" != true ]; then
+            cmake -S native/cohere -B cohere-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+            cmake --build cohere-build --target whisper-flow-cohere-worker -j 4
+          fi
           target=packaging/windows/dist/whisper-flow/worker
           cp cohere-build/whisper-flow-cohere-worker.exe "$target/"
           cp cohere-build/_deps/transcribe-src/LICENSE "$target/transcribe.cpp-LICENSE.txt"
@@ -720,7 +778,7 @@ jobs:
             native-build/_deps/whisper-src/samples/jfk.wav --unicode-path --isolated-dlls
           # Parakeet runs in the same worker. Not bundled (669MB); fetched
           # here only to prove the shipped binary loads and decodes it.
-          curl -fsSL -o parakeet.bin \
+          curl -fsSL --retry 5 --retry-all-errors -o parakeet.bin \
             https://huggingface.co/ggml-org/parakeet-GGUF/resolve/main/ggml-parakeet-tdt-0.6b-v3-q8_0.bin
           python native/smoke.py \
             packaging/windows/dist/whisper-flow/worker/whisper-flow-worker.exe \
@@ -728,7 +786,7 @@ jobs:
             --parakeet --isolated-dlls
           # Cohere runs in its own worker. Neither model is bundled; the Nano
           # (528MB) proves the shipped binary loads and decodes the family.
-          curl -fsSL -o cohere-nano.bin \
+          curl -fsSL --retry 5 --retry-all-errors -o cohere-nano.bin \
             https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/main/cohere-transcribe-2.0-nano-Q8_0.gguf
           python native/smoke.py \
             packaging/windows/dist/whisper-flow/worker/whisper-flow-cohere-worker.exe \

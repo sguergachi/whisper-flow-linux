@@ -121,7 +121,7 @@ elif command -v appimagetool >/dev/null 2>&1; then
 else
     URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${AI_ARCH}.AppImage"
     echo "Downloading appimagetool…"
-    curl -fsSL -o "$TOOL" "$URL"
+    curl -fsSL --retry 5 --retry-all-errors -o "$TOOL" "$URL"
     chmod +x "$TOOL"
     if ! "$TOOL" --appimage-help >/dev/null 2>&1; then
         (cd "$WORKDIR" && "$TOOL" --appimage-extract >/dev/null)

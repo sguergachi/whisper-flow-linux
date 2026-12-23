@@ -265,13 +265,11 @@ class WhisperFlowDaemon:
         self._backend_warm_lock = threading.Lock()
         self._backend_model = None
         self._backend_engine = None
-        self._pressed_at = None
         self._setup_process = None
         # Built and standing by, versus on screen because someone asked. The
         # two need telling apart: a prewarmed window that dies before anyone
         # wants it is a line in the log, while one that dies after the click
         # is a user looking at a desktop where a window should be.
-        self._setup_waiting = False
         self._setup_shown = False
         self._setup_lock = threading.Lock()
         self._last_failure = None
@@ -490,10 +488,6 @@ class WhisperFlowDaemon:
                     # hotkey activity), harmless when healthy, and it heals
                     # the "every key opens a shortcut" state without input.
                     if not self.is_processing:
-                        try:
-                            self.hotkey_manager.sweep_input()
-                        except Exception as e:
-                            log(f"[DAEMON] input sweep failed: {e}")
                         # A plugged-in microphone that became the OS default
                         # is picked up here, while idle so no recording is
                         # ever yanked off its device mid-utterance.
@@ -546,49 +540,6 @@ class WhisperFlowDaemon:
         # "system busy"; a late release from the thread is a no-op.
         self._finish_processing(mode or "unknown")
 
-    def daemonize(self):
-        """Run as background process while preserving desktop session access.
-
-        POSIX only - this forks. Windows reaches the background through the
-        tray app being a GUI subsystem binary instead.
-        """
-        if sys.platform == "win32":
-            raise RuntimeError("daemonize() is POSIX-only; use run(foreground=True)")
-        log("[DAEMON] Starting daemonization process...")
-        # Simple approach: just fork once and redirect output
-        # This preserves all environment and session access
-
-        try:
-            pid = os.fork()
-            if pid > 0:
-                # Parent process exits
-                log("[DAEMON] Parent process exiting")
-                sys.exit(0)
-        except OSError:
-            log("[DAEMON] Fork failed")
-            sys.exit(1)
-
-        # We're now in the child process
-        # Don't change session, directory, or umask - preserve everything
-        log("[DAEMON] Child process continuing...")
-
-        # Only redirect output to avoid cluttering terminal
-        sys.stdout.flush()
-        sys.stderr.flush()
-
-        # Redirect to /dev/null but keep stderr for debugging if needed
-        with open("/dev/null") as f:
-            os.dup2(f.fileno(), sys.stdin.fileno())
-        with open("/dev/null", "a+") as f:
-            os.dup2(f.fileno(), sys.stdout.fileno())
-
-        # Write PID file
-        pid_file = _pid_file()
-        pid_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(pid_file, "w") as f:
-            f.write(str(os.getpid()))
-
-        log(f"[DAEMON] Daemonized with PID {os.getpid()}")
 
     def create_tray_icon(self) -> Image.Image:
         """The system tray icon: a microphone glyph."""
@@ -691,9 +642,6 @@ class WhisperFlowDaemon:
             # Emergency input resets must surface: a freed keyboard with no
             # explanation reads as the app flaking, and a repeatedly
             # failing listener needs a human to restart the app.
-            self.hotkey_manager.set_emergency_callback(
-                lambda reason: self.notify(
-                    f"Keyboard reset to release stuck keys ({reason})"))
 
             # Backend episodes (portal pending/bound/fallback) surface here
             # for one user-visible notification each; the manager itself
@@ -865,10 +813,6 @@ class WhisperFlowDaemon:
                 log(f"[DAEMON] System busy, dropping {mode} request")
                 # Do not leave the compositor holding Super/Alt: a later key
                 # would arrive as a shortcut (mission control, lock, logout).
-                try:
-                    self.hotkey_manager.sweep_input()
-                except Exception as e:
-                    log(f"[DAEMON] modifier sweep failed: {e}")
                 self.notify("Still working on the last one")
                 return
             # Queue the request
@@ -935,10 +879,6 @@ class WhisperFlowDaemon:
             # next keystroke is not read as a shortcut (mission control, lock,
             # logout). Best-effort and bounded inside the listener; never
             # blocks the finish path.
-            try:
-                self.hotkey_manager.sweep_input()
-            except Exception as e:
-                log(f"[DAEMON] modifier sweep failed: {e}")
             # Now there is a transcript, or a failure. Either way the waiting
             # is over and the overlay has said all it can.
             self._take_down_overlay()
@@ -1848,7 +1788,6 @@ class WhisperFlowDaemon:
         """
         with self._setup_lock:
             process, self._setup_process = self._setup_process, None
-            self._setup_waiting = False
             self._setup_shown = False
         if not process:
             return
@@ -1891,9 +1830,7 @@ class WhisperFlowDaemon:
             # coming, so drop it and let the caller build one.
             log(f"[DAEMON] the waiting settings window would not come up: {e}")
             self._setup_process = None
-            self._setup_waiting = False
             return False
-        self._setup_waiting = False
         self._setup_shown = True
         return True
 
@@ -1984,7 +1921,6 @@ class WhisperFlowDaemon:
             log(f"[DAEMON] could not open the setup window: {e}")
             self._setup_process = None
             return False
-        self._setup_waiting = resident
         self._setup_shown = not resident
         self._setup_started = time.time()
 
@@ -1998,7 +1934,6 @@ class WhisperFlowDaemon:
             log(f"[DAEMON] the setup window exited at once "
                 f"({process.returncode}); falling back")
             self._setup_process = None
-            self._setup_waiting = False
             return False
 
         threading.Thread(target=self._after_tool_window, args=(process,),
@@ -2091,7 +2026,6 @@ class WhisperFlowDaemon:
             if self._setup_process is process:
                 self._setup_process = None
             shown, self._setup_shown = self._setup_shown, False
-            self._setup_waiting = False
             lived = time.time() - getattr(self, "_setup_started", 0.0)
 
         # A window that dies after the 0.4s check above is invisible: the
@@ -2976,7 +2910,7 @@ Use 'whisper-flow stop' to exit daemon
         """Run in notification mode when tray is not available."""
         log("[DAEMON] Starting notification mode")
         print("🎤 WhisperFlow Daemon (CLI Mode)")
-        print("Hotkeys active. Press F1 for menu, or type commands:")
+        print("Hotkeys active. Type a command:")
         print("Commands: menu, status, test, exit, help")
 
         try:
@@ -3297,7 +3231,7 @@ Use 'whisper-flow stop' to exit daemon
                 else:
                     # Background mode: try tray, fallback to headless
                     log("[DAEMON] Running in background mode")
-                    if not self._start_tray(background=True):
+                    if not self._start_tray():
                         trace_stage("headless mode")
                         self.run_headless_mode()
 
@@ -3389,7 +3323,7 @@ Use 'whisper-flow stop' to exit daemon
         self.is_running = False
         log("[DAEMON] Cleanup complete")
 
-    def _start_tray(self, background: bool = False, retry_sleep=None) -> bool:
+    def _start_tray(self, retry_sleep=None) -> bool:
         """Create the tray icon and run it, retrying a slow desktop.
 
         At login this process can start before Explorer's notification area

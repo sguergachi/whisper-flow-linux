@@ -7,6 +7,8 @@ that varies in time spreads energy over more bins, so the sum of magnitudes
 rises while the power falls. Both made a working filter look broken.
 """
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -108,7 +110,10 @@ def test_music_like_carries_through_the_empty_profile():
 
 def test_the_room_gets_quieter_and_the_voice_does_not(recording):
     noisy, voiced, voice_only = recording
-    cleaned = denoise.clean(noisy, RATE, normalize=False)
+    plan = denoise.plan_filters(denoise.profile_signal(noisy, RATE),
+                                live=False, pass_index=1)
+    # Without the final gain, which would hide what the filters did.
+    cleaned = denoise.apply_plan(noisy, RATE, replace(plan, normalize=False))
 
     quiet_before, quiet_after = _rms(noisy, ~voiced), _rms(cleaned, ~voiced)
     assert quiet_after < quiet_before * 0.7, (
@@ -127,8 +132,9 @@ def test_the_room_gets_quieter_and_the_voice_does_not(recording):
 def test_stricter_gate_multiplier_quiets_pauses_more(recording):
     """Internal gate mult still works (used by unit paths, not a setting)."""
     noisy, voiced, _ = recording
-    mild = denoise.clean(noisy, RATE, gate_threshold=1.5, normalize=False)
-    strict = denoise.clean(noisy, RATE, gate_threshold=4.0, normalize=False)
+    filtered, _ = denoise.high_pass(noisy, RATE)
+    mild = denoise.gate(filtered, RATE, threshold=1.5)
+    strict = denoise.gate(filtered, RATE, threshold=4.0)
     quiet_mild = _rms(mild, ~voiced)
     quiet_strict = _rms(strict, ~voiced)
     assert quiet_strict <= quiet_mild * 1.05, (
@@ -184,11 +190,11 @@ def test_the_filter_runs_in_pieces_without_a_seam():
 
 def test_silence_and_emptiness_survive_it():
     """Nothing here may raise on the edge cases a real recording produces."""
-    assert denoise.clean(np.array([], dtype=np.int16), RATE).size == 0
+    assert denoise.enhance(np.array([], dtype=np.int16), RATE).size == 0
     silence = np.zeros(RATE, dtype=np.int16)
-    assert denoise.clean(silence, RATE).size == silence.size
+    assert denoise.enhance(silence, RATE).size == silence.size
     tiny = np.array([5, -5, 5], dtype=np.int16)
-    assert denoise.clean(tiny, RATE).size == tiny.size
+    assert denoise.enhance(tiny, RATE).size == tiny.size
 
 
 def test_the_shortened_kernel_still_is_the_filter():
@@ -346,8 +352,8 @@ def test_clean_with_spectral_still_preserves_speech(recording):
     # Untrimmed pre-roll for the noise profile.
     filtered, _ = denoise.high_pass(noisy, RATE)
     ref = filtered[:int(RATE * denoise.PRE_ROLL_MS / 1000)]
-    cleaned = denoise.clean(
-        noisy, RATE, spectral=True, normalize=False, noise_ref=ref)
+    cleaned = denoise.gate(
+        denoise.spectral_subtract(filtered, RATE, noise_ref=ref), RATE)
     spoken = _rms(voice_only, voiced)
     heard = _rms(cleaned, voiced)
     assert heard > 0.5 * spoken, (
@@ -494,12 +500,9 @@ def test_cafe_whisper_rescue_lifts_speech_band():
     filtered, _ = denoise.high_pass(noisy, RATE)
     floor = denoise.measure_floor(filtered, RATE)
 
-    ordinary = denoise.clean(
-        noisy, RATE, gate_threshold=2.2, normalize=True,
-        floor=floor, whisper_rescue=False)
-    rescued = denoise.clean(
-        noisy, RATE, gate_threshold=2.2, normalize=True,
-        floor=floor, whisper_rescue=True)
+    ordinary = denoise.enhance(
+        noisy, RATE, floor=floor, live=True, force_rescue=False)
+    rescued = denoise.enhance(noisy, RATE, floor=floor, force_rescue=True)
 
     # Whisper formants sit ~500–2500 Hz; bass music is lower.
     def mid_over_bass(x):

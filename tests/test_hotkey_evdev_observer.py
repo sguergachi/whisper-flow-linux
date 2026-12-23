@@ -326,7 +326,6 @@ def test_hotkey_callbacks_need_no_proxy_or_forwarded_events():
         "transcribe", "cmd+alt",
         lambda: fired.append("press"),
         lambda: fired.append("release"),
-        release_modifiers=True,
     )
 
     observer._handle_key(FakeEvent(ecodes.KEY_LEFTMETA, 1))
@@ -529,7 +528,6 @@ def test_manager_selects_the_fail_open_observer(monkeypatch):
             built.append(self)
             self.registered = []
             self.escape_callback = None
-            self.on_emergency = None
 
         def register_hotkey(self, *args, **kwargs):
             self.registered.append((args, kwargs))
@@ -553,7 +551,7 @@ def test_manager_selects_the_fail_open_observer(monkeypatch):
     manager._start_evdev()
 
     assert manager._evdev_listener is built[0]
-    assert built[0].registered[0][1]["release_modifiers"] is False
+    assert built[0].registered[0][0][0] == "transcribe"
 
 
 def test_a_lone_meta_tap_fires_and_meta_e_does_not():

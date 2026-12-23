@@ -576,7 +576,7 @@ def _gobject_pointer(obj) -> int:
 class HudWindow(Gtk.Window):
     """The pill itself."""
 
-    def __init__(self, level_file: str, monitor_hint: str | None, on_quit=None,
+    def __init__(self, level_file: str, monitor_hint: str | None,
                  resident: bool = False):
         super().__init__()
         self._level_wake = threading.Event()
@@ -606,10 +606,6 @@ class HudWindow(Gtk.Window):
         self._levels_done = None
         # The blurred picture of whatever is behind the pill, and its size.
         # Windows only: on Wayland the compositor supplies the real thing.
-        # Gtk.Window.close() only emits close-request; on a layer-shell surface
-        # that does not end the main loop, so the process would linger with the
-        # pill still on screen. Always tear down through this instead.
-        self._on_quit = on_quit
         self._quitting = False
         # Recording is over, the transcript is not back yet. The pill stays
         # up and says so, instead of disappearing into a silence the user
@@ -3451,7 +3447,7 @@ def main() -> int:
         return 1
 
     loop = GLib.MainLoop()
-    win = HudWindow(level_file, monitor, on_quit=loop.quit, resident=resident)
+    win = HudWindow(level_file, monitor, resident=resident)
     win.connect("close-request", lambda *_: (win.quit(), False)[1])
     if resident:
         # Realize now so the window, its HWND and its styling all exist

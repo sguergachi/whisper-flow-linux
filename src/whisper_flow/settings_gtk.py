@@ -667,7 +667,7 @@ def _gdk_key_to_hotkey_part(keyval: int, state: int = 0) -> str | None:
 
     Returns None for keys that cannot be part of a binding (unknown, pure
     dead keys, etc.). Modifiers and a-z / 0-9 / F-keys / a few named keys
-    match what hotkey_evdev and hotkey_win parse.
+    match what the listeners parse.
 
     `state` is the GDK modifier mask from the same event. It decides what
     the layout-switch keysyms stand for: see _GROUP_SWITCH_KEYSYMS.
@@ -834,10 +834,6 @@ def _gobject_pointer(obj) -> int:
 # The predicate lives in audio.py so capture and the dropdown agree.
 
 
-def _host_api_supported(api: str) -> bool:
-    """Whether this PortAudio host API is safe to offer for capture."""
-    from .audio import host_api_supported
-    return host_api_supported(api)
 
 
 def _enumerate_mics() -> tuple[list[tuple[int, str]], str]:
@@ -2369,7 +2365,6 @@ class SettingsWindow(Adw.ApplicationWindow):
     # restart into it. One click checks and, if there is something newer,
     # downloads it - nobody checks for an update they do not want.
 
-    _UPDATE_STATES = ("check", "working", "progress", "install")
 
     def _build_update_row(self) -> Adw.ActionRow:
         row = Adw.ActionRow(title="Updates")
@@ -2972,7 +2967,6 @@ class SettingsWindow(Adw.ApplicationWindow):
             f"{tip}\nEngine: {summary}"
             + (", installed for all users" if shared else ""))
         box.append(label)
-        self._engine_label = label
 
         self._engine_button = None
         if self.backend.needs_gpu_upgrade():
@@ -4235,27 +4229,7 @@ class SettingsWindow(Adw.ApplicationWindow):
             self._show_download_progress(fraction, stage)
         return False
 
-    def _apply_progress(self, fraction: float):
-        self._show_download_progress(fraction)
 
-    def _open_config_folder(self):
-        """Open the config dir without blocking the UI on a hung file manager."""
-        path = str(self.config.config_dir)
-
-        def work():
-            try:
-                if sys.platform == "win32":
-                    os.startfile(path)  # type: ignore[attr-defined]
-                else:
-                    subprocess.Popen(
-                        ["xdg-open", path],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-            except Exception:
-                GLib.idle_add(self._toast, f"Config folder: {path}")
-
-        _run_in_background("open-config", work)
 
     # ------------------------------------------------------------------ blur
     def _frost(self):

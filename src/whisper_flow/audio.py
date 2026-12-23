@@ -781,7 +781,6 @@ class AudioRecorder:
         # dictation, stay on the rescue path for the rest of the utterance
         # (and the final pass re-checks the full clip retroactively).
         self._rescue_latched = False
-        self._latched_floor: float | None = None
         if pyaudio is None:
             log("[AUDIO] pyaudio is not installed; recording is unavailable")
             return
@@ -1787,7 +1786,7 @@ class AudioRecorder:
             return chunk
         return max(1, int(round(chunk * capture_rate / self.config.sample_rate)))
 
-    def _read_audio_with_timeout(self, stream, chunk, timeout=0.1):
+    def _read_audio_with_timeout(self, stream, chunk):
         """Read one chunk, at whisper's rate whatever the device runs at.
 
         The conversion belongs here so that everything downstream - the
@@ -2435,8 +2434,6 @@ class AudioRecorder:
     def _reset_snr_latch(self) -> None:
         """Clear mid-dictation rescue state at the start of each recording."""
         self._rescue_latched = False
-        self._latched_floor = None
-        self._live_prepare_light_logged = False
         self._whisper_trim_noted = False
         self._echo_tally = [0, 0.0, 0.0]
         self._last_read_at = None

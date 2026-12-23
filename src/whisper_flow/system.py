@@ -858,53 +858,10 @@ class SystemManager:
         except subprocess.TimeoutExpired:
             return True             # alive and holding the selection
 
-    def get_highlighted_text(self) -> str | None:
-        """Get currently highlighted/selected text.
-
-        Returns:
-            Highlighted text or None if unable to get
-
-        """
-        try:
-            if self._is_wayland() and shutil.which("wl-paste"):
-                result = subprocess.run(
-                    ["wl-paste", "--primary"],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
-                if result.returncode == 0 and result.stdout.strip():
-                    return result.stdout.strip()
-
-            if shutil.which("xclip"):
-                result = subprocess.run(
-                    ["xclip", "-selection", "primary", "-o"],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
-                if result.returncode == 0 and result.stdout.strip():
-                    return result.stdout.strip()
-
-            if shutil.which("xsel"):
-                result = subprocess.run(
-                    ["xsel", "--primary", "--output"],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
-                if result.returncode == 0 and result.stdout.strip():
-                    return result.stdout.strip()
-
-            return None
-        except Exception:
-            return None
 
     def _is_wayland(self) -> bool:
         return self._wayland or self._xdg_session == "wayland"
 
-    def _release_modifiers_windows(self) -> None:
-        system_win.release_modifiers()
 
     def _release_modifiers(self) -> None:
         """Tell the compositor no modifiers are held, before injecting text.

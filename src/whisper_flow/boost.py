@@ -158,8 +158,7 @@ def boost_wav(path: str, out_path: str) -> float | None:
 
 def rescue_wav(path: str, out_path: str,
                noise_ref_path: str | None = None,
-               floor: float | None = None,
-               gate_threshold: float | None = None) -> float | None:
+               floor: float | None = None) -> float | None:
     """Café/whisper rescue: speech-band clean + speech-energy normalise.
 
     Used when a blank transcript came back and simple peak boost either
@@ -205,7 +204,6 @@ def rescue_wav(path: str, out_path: str,
             samples, rate,
             floor=floor,
             noise_ref=noise_ref,
-            gate_threshold=gate_threshold,
         )
         peak_after = peak_of(rescued)
         # Report speech lift relative to input peak (can be <1 if we cut bass).

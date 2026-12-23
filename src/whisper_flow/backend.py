@@ -604,6 +604,37 @@ def usable_cores() -> int:
     return max(2, min(8, min(_physical_cores(logical), logical)))
 
 
+def _windows_memory_gb() -> tuple[float, float]:
+    """(installed, available) memory in GB; zeros off Windows or on failure."""
+    if sys.platform != "win32":
+        return 0.0, 0.0
+    try:
+        import ctypes
+        import ctypes.wintypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.wintypes.DWORD),
+                ("dwMemoryLoad", ctypes.wintypes.DWORD),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = Status()
+        status.dwLength = ctypes.sizeof(Status)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            gb = 1024 ** 3
+            return status.ullTotalPhys / gb, status.ullAvailPhys / gb
+    except Exception:
+        pass
+    return 0.0, 0.0
+
+
 def total_ram_gb() -> float:
     """Roughly how much memory this machine has, or 0.0 if it will not say."""
     try:
@@ -612,31 +643,7 @@ def total_ram_gb() -> float:
             return pages * os.sysconf("SC_PAGE_SIZE") / (1024 ** 3)
     except (OSError, ValueError, AttributeError):
         pass
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            import ctypes.wintypes
-
-            class Status(ctypes.Structure):
-                _fields_ = [
-                    ("dwLength", ctypes.wintypes.DWORD),
-                    ("dwMemoryLoad", ctypes.wintypes.DWORD),
-                    ("ullTotalPhys", ctypes.c_ulonglong),
-                    ("ullAvailPhys", ctypes.c_ulonglong),
-                    ("ullTotalPageFile", ctypes.c_ulonglong),
-                    ("ullAvailPageFile", ctypes.c_ulonglong),
-                    ("ullTotalVirtual", ctypes.c_ulonglong),
-                    ("ullAvailVirtual", ctypes.c_ulonglong),
-                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-                ]
-
-            status = Status()
-            status.dwLength = ctypes.sizeof(Status)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-                return status.ullTotalPhys / (1024 ** 3)
-        except Exception:
-            pass
-    return 0.0
+    return _windows_memory_gb()[0]
 
 
 def machine_facts() -> str:
@@ -652,32 +659,7 @@ def machine_facts() -> str:
     drv = (_driver_version
            or os.environ.get(DRIVER_VERSION_ENV, "").strip()
            or "none")
-    ram = avail = 0.0
-    try:
-        ram = total_ram_gb()
-        if sys.platform == "win32":
-            import ctypes
-            import ctypes.wintypes
-
-            class _S(ctypes.Structure):
-                _fields_ = [
-                    ("dwLength", ctypes.wintypes.DWORD),
-                    ("dwMemoryLoad", ctypes.wintypes.DWORD),
-                    ("ullTotalPhys", ctypes.c_ulonglong),
-                    ("ullAvailPhys", ctypes.c_ulonglong),
-                    ("ullTotalPageFile", ctypes.c_ulonglong),
-                    ("ullAvailPageFile", ctypes.c_ulonglong),
-                    ("ullTotalVirtual", ctypes.c_ulonglong),
-                    ("ullAvailVirtual", ctypes.c_ulonglong),
-                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-                ]
-
-            st = _S()
-            st.dwLength = ctypes.sizeof(_S)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
-                avail = st.ullAvailPhys / (1024 ** 3)
-    except Exception:
-        pass
+    ram, avail = total_ram_gb(), _windows_memory_gb()[1]
     return (f"cpu={cpu} ram_total={ram:.1f}GB ram_avail={avail:.1f}GB "
             f"nvidia_drv={drv}")
 
@@ -722,31 +704,7 @@ def available_ram_gb() -> float:
                     return int(line.split()[1]) / (1024 ** 2)
     except (OSError, ValueError):
         pass
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            import ctypes.wintypes
-
-            class Status(ctypes.Structure):
-                _fields_ = [
-                    ("dwLength", ctypes.wintypes.DWORD),
-                    ("dwMemoryLoad", ctypes.wintypes.DWORD),
-                    ("ullTotalPhys", ctypes.c_ulonglong),
-                    ("ullAvailPhys", ctypes.c_ulonglong),
-                    ("ullTotalPageFile", ctypes.c_ulonglong),
-                    ("ullAvailPageFile", ctypes.c_ulonglong),
-                    ("ullTotalVirtual", ctypes.c_ulonglong),
-                    ("ullAvailVirtual", ctypes.c_ulonglong),
-                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-                ]
-
-            status = Status()
-            status.dwLength = ctypes.sizeof(Status)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-                return status.ullAvailPhys / (1024 ** 3)
-        except Exception:
-            pass
-    return 0.0
+    return _windows_memory_gb()[1]
 
 
 def _fits_now(model: str, available_gb: float) -> bool:
@@ -1579,7 +1537,6 @@ class LocalBackend:
         # minute; the reinstall below resets the count.
         self._crash_count = 0
         self._crash_engine: str | None = None
-        self._last_healthy_at = 0.0
         # Identity of the engine file installed by the last reinstall, and
         # whether the plain-build fallback already ran. Crashes that survive
         # a fresh download implicate the BLAS path itself, not the bytes.
@@ -1881,14 +1838,6 @@ class LocalBackend:
             pass
         return usable_cores()
 
-    def note_healthy(self) -> None:
-        """Call when the server has stayed up long enough to trust the bytes."""
-        try:
-            self._crash_count = 0
-            self._crash_engine = None
-            self._last_healthy_at = time.monotonic()
-        except Exception:
-            pass
 
     def _reinstall_cpu_engine(self) -> bool:
         """Delete the suspect CPU engine and fetch a pristine copy.
@@ -2361,12 +2310,9 @@ class LocalBackend:
             pass
 
     # ------------------------------------------------------------- install
-    def install(self, model: str | None = None, force_download: bool = False,
+    def install(self, model: str | None = None,
                 progress=None, cancel_event=None) -> bool:
         """Fetch the engine and model into the user's data directory.
-
-        `force_download` ignores anything bundled, which is how the GPU
-        upgrade replaces the shipped CPU engine.
 
         `progress` is called with (stage, fraction) as bytes arrive, so a
         setup window can draw a bar. Without it the only feedback is the
@@ -2384,13 +2330,12 @@ class LocalBackend:
         lock_path = _acquire_install_lock(self.config.config_dir,
                                           cancel_event=cancel_event)
         try:
-            return self._install_locked(model, force_download, progress,
-                                        cancel_event, lock_path)
+            return self._install_locked(model, progress, cancel_event,
+                                        lock_path)
         finally:
             _release_install_lock(lock_path)
 
     def _install_locked(self, model: str | None = None,
-                        force_download: bool = False,
                         progress=None, cancel_event=None,
                         lock_path=None) -> bool:
         """install() with the cross-process download mutex already held."""
@@ -2402,12 +2347,7 @@ class LocalBackend:
 
         wanted = self.installed_engine() if self.resident_available() else wanted_engine(accelerator)
         downloaded_model = _model_dir(self.config.config_dir) / f"{model}.bin"
-        # The engine this machine wants does not always live in the flat
-        # runtime directory: on Linux the source-built CUDA engine has its
-        # own directory, because it cannot sit beside the CPU build without
-        # the two clobbering each other whenever either is refreshed.
-        engine_exe = self._engine_exe(wanted)
-        have_exe = engine_exe.exists() if force_download else self.server_exe.exists()
+        have_exe = self.server_exe.exists()
         # An engine built for the wrong thing is not an engine we have.
         #
         # This is the whole of the bug that made a GPU machine slower than a
@@ -2425,8 +2365,7 @@ class LocalBackend:
                 f"not the {wanted} one this machine wants; fetching it")
             have_exe = False
 
-        have_model = (downloaded_model.exists() if force_download
-                      else self.model_path(model).exists())
+        have_model = self.model_path(model).exists()
 
         try:
             if not have_exe:

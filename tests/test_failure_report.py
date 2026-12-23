@@ -179,7 +179,6 @@ def test_the_label_shows_after_the_pill_and_before_the_next_dictation(daemon):
     daemon.is_processing = True
     daemon.request_queue = queue_module.Queue()
     daemon._update_apply_deferred = False
-    daemon.hotkey_manager.sweep_input = Mock()
     daemon._take_down_overlay = Mock(side_effect=lambda: order.append("down"))
     daemon.hud.toast = Mock(side_effect=lambda text: order.append(text))
     daemon._process_next_in_queue = Mock(

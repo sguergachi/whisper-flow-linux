@@ -415,8 +415,8 @@ _pending_lock = threading.Lock()
 _pending: threading.Thread | None = None
 
 
-def save_capture_in_background(config_dir: Path, **kwargs) -> None:
-    """save_capture on a thread of its own. Captures still land in order."""
+def _queue(work) -> None:
+    """Run `work` on a thread of its own, after everything queued before it."""
     global _pending
     with _pending_lock:
         previous = _pending
@@ -424,12 +424,17 @@ def save_capture_in_background(config_dir: Path, **kwargs) -> None:
         def run():
             if previous is not None:
                 previous.join(CAPTURE_WAIT_S)
-            save_capture(config_dir, **kwargs)
+            work()
 
         thread = threading.Thread(target=run, daemon=True,
                                   name="whisper-flow-audio-debug")
         _pending = thread
         thread.start()
+
+
+def save_capture_in_background(config_dir: Path, **kwargs) -> None:
+    """save_capture on a thread of its own. Captures still land in order."""
+    _queue(lambda: save_capture(config_dir, **kwargs))
 
 
 def finalize_capture_in_background(config_dir: Path, **kwargs) -> None:
@@ -440,22 +445,13 @@ def finalize_capture_in_background(config_dir: Path, **kwargs) -> None:
     time between letting go of the key and the words appearing. Queued
     behind the save it reports on, and ahead of the next one, as saves are.
     """
-    global _pending
-    with _pending_lock:
-        previous = _pending
+    def work():
+        try:
+            finalize_capture(config_dir, **kwargs)
+        except Exception as e:
+            log(f"[AUDIO-DEBUG] finalize skipped: {e}")
 
-        def run():
-            if previous is not None:
-                previous.join(CAPTURE_WAIT_S)
-            try:
-                finalize_capture(config_dir, **kwargs)
-            except Exception as e:
-                log(f"[AUDIO-DEBUG] finalize skipped: {e}")
-
-        thread = threading.Thread(target=run, daemon=True,
-                                  name="whisper-flow-audio-debug")
-        _pending = thread
-        thread.start()
+    _queue(work)
 
 
 def wait_for_capture(timeout: float = CAPTURE_WAIT_S) -> None:
@@ -472,7 +468,6 @@ def finalize_capture(
     transcript: str | None,
     boost_gain: float | None = None,
     boost_transcript: str | None = None,
-    boosted_wav: bytes | np.ndarray | None = None,
     rate: int = 16000,
     keep_sample: bool = False,
     retain: bool = True,
@@ -499,24 +494,9 @@ def finalize_capture(
         meta["boost_transcript"] = boost_transcript
 
         if not retain:
-            if boosted_wav is not None:
-                data = (boosted_wav.astype(np.int16)
-                        if isinstance(boosted_wav, np.ndarray)
-                        else np.frombuffer(boosted_wav, dtype=np.int16))
-                if data.size:
-                    meta["boosted"] = analyze(data, rate)
             _remember_report(meta)
             shutil.rmtree(dest, ignore_errors=True)
             return None
-
-        if boosted_wav is not None:
-            if isinstance(boosted_wav, np.ndarray):
-                data = boosted_wav.astype(np.int16)
-            else:
-                data = np.frombuffer(boosted_wav, dtype=np.int16)
-            if data.size:
-                _write_wav(dest / "boosted.wav", data, rate)
-                meta["boosted"] = analyze(data, rate)
 
         report = format_report(meta)
         (dest / "report.txt").write_text(report, encoding="utf-8")

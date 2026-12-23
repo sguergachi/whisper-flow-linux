@@ -41,9 +41,7 @@ DBUS_PATH = "/org/freedesktop/DBus"
 DBUS_IFACE = "org.freedesktop.DBus"
 
 RESPONSE_SUCCESS = 0
-RESPONSE_CANCELLED = 1
 
-CREATE_TIMEOUT_S = 10.0
 BIND_TIMEOUT_S = 300.0
 PENDING_NOTICE_S = 4.0
 
@@ -411,15 +409,13 @@ class PortalHotkeyListener:
         self._bind_timeout = bind_timeout
         self._lock = threading.Lock()
         self.escape_callback = None
-        self.on_emergency = None
         # Compositor-consumed shortcuts never reach applications: injection
         # needs no modifier cleanup and no Alt-menu repair afterwards.
         self.shortcuts_consumed = True
 
     # -- registration --------------------------------------------------------
     def register_hotkey(self, name, key_string, callback_press,
-                        callback_release=None, release_modifiers=False):
-        del release_modifiers
+                        callback_release=None):
         trigger = config_to_trigger(key_string)
         self._bindings[name] = (trigger, callback_press, callback_release)
 
@@ -499,12 +495,6 @@ class PortalHotkeyListener:
 
     def pump_age_seconds(self):
         return None
-
-    def sweep_unheld_modifiers(self) -> int:
-        return 0
-
-    def maybe_sweep_unheld_modifiers(self) -> int:
-        return 0
 
     def status_snapshot(self) -> dict:
         return {

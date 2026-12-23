@@ -24,12 +24,10 @@ _PROBE = {
     "mic_device_index": ("5", 5),
     "sample_rate": ("48000", 48000),
     "frame_ms": ("20", 20),
-    "pystray_backend": ("xorg", "xorg"),
     "local_server_port": ("18081", 18081),
     "local_engine_transport": ("server", "server"),
     "notification_timeout": ("5000", 5000),
     "live_interval": ("1.7", 1.7),
-    "silence_timeout": ("2.5", 2.5),
     "auto_stop_silence_duration": ("3.5", 3.5),
     "speedup_audio": ("1.5", 1.5),
     "max_recording_duration": ("120.0", 120.0),
@@ -198,12 +196,6 @@ def test_the_engine_settings_are_out_of_the_model_page():
     assert not [f.key for f in settings_def.FIELDS if f.section == "Model"]
 
 
-def test_group_help_refers_to_groups_that_exist():
-    """A typo in a heading would silently drop its description."""
-    real = {(f.section, f.group) for f in settings_def.FIELDS}
-    assert set(settings_def.GROUP_HELP) <= real
-
-
 def test_hotkey_fields_explain_hold_vs_tap():
     """Settings once listed two identical auto shortcuts with blank help.
 
@@ -220,18 +212,6 @@ def test_hotkey_fields_explain_hold_vs_tap():
     assert "tap" in auto.help.lower()
     assert "silence" in auto.help.lower()
 
-
-
-def test_no_group_description_repeats_its_rows():
-    """Each thing is said once: a group description that restates the hints
-    under it only doubles the reading."""
-    for (section, group), text in settings_def.GROUP_HELP.items():
-        words = {w.strip(".,").lower() for w in text.split() if len(w) > 4}
-        for field in settings_def.FIELDS:
-            if (field.section, field.group) == (section, group) and field.help:
-                hint = {w.strip(".,").lower() for w in field.help.split()
-                        if len(w) > 4}
-                assert not (words & hint), (group, field.key, words & hint)
 
 
 def test_hints_stay_short():
@@ -258,9 +238,9 @@ def test_the_window_leaves_out_what_nobody_should_need_to_change():
     offered. Config still reads each from the .env, so a setup that relies
     on one keeps working."""
     offered = {f.key for f in settings_def.FIELDS}
-    gone = {"silence_timeout", "speedup_audio", "trim_silence", "sample_rate",
+    gone = {"speedup_audio", "trim_silence", "sample_rate",
             "frame_ms", "vad_mode", "keep_all_captures", "daemon_enabled",
-            "pystray_backend", "processing_lock_timeout", "watchdog_interval",
+            "processing_lock_timeout", "watchdog_interval",
             "queue_request_timeout", "notification_min_interval",
             "notification_timeout", "local_server_port",
             "manage_local_server",

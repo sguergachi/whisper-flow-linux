@@ -69,14 +69,12 @@ class EvdevHotkeyObserver:
         self._discovery_total = 0
         self._discovery_skips: list[str] = []
         self.escape_callback = None
-        self.on_emergency = None
 
     def register_hotkey(self, name, key_string, callback_press,
-                        callback_release=None, release_modifiers=False,
+                        callback_release=None,
                         tap=False):
         # Retained for interface compatibility only. Observer mode never
         # synthesises input in either direction.
-        del release_modifiers
         if tap:
             from .hotkey_tap import LoneTap
             self._taps[name] = (LoneTap(self._parse_key_string(key_string)),
@@ -402,12 +400,6 @@ class EvdevHotkeyObserver:
         if not self._last_pump_at:
             return None
         return time.monotonic() - self._last_pump_at
-
-    def sweep_unheld_modifiers(self) -> int:
-        return 0
-
-    def maybe_sweep_unheld_modifiers(self) -> int:
-        return 0
 
     def status_snapshot(self) -> dict:
         age = self.pump_age_seconds()

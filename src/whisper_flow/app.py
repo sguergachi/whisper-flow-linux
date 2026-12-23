@@ -1,6 +1,7 @@
 """Main application class for whisper-flow."""
 
 import os
+import wave
 from pathlib import Path
 
 from . import audio_debug
@@ -39,6 +40,37 @@ MUSIC_STEER_PROMPT = (
 # however it ends. One boosted pass is the retry that recovers quiet
 # speech; the later escalations are for clips measured in seconds.
 LONG_CLIP_SECONDS = 120.0
+
+
+def _discard(path) -> None:
+    """Remove a retry's temporary file, if it was ever made."""
+    try:
+        Path(path).unlink()
+    except OSError:
+        pass
+
+
+def _read_pcm(path):
+    """(samples, rate) of a 16-bit WAV."""
+    import numpy as np
+    with wave.open(str(path), "rb") as wf:
+        return (np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16),
+                wf.getframerate())
+
+
+def _room_floor(path):
+    """The room's level in a whole capture, or None if it cannot be told.
+
+    Measured on the full capture, not the trimmed one: someone who speaks the
+    moment the pill shows leaves speech where the quiet lead-in should be.
+    """
+    from . import denoise as denoise_mod
+    try:
+        pcm, rate = _read_pcm(path)
+        high_passed, _ = denoise_mod.high_pass(pcm, rate)
+        return denoise_mod.measure_floor(high_passed, rate)
+    except Exception:
+        return None
 
 
 class WhisperFlow:
@@ -144,10 +176,7 @@ class WhisperFlow:
                 log(f"[BOOST] still nothing after {gain:.0f}x")
                 self._copy_debug_wav(louder, "boosted.wav")
             finally:
-                try:
-                    Path(louder).unlink()
-                except Exception:
-                    pass
+                _discard(louder)
 
         rescued_text = self._retry_cafe_rescue(audio_file)
         if rescued_text:
@@ -182,15 +211,13 @@ class WhisperFlow:
         if config is None:
             return None
         try:
-            import wave as _wave
-
             last = self._fresh_last_dir(audio_file)
             source = last / "raw_untrimmed.wav"
             if not source.is_file():
                 source = last / "raw_trimmed.wav"
             if not source.is_file():
                 source = Path(audio_file)
-            with _wave.open(str(source), "rb") as wf:
+            with wave.open(str(source), "rb") as wf:
                 rate = wf.getframerate()
                 channels = wf.getnchannels()
                 width = wf.getsampwidth()
@@ -211,7 +238,7 @@ class WhisperFlow:
             clean = samples[start:]
 
             clean_path = f"{audio_file}.clean.wav"
-            with _wave.open(clean_path, "wb") as wf:
+            with wave.open(clean_path, "wb") as wf:
                 wf.setnchannels(channels)
                 wf.setsampwidth(width)
                 wf.setframerate(rate)
@@ -231,14 +258,8 @@ class WhisperFlow:
                 log(f"[BOOST] still nothing after {gain:.0f}x on the raw capture")
                 return None
             finally:
-                try:
-                    Path(clean_path).unlink()
-                except Exception:
-                    pass
-                try:
-                    Path(louder).unlink()
-                except Exception:
-                    pass
+                _discard(clean_path)
+                _discard(louder)
         except Exception as e:
             log(f"[BOOST] raw retry failed: {e}")
             return None
@@ -256,27 +277,16 @@ class WhisperFlow:
         if not bool(getattr(config, "smart_voice_amplification", True)):
             return None
         try:
-            import numpy as np
-            import wave as _wave
             from . import denoise as denoise_mod
 
-            last = self._fresh_last_dir(audio_file)
-            source = last / "raw_trimmed.wav"
-            if not source.is_file():
-                source = Path(audio_file)
-            untrimmed = last / "raw_untrimmed.wav"
-            with _wave.open(str(source), "rb") as wf:
-                rate = wf.getframerate()
-                pcm = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16)
+            source, untrimmed = self._retry_sources(audio_file)
+            pcm, rate = _read_pcm(source)
             if pcm.size == 0:
                 return None
             floor = None
             noise_ref = None
             try:
-                raw_path = untrimmed if untrimmed.is_file() else source
-                with _wave.open(str(raw_path), "rb") as wf:
-                    raw = np.frombuffer(wf.readframes(wf.getnframes()),
-                                        dtype=np.int16)
+                raw, _ = _read_pcm(untrimmed or source)
                 hp, _ = denoise_mod.high_pass(raw, rate)
                 floor = denoise_mod.measure_floor(hp, rate)
                 noise_ref = denoise_mod.noise_reference(hp, rate, floor=floor)
@@ -287,7 +297,7 @@ class WhisperFlow:
                 floor=floor, noise_ref=noise_ref,
             )
             out = f"{audio_file}.whisper.wav"
-            with _wave.open(out, "wb") as wf:
+            with wave.open(out, "wb") as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
                 wf.setframerate(rate)
@@ -299,10 +309,7 @@ class WhisperFlow:
                     log(f"[VOICE] whisper-lift recovered {len(text)} chars")
                 return text
             finally:
-                try:
-                    Path(out).unlink()
-                except Exception:
-                    pass
+                _discard(out)
         except Exception as e:
             log(f"[VOICE] whisper-lift retry failed: {e}")
             return None
@@ -323,10 +330,8 @@ class WhisperFlow:
         last = audio_debug.last_dir(self.config.config_dir)
         stale = last / "__not-this-recording__"
         try:
-            import wave as _wave
-
             def pcm(path):
-                with _wave.open(str(path), "rb") as wf:
+                with wave.open(str(path), "rb") as wf:
                     return wf.getparams()[:3], wf.readframes(wf.getnframes())
 
             if pcm(last / "sent.wav") == pcm(audio_file):
@@ -334,6 +339,18 @@ class WhisperFlow:
         except Exception:
             pass
         return stale
+
+    def _retry_sources(self, audio_file: str) -> tuple[Path, Path | None]:
+        """(what to clean up again, the whole capture) for a retry.
+
+        The first is voice and room with no gate applied yet, or the file
+        Whisper already rejected. The second is None when it was not kept.
+        """
+        last = self._fresh_last_dir(audio_file)
+        source = last / "raw_trimmed.wav"
+        untrimmed = last / "raw_untrimmed.wav"
+        return (source if source.is_file() else Path(audio_file),
+                untrimmed if untrimmed.is_file() else None)
 
     def _copy_debug_wav(self, src: str, name: str) -> None:
         try:
@@ -353,35 +370,14 @@ class WhisperFlow:
         if not bool(getattr(config, "smart_voice_amplification", True)):
             return None
         try:
-            last = self._fresh_last_dir(audio_file)
-            # Prefer raw_trimmed (voice + room, no prior gate). Fall back to
-            # the file Whisper already rejected.
-            source = last / "raw_trimmed.wav"
-            if not source.is_file():
-                source = Path(audio_file)
-            untrimmed = last / "raw_untrimmed.wav"
+            source, untrimmed = self._retry_sources(audio_file)
             out = f"{audio_file}.rescue.wav"
-            # Recompute adaptive floor on the full capture (speak-at-HUD:
-            # meta pre-roll floor may have been speech). Second pass is the
-            # retroactive correction when live never latched in time.
-            floor = None
-            try:
-                import numpy as np
-                from . import denoise as denoise_mod
-                import wave as _wave
-                with _wave.open(str(
-                        untrimmed if untrimmed.is_file() else source),
-                        "rb") as wf:
-                    pcm = np.frombuffer(
-                        wf.readframes(wf.getnframes()), dtype=np.int16)
-                    rate = wf.getframerate()
-                hp, _ = denoise_mod.high_pass(pcm, rate)
-                floor = denoise_mod.measure_floor(hp, rate)
-            except Exception:
-                pass
+            # Second pass is the retroactive correction when live never
+            # latched in time.
+            floor = _room_floor(untrimmed or source)
             gain = rescue_wav(
                 str(source), out,
-                noise_ref_path=str(untrimmed) if untrimmed.is_file() else None,
+                noise_ref_path=str(untrimmed) if untrimmed else None,
                 floor=float(floor) if floor else None,
             )
             if not gain:
@@ -396,10 +392,7 @@ class WhisperFlow:
                     log("[RESCUE] still nothing after speech-band path")
                 return text
             finally:
-                try:
-                    Path(out).unlink()
-                except Exception:
-                    pass
+                _discard(out)
         except Exception as e:
             log(f"[RESCUE] retry failed: {e}")
             return None
@@ -437,19 +430,10 @@ class WhisperFlow:
         if duration <= 0 or len(first_text) / duration >= MUSIC_STEER_MAX_CHARS_PER_SEC:
             return None
         try:
-            import numpy as np
-            import wave as _wave
             from . import denoise as denoise_mod
 
-            last = self._fresh_last_dir(audio_file)
-            source = last / "raw_trimmed.wav"
-            if not source.is_file():
-                source = Path(audio_file)
-            untrimmed = last / "raw_untrimmed.wav"
-            with _wave.open(str(source), "rb") as wf:
-                rate = wf.getframerate()
-                pcm = np.frombuffer(wf.readframes(wf.getnframes()),
-                                    dtype=np.int16)
+            source, untrimmed = self._retry_sources(audio_file)
+            pcm, rate = _read_pcm(source)
             if pcm.size == 0 or rate <= 0:
                 return None
             duration = pcm.size / rate
@@ -465,26 +449,14 @@ class WhisperFlow:
             if pace >= MUSIC_STEER_MAX_CHARS_PER_SEC:
                 return None
 
-            # Floor on the full capture, like the café rescue: the pre-roll
-            # may have been speech, and the bed is what spectral subtraction
-            # should be told about.
-            floor = None
-            try:
-                raw_path = untrimmed if untrimmed.is_file() else source
-                with _wave.open(str(raw_path), "rb") as wf:
-                    raw = np.frombuffer(wf.readframes(wf.getnframes()),
-                                        dtype=np.int16)
-                hp, _ = denoise_mod.high_pass(raw, rate)
-                floor = denoise_mod.measure_floor(hp, rate)
-            except Exception:
-                pass
+            # The bed is what spectral subtraction should be told about.
+            floor = _room_floor(untrimmed or source)
 
             out = f"{audio_file}.music.wav"
             try:
                 gain = rescue_wav(
                     str(source), out,
-                    noise_ref_path=str(untrimmed) if untrimmed.is_file()
-                    else None,
+                    noise_ref_path=str(untrimmed) if untrimmed else None,
                     floor=float(floor) if floor else None,
                 )
                 if not gain:
@@ -506,10 +478,7 @@ class WhisperFlow:
                     f"(first pass {len(first_text)} chars at {pace:.1f} ch/s)")
                 return steered
             finally:
-                try:
-                    Path(out).unlink()
-                except Exception:
-                    pass
+                _discard(out)
         except Exception as e:
             log(f"[MUSIC] steered retry failed: {e}")
             return None
@@ -692,10 +661,7 @@ class WhisperFlow:
         finally:
             self._live = None
             if audio_file:
-                try:
-                    Path(audio_file).unlink()
-                except Exception:
-                    pass
+                _discard(audio_file)
 
     def run_voice_flow_auto_stop(
         self,
@@ -846,10 +812,7 @@ class WhisperFlow:
             return False
         finally:
             # Cleanup temporary file
-            try:
-                Path(audio_file).unlink()
-            except Exception:
-                pass
+            _discard(audio_file)
 
     def run_comprehensive_validation(self) -> dict:
         """Run comprehensive system validation.

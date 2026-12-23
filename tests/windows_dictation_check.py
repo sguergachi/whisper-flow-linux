@@ -118,7 +118,7 @@ class Check:
                 self.failed.append(f"{name}: {wrong:.0%} of the words wrong")
 
     def run(self):
-        app = subprocess.Popen([self.exe])
+        subprocess.Popen([self.exe])
         try:
             self.pump(60, lambda: (DATA / "resident-worker.log").exists())
             self.pump(15)

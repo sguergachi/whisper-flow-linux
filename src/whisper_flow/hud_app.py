@@ -156,12 +156,16 @@ _mark("imports done")
 # barely-softened rectangle, and the only way to make it look round was to
 # make the pill smaller against that fixed 8.
 #
-# Linux was never under that constraint and kept the full 54, so the same
-# overlay was two different sizes depending on where it ran. It comes down to
+# Linux was never under that constraint and kept the full 54; it came down to
 # meet Windows. It keeps its squircle either way - the cap shape is its own
 # knob and not a function of the height.
+#
+# Windows is half that again. The 38 was judged while GTK drew the pill at 1x
+# on a 150% screen, two thirds of the size it asked for; drawn at the screen's
+# real scale it turned out big. "It's a little bit too big. Can we reduce the
+# size down by 0.5x."
 BASE_WIDTH, BASE_HEIGHT = 268, 54
-DEFAULT_HEIGHT = 38
+DEFAULT_HEIGHT = 19 if IS_WINDOWS else 38
 HEIGHT = int(os.environ.get("WHISPER_FLOW_HUD_HEIGHT", str(DEFAULT_HEIGHT)))
 SIZE_SCALE = HEIGHT / BASE_HEIGHT
 WIDTH = round(BASE_WIDTH * SIZE_SCALE)
@@ -179,7 +183,11 @@ DOT_R = 4.5 * SIZE_SCALE
 WAVE_L = 48 * SIZE_SCALE
 WAVE_R = WIDTH - WAVE_L
 CLOSE_X = WIDTH - DOT_X
-CLOSE_R = 4.0 * SIZE_SCALE      # half the X's arm, corner to centre
+# Half the X's arm, corner to centre. It and what is clicked do not shrink
+# with the rest past the point where they can be seen and hit.
+CLOSE_R = max(2.4, 4.0 * SIZE_SCALE)
+CLOSE_W = min(1.5, 0.5 * CLOSE_R)
+CLOSE_HIT_W = max(20.0, 34 * SIZE_SCALE)
 BARS = 26                       # a count, not a measurement
 BAR_W = 2.6 * SIZE_SCALE
 BAR_MAX = 15.0 * SIZE_SCALE
@@ -223,12 +231,13 @@ CANCEL_SUFFIX = ".cancel"
 # A compact round-rect tab, not a square and not a second capsule. The top
 # tucks under the pill; only the bottom corners are rounded, so the visible
 # bit is a curved lip grown out of the glass.
-STOP_BTN_W = 52
-STOP_BTN_H = 24
-STOP_OVERLAP = 5
-STOP_BTN_R = 8.0
+_SMALL = HEIGHT < 30        # a tab for the full pill would be half as wide as it
+STOP_BTN_W = 34 if _SMALL else 52
+STOP_BTN_H = 17 if _SMALL else 24
+STOP_OVERLAP = 3 if _SMALL else 5
+STOP_BTN_R = 5.0 if _SMALL else 8.0
 STOP_BTN_X = int((WIDTH - STOP_BTN_W) / 2)
-STOP_GLYPH = 7
+STOP_GLYPH = 5 if _SMALL else 7
 
 STROKE_W = 1.0              # outline width in surface-local units
 # The hairline every floating surface wears: white at 12% over #18181b,
@@ -2436,7 +2445,7 @@ class HudWindow(Gtk.Window):
                 self._request_stop()
                 return
             if (getattr(self, "toast_text", None) is None and sy <= HEIGHT
-                    and sx >= WIDTH - 34 * SIZE_SCALE):
+                    and sx >= WIDTH - CLOSE_HIT_W):
                 # Closing the pill cancels the dictation, in any mode and at
                 # any stage: recording stops, live typing stops, and nothing
                 # more is typed or pasted. It used to end an auto-transcribe
@@ -3063,7 +3072,7 @@ class HudWindow(Gtk.Window):
         if self.hover > 0.01:
             r = CLOSE_R
             cr.set_source_rgba(*INK_RGB, 0.85 * self.hover * a)
-            cr.set_line_width(1.5)
+            cr.set_line_width(CLOSE_W)
             cr.move_to(CLOSE_X - r, mid - r)
             cr.line_to(CLOSE_X + r, mid + r)
             cr.move_to(CLOSE_X + r, mid - r)

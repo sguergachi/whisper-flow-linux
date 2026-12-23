@@ -2193,8 +2193,11 @@ class HudWindow(Gtk.Window):
             # Clamped: a position saved on a larger screen, or at another
             # resolution, put the pill off the edge of this one.
             self._apply_position_win32(*self._target_win32())
-            if IS_WINDOWS and abs(self._zoom - self._zoom_win32()) > 0.001:
+            if (getattr(self, "_hwnd", None)
+                    and abs(self._zoom - self._zoom_win32()) > 0.001):
                 # The move took it to a screen GDK draws at another scale.
+                # Not before there is a window: the constructor comes through
+                # here first, with nothing yet to resize.
                 self._window_resize(force=True)
             return
         if self._pos is None:

@@ -709,6 +709,27 @@ def test_a_size_forced_from_outside_does_not_stick(overlay, tmp_path):
     assert _size(hwnd) == pill
 
 
+def test_the_overlay_starts_on_a_scaled_screen():
+    """The main screen of most laptops. The first position is worked out in
+    the constructor, before there is anything to resize to the scale, and
+    trying to took the overlay down before it was ever ready."""
+    code = (
+        "import sys;"
+        "from whisper_flow import hud_app as h;"
+        "h._screens.Screen.get_scale = lambda self: 1.5;"
+        "h.Gtk.init();"
+        "win = h.HudWindow('', None, resident=True);"
+        "win.realize();"
+        "print('PHYSICAL', win._physical_size(), 'ZOOM', win._zoom);"
+        "sys.stdout.flush();"
+        "import os; os._exit(0)"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                          text=True, timeout=60, check=False)
+    assert "PHYSICAL (283, 57) ZOOM 1.5" in done.stdout, (
+        done.stdout + done.stderr)
+
+
 def test_a_restarted_daemon_gets_a_working_pill(overlay, tmp_path):
     """Restarting the app is what the user reported the pill going missing
     around: the old overlay must leave with the old daemon, and the new one

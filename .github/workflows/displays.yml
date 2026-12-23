@@ -1,0 +1,118 @@
+name: displays
+
+# The pill, on a machine whose monitors really come and go. Its own workflow:
+# it installs a virtual display driver on the runner, so it runs with a
+# read-only token and nothing is ever published from it.
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "src/whisper_flow/hud*.py"
+      - "src/whisper_flow/blur_win.py"
+      - "tests/windows_display_check.py"
+      - ".github/workflows/displays.yml"
+  workflow_dispatch:
+  schedule:
+    - cron: "47 5 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  displays:
+    name: monitors plugged and unplugged (windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      # The UI is GTK4, and PyGObject has no PyPI wheels for Windows: MSYS2's
+      # UCRT64 Python plus its GTK4 stack is the supported route.
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-pip
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-python-gobject
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            mingw-w64-ucrt-x86_64-portaudio
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-python-pydantic
+            mingw-w64-ucrt-x86_64-python-pydantic-core
+            mingw-w64-ucrt-x86_64-python-numpy
+            mingw-w64-ucrt-x86_64-python-pillow
+            mingw-w64-ucrt-x86_64-python-pywin32
+
+      - name: Install
+        shell: msys2 {0}
+        run: |
+          # MSYS2's Python is PEP 668 externally managed. A venv with system
+          # site packages keeps pacman's python-gobject visible inside it.
+          python -m venv --system-site-packages .venv
+          source .venv/bin/activate
+          python -m pip install --upgrade pip
+          # No pyaudio wheel for MSYS2 python, and its setup.py passes the
+          # MSVC-only /MT to any compiler on win32: patch that out and build
+          # against the portaudio above.
+          work=$(mktemp -d)
+          # Its win32 branch links portaudio only when VCPKG_PATH is set;
+          # the UCRT64 prefix plays that role (include + lib are both there).
+          export VCPKG_PATH="$(cygpath -w /ucrt64)"
+          pip download --no-deps --no-binary pyaudio "pyaudio>=0.2.14" -d "$work"
+          mkdir "$work/src"
+          tar -C "$work/src" --strip-components=1 -xf "$work"/[Pp]y[Aa]udio-*.tar.gz
+          sed -i "s|[\"']/MT[\"']||g" "$work/src/setup.py"
+          pip install "$work/src"
+          # MSYS2 dropped mingw-w64-ucrt-x86_64-python-webrtcvad from the
+          # repo (pacman: target not found). PyPI has no mingw wheel, and
+          # the same 2.0.10 sources are what that package built with gcc.
+          pip install "webrtcvad==2.0.10"
+          # velopack has no MSYS2 wheel and is lazily imported and fully
+          # mocked in tests. The dev extra's linters are Rust builds PyPI
+          # cannot serve here either; pytest is all it needs.
+          sed -i -e "/velopack/d" pyproject.toml
+          # pydantic-core 2.46+ has no cp314-mingw wheel on PyPI; pip would try
+          # to build it with maturin which doesn't support mingw_x86_64_ucrt_gnu
+          # for 3.14. Use the pacman-provided pydantic and pin pip to it.
+          pyd_ver=$(pacman -Q mingw-w64-ucrt-x86_64-python-pydantic | awk '{print $2}' | cut -d- -f1)
+          core_ver=$(pacman -Q mingw-w64-ucrt-x86_64-python-pydantic-core | awk '{print $2}' | cut -d- -f1)
+          printf "pydantic==%s\npydantic-core==%s\n" "$pyd_ver" "$core_ver" > /tmp/c.txt
+          # pytest is pinned to the version the dev extra pins, and for the
+          # same reason: this job installs it fresh from PyPI on every run, so
+          # "the newest pytest" is not a stable thing to test against. The
+          # extra itself cannot be installed here (its linters do not build
+          # under MSYS2), so the pin is repeated rather than inherited.
+          pip install -c /tmp/c.txt -e . "pytest==9.2.0"
+
+      - name: Install the virtual monitor
+        # Checked against a known hash: it is a driver from somebody's site.
+        shell: pwsh
+        run: |
+          $zip="$env:RUNNER_TEMP\usbmmidd.zip"; $dir="$env:RUNNER_TEMP\usbmmidd"
+          Invoke-WebRequest https://www.amyuni.com/downloads/usbmmidd_v2.zip -OutFile $zip -TimeoutSec 60
+          if ((Get-FileHash $zip).Hash -ne '629B51E9944762BAE73948171C65D09A79595CF4C771A82EBC003FBBA5B24F51') { throw 'usbmmidd changed' }
+          Expand-Archive $zip $dir -Force
+          cd $dir\usbmmidd_v2
+          .\deviceinstaller64.exe install usbmmidd.inf usbmmidd
+          "USBMMIDD=$dir\usbmmidd_v2\deviceinstaller64.exe" >> $env:GITHUB_ENV
+          Start-Sleep 5
+          Get-Process msedge,iexplore -ErrorAction SilentlyContinue | Stop-Process -Force
+          $global:LASTEXITCODE = 0
+
+      - name: Plug, unplug, rescale and rearrange under the pill
+        shell: msys2 {0}
+        run: |
+          source .venv/bin/activate
+          mkdir -p shots
+          export SHOTS="$(cygpath -w "$PWD/shots")" PYTHONIOENCODING=utf-8
+          python -u tests/windows_display_check.py
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: displays
+          path: shots
+          if-no-files-found: ignore

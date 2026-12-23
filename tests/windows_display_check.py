@@ -1,0 +1,430 @@
+"""Plug, unplug, rescale and rearrange real monitors under the real pill.
+
+Run by .github/workflows/displays.yml on a Windows runner with the usbmmidd
+virtual display driver installed (USBMMIDD names its deviceinstaller64.exe).
+Not collected by pytest: it rearranges the desktop it runs on.
+
+The pill counts as shown only when its own colour is read back off the
+screen, where it should be. A window Windows calls visible is not enough.
+"""
+
+import ctypes
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from ctypes import wintypes
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+user32 = ctypes.WinDLL("user32")
+user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+
+SHOTS = Path(os.environ.get("SHOTS", tempfile.mkdtemp()))
+STEPS = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500]
+EXE = os.environ.get("USBMMIDD", "")
+
+
+# ------------------------------------------------------------- the monitors
+def adapters():
+    out, i = [], 0
+    while True:
+        b = ctypes.create_string_buffer(840)
+        struct.pack_into("<I", b, 0, 840)
+        if not user32.EnumDisplayDevicesW(None, i, b, 0):
+            return out
+
+        def text(at, chars, raw=b):
+            return raw.raw[at:at + chars * 2].decode("utf-16-le").split("\0")[0]
+        out.append((text(4, 32), text(68, 128),
+                    struct.unpack_from("<I", b, 324)[0]))
+        i += 1
+
+
+def attached():
+    return [a for a in adapters() if a[2] & 1]
+
+
+def virtual():
+    return [a for a in attached() if "USB Mobile Monitor" in a[1]]
+
+
+def real():
+    return next(a[0] for a in attached() if "USB Mobile Monitor" not in a[1])
+
+
+def plug(on):
+    want = len(virtual()) + (1 if on else -1)
+    for _ in range(3):
+        subprocess.run([EXE, "enableidd", "1" if on else "0"],
+                       cwd=os.path.dirname(EXE), stdout=subprocess.DEVNULL,
+                       check=False)
+        end = time.time() + 10
+        while time.time() < end:
+            if len(virtual()) == want:
+                return
+            time.sleep(0.02)
+    raise RuntimeError(f"{len(virtual())} virtual monitors, wanted {want}")
+
+
+def stage(device, x, y, w=0, h=0, primary=False):
+    mode = ctypes.create_string_buffer(220)
+    struct.pack_into("<H", mode, 68, 220)
+    user32.EnumDisplaySettingsW(ctypes.c_wchar_p(device), -1, mode)
+    fields = 0x20
+    struct.pack_into("<ii", mode, 76, x, y)
+    if w:
+        struct.pack_into("<II", mode, 172, w, h)
+        fields |= 0x180000
+    struct.pack_into("<I", mode, 72, fields)
+    result = user32.ChangeDisplaySettingsExW(
+        ctypes.c_wchar_p(device), mode, None,
+        0x10000001 | (0x10 if primary else 0), None)
+    if result != 0:
+        raise RuntimeError(f"staging {device}: {result}")
+
+
+def commit():
+    result = user32.ChangeDisplaySettingsExW(None, None, None, 0, None)
+    if result != 0:
+        raise RuntimeError(f"arranging the monitors: {result}")
+
+
+def set_scale(device, percent):
+    n, k = ctypes.c_uint(), ctypes.c_uint()
+    user32.GetDisplayConfigBufferSizes(2, ctypes.byref(n), ctypes.byref(k))
+    paths = ctypes.create_string_buffer(72 * n.value)
+    modes = ctypes.create_string_buffer(64 * k.value)
+    user32.QueryDisplayConfig(2, ctypes.byref(n), paths, ctypes.byref(k),
+                              modes, None)
+    for i in range(n.value):
+        source = paths.raw[72 * i:72 * i + 12]
+        name = ctypes.create_string_buffer(
+            struct.pack("<iI", 1, 84) + source, 84)
+        user32.DisplayConfigGetDeviceInfo(name)
+        if name.raw[20:].decode("utf-16-le").split("\0")[0] != device:
+            continue
+        get = ctypes.create_string_buffer(
+            struct.pack("<iI", -3, 32) + source, 32)
+        user32.DisplayConfigGetDeviceInfo(get)
+        low, _now, high = struct.unpack_from("<iii", get, 20)
+        step = STEPS.index(percent) + low
+        if not low <= step <= high:
+            raise RuntimeError(f"{device} cannot do {percent}%")
+        put = ctypes.create_string_buffer(
+            struct.pack("<iI", -4, 24) + source + struct.pack("<i", step), 24)
+        if user32.DisplayConfigSetDeviceInfo(put) != 0:
+            raise RuntimeError(f"{device} refused {percent}%")
+        return
+    raise LookupError(device)
+
+
+class MONITORINFOEX(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD),
+                ("szDevice", ctypes.c_wchar * 32)]
+
+
+def screens():
+    """[(device, monitor rect, work rect, scale, primary)], from Windows."""
+    out = []
+    shcore = ctypes.WinDLL("shcore")
+
+    @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
+                        ctypes.c_void_p, ctypes.c_void_p)
+    def each(handle, _dc, _rect, _data):
+        info = MONITORINFOEX()
+        info.cbSize = ctypes.sizeof(info)
+        user32.GetMonitorInfoW(ctypes.c_void_p(handle), ctypes.byref(info))
+        x, y = ctypes.c_uint(), ctypes.c_uint()
+        shcore.GetDpiForMonitor(ctypes.c_void_p(handle), 0, ctypes.byref(x),
+                                ctypes.byref(y))
+
+        def rect(r):
+            return (r.left, r.top, r.right, r.bottom)
+        out.append((info.szDevice, rect(info.rcMonitor), rect(info.rcWork),
+                    x.value / 96, bool(info.dwFlags & 1)))
+        return 1
+    user32.EnumDisplayMonitors(None, None, each, None)
+    return out
+
+
+def centre_of(device):
+    m = next(s for s in screens() if s[0] == device)[1]
+    return ((m[0] + m[2]) // 2, (m[1] + m[3]) // 2)
+
+
+# ------------------------------------------------------------------ the pill
+def window_rect(hwnd):
+    r = wintypes.RECT()
+    user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(r))
+    return (r.left, r.top, r.right, r.bottom)
+
+
+def dark_share(rect):
+    """How much of `rect` on the real screen is the pill's own #18181b."""
+    import numpy as np
+    from PIL import ImageGrab
+    image = ImageGrab.grab(bbox=rect, all_screens=True).convert("RGB")
+    pixels = np.asarray(image).astype(int)
+    if not pixels.size:
+        return 0.0
+    near = (abs(pixels - np.array([24, 24, 27])) <= 6).all(axis=2)
+    return float(near.mean())
+
+
+class Backdrop:
+    """White over every screen, so nothing but the pill is near-black."""
+
+    def __init__(self):
+        self.process = subprocess.Popen([sys.executable, __file__, "backdrop"],
+                                        stdin=subprocess.PIPE)
+
+    def close(self):
+        self.process.kill()
+
+
+def backdrop_main():
+    user32.CreateWindowExW.restype = ctypes.c_void_p
+    user32.CreateWindowExW.argtypes = [
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    # A STATIC control with SS_WHITERECT: a white window, no class needed.
+    hwnd = user32.CreateWindowExW(0x08000000 | 0x80, "STATIC", "backdrop",
+                                  0x80000000 | 0x10000000 | 0x6,
+                                  -8000, -8000, 20000, 20000,
+                                  None, None, None, None)
+    message = wintypes.MSG()
+    while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+        user32.DispatchMessageW(ctypes.byref(message))
+    return hwnd
+
+
+class Check:
+    def __init__(self):
+        from test_windows_native import _overlay_window
+        from whisper_flow import hud as hud_module
+        self.find = _overlay_window
+        self.log = []
+        hud_module.log = self.log.append
+        self.hud = hud_module.HUD()
+        self.hud.start_health_checks()
+        self.hud.prewarm()
+        end = time.time() + 120
+        while not self.hud.wait_ready(5):
+            if time.time() > end:
+                raise RuntimeError(f"overlay never ready: {self.log}")
+        self.folder = Path(tempfile.mkdtemp())
+        self.n = 0
+        self.level = None
+        self.results = []
+        self.base = None
+
+    def press(self, point=None):
+        self.n += 1
+        self.point = point
+        self.level = self.folder / f"rec{self.n}.levels"
+        self.level.write_bytes(b"")
+        self.hud.prepare(level_file=str(self.level), point=point)
+        self.hud.show(level_file=str(self.level), point=point)
+
+    def release(self):
+        self.hud.hide()
+        try:
+            os.unlink(self.level)
+        except OSError:
+            pass
+        time.sleep(0.4)
+
+    def wrong(self):
+        """Why the pill is not properly on screen now, or None."""
+        process = self.hud._process
+        if process is None or process.poll() is not None:
+            return "the overlay process is gone"
+        hwnd = self.find(process.pid)
+        if not hwnd:
+            return "there is no window"
+        if not user32.IsWindowVisible(ctypes.c_void_p(hwnd)):
+            return "the window is hidden"
+        l, t, r, b = rect = window_rect(hwnd)
+        home = [s for s in screens()
+                if s[1][0] <= l and r <= s[1][2]
+                and s[1][1] <= t and b <= s[1][3]]
+        if not home:
+            return f"{rect} is not inside any screen"
+        _device, monitor, work, scale, _primary = home[0]
+        if self.point and not (monitor[0] <= self.point[0] < monitor[2]
+                               and monitor[1] <= self.point[1] < monitor[3]):
+            on_a_screen = any(
+                s[1][0] <= self.point[0] < s[1][2]
+                and s[1][1] <= self.point[1] < s[1][3] for s in screens())
+            if on_a_screen:
+                return f"{rect} is on another screen than {self.point}"
+        size = (r - l, b - t)
+        if self.base is None:
+            self.base = (size[0] / scale, size[1] / scale)
+        want = (self.base[0] * scale, self.base[1] * scale)
+        if abs(size[0] - want[0]) > 3 or abs(size[1] - want[1]) > 3:
+            return f"size {size}, wanted {want} at {scale:.0%}"
+        if abs((l + r) - (work[0] + work[2])) > 8:
+            return f"{rect} is not centred on {work}"
+        if b > work[3] or work[3] - b > 60 * scale:
+            return f"{rect} is not at the bottom of {work}"
+        share = dark_share(rect)
+        if share < 0.35:
+            return f"only {share:.0%} of {rect} is the pill's colour"
+        return None
+
+    def expect(self, name, within=2.5, hold=0.6):
+        """The pill must be right within `within` s and stay so for `hold`."""
+        began = time.time()
+        good = None
+        last = "?"
+        while time.time() - began < within + hold:
+            try:
+                last = self.wrong()
+            except Exception as e:
+                last = f"check failed: {e!r}"
+            if last is None:
+                good = good or time.time()
+                if time.time() - good >= hold:
+                    break
+            else:
+                if time.time() - began > within:
+                    good = None
+                    break
+                good = None
+            time.sleep(0.05)
+        ok = last is None and good is not None
+        took = f"{good - began:.2f}s" if ok else ""
+        print(f"{'ok  ' if ok else 'FAIL'} {name} {took}"
+              f"{'' if ok else f'  <- {last}'}", flush=True)
+        if not ok:
+            for s in screens():
+                print(f"       screen {s}", flush=True)
+            try:
+                from PIL import ImageGrab
+                ImageGrab.grab(all_screens=True).save(
+                    SHOTS / f"{len(self.results):03d}.png")
+            except Exception as e:
+                print(f"       no screenshot: {e}", flush=True)
+        self.results.append((name, ok))
+        return ok
+
+    def presses(self, name, delays=(0.0, 0.3, 1.5)):
+        """A press right after a change, and on every screen there is."""
+        for delay in delays:
+            time.sleep(delay)
+            self.press()
+            self.expect(f"{name}: press +{delay}s, no window")
+            self.release()
+        for device in [s[0] for s in screens()]:
+            self.press(centre_of(device))
+            self.expect(f"{name}: press on {device}")
+            self.release()
+
+    def during(self, name, change, point=None):
+        """The change arrives while a recording's pill is up."""
+        self.press(point)
+        time.sleep(0.6)
+        change()
+        self.expect(f"{name}, recording", within=4.0)
+        self.release()
+        self.presses(f"{name}, after")
+
+    def toasted(self, name, change):
+        """The microphone label a docking brings, then a press on top."""
+        change()
+        self.hud.toast("Mic: Microphone Array (Realtek(R) Audio) on the dock")
+        time.sleep(0.5)
+        self.press()
+        self.expect(f"{name}: press over the label")
+        self.release()
+
+
+def main():
+    print("screens at start:", screens(), flush=True)
+    backdrop = Backdrop()
+    time.sleep(1)
+    check = Check()
+    home = real()
+
+    def arrange(where, w=1920, h=1080, primary=False):
+        v = virtual()[0][0]
+        hw = next(s for s in screens() if s[0] == home)[1]
+        width, height = hw[2] - hw[0], hw[3] - hw[1]
+        x, y = {"right": (width, 0), "left": (-w, 0),
+                "above": (0, -h)}[where]
+        if primary:
+            stage(v, 0, 0, w, h, primary=True)
+            stage(home, -x if where != "right" else -width, -y)
+        else:
+            stage(v, x, y, w, h)
+        commit()
+
+    def scale(which, percent):
+        set_scale(virtual()[0][0] if which == "v" else home, percent)
+
+    try:
+        check.press()
+        if not check.expect("one screen"):
+            return 1
+        check.release()
+        check.presses("one screen")
+
+        plug(True)
+        check.presses("plugged in while idle")
+        print("screens:", screens(), flush=True)
+        for where in ("right", "left", "above"):
+            arrange(where)
+            check.presses(f"{where} of the first", (0.0, 1.0))
+            for percent in (150, 100):
+                scale("v", percent)
+                check.presses(f"{where} at {percent}%", (0.0, 1.0))
+        scale("v", 150)
+        time.sleep(1)
+        arrange("right", primary=True)
+        check.presses("the 150% screen made primary")
+        check.during("unplugged the 150% primary", lambda: plug(False))
+        check.during("plugged in again", lambda: plug(True))
+        print("screens:", screens(), flush=True)
+        point = centre_of(virtual()[0][0])
+        check.during("unplugged the screen it is on", lambda: plug(False),
+                     point)
+        check.toasted("plugged in with a new microphone", lambda: plug(True))
+        check.toasted("unplugged with a new microphone", lambda: plug(False))
+        check.during("first screen to 125%", lambda: scale("r", 125))
+        check.during("plugged in beside a 125% screen", lambda: plug(True))
+        check.during("first screen to 100%", lambda: scale("r", 100))
+        check.during("resolution changed",
+                     lambda: arrange("right", 1280, 720))
+        for n in range(6):
+            plug(n % 2 == 1)
+            check.press()
+            check.expect(f"cycle {n}", within=3)
+            check.release()
+    finally:
+        for line in check.log:
+            print("daemon:", line, flush=True)
+        log = Path.home() / ".config" / "whisper-flow" / "hud.log"
+        if log.exists():
+            (SHOTS / "hud.log").write_bytes(log.read_bytes())
+        backdrop.close()
+        check.hud.shutdown()
+    failed = [name for name, ok in check.results if not ok]
+    print(f"{len(check.results) - len(failed)} ok, {len(failed)} failed",
+          flush=True)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["backdrop"]:
+        backdrop_main()
+    else:
+        sys.exit(main())

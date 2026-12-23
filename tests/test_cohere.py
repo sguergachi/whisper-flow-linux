@@ -141,8 +141,8 @@ def test_the_cohere_worker_is_started_for_a_cohere_model(linux_backend, tmp_path
             self.process = SimpleNamespace(pid=1, poll=lambda: None)
             self.alive = True
 
-        def verify_reference(self, path, passes=2):
-            return [0.0] * passes
+        def verify_reference(self, path):
+            return [0.0, 0.0]
 
     import whisper_flow.resident as resident
     monkeypatch.setattr(resident, "ResidentWorker", Worker)

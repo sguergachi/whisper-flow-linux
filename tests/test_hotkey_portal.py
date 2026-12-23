@@ -200,10 +200,6 @@ class FakePortalIO:
         self.signal_subs[member] = callback
         return self._sub_id
 
-    def subscribe_lost(self, conn, callback):
-        self.lost = callback
-        return []
-
     def unsubscribe(self, conn, sub_id):
         pass
 
@@ -375,11 +371,13 @@ class _FakePortalListener:
         self.on_bind_complete = kwargs.get("on_bind_complete")
         self.registered = []
         self.escape_callback = None
+        self.on_emergency = None
         self.backend_name = "portal"
         self.shortcuts_consumed = True
         self.stopped = False
 
-    def register_hotkey(self, name, key_string, press, release=None):
+    def register_hotkey(self, name, key_string, press, release=None,
+                        release_modifiers=False):
         self.registered.append(name)
 
     def start(self):
@@ -411,6 +409,7 @@ def test_manager_prefers_portal_then_falls_back_on_fast_failure(
         def __init__(self):
             built_observer.append(self)
             self.escape_callback = None
+            self.on_emergency = None
             self.backend_name = "observer"
 
         def register_hotkey(self, *a, **k):

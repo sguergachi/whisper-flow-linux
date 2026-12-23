@@ -27,6 +27,15 @@ def _is_wayland():
     return os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland"
 
 
+def _parse_hotkey(keys_str, key_mapping):
+    """Parse a hotkey string like 'cmd+alt' into a set of normalized key names."""
+    parts = keys_str.lower().split("+")
+    key_set = set()
+    for part in parts:
+        part = part.strip()
+        mapped = key_mapping.get(part, part)
+        key_set.add(mapped)
+    return key_set
 
 
 class HotkeyMode(Enum):
@@ -89,6 +98,7 @@ class HotkeyManager:
         self.is_running = False
         self.keyboard_listener = None
         self._evdev_listener = None
+        self._emergency_callback: Callable[[str], None] | None = None
         # start, stop and restart each replace the backend listener, and
         # they are called from three threads: the daemon's setup, its
         # watchdog and the heartbeat. The observer is fail-open, but duplicate
@@ -104,6 +114,7 @@ class HotkeyManager:
         self.processing_callback: Callable[[], bool] | None = None
 
         # Heartbeat monitoring
+        self.last_heartbeat = time.time()
         self.heartbeat_interval = 10.0  # 10 seconds between heartbeats
         self.heartbeat_thread = None
         # What the last heartbeat reported, so an unchanged one stays quiet.
@@ -166,6 +177,32 @@ class HotkeyManager:
         """
         self.processing_callback = callback
         log("[HOTKEY] Processing callback registered")
+
+    def set_emergency_callback(self, callback: Callable[[str], None]) -> None:
+        """Retain the backend failure callback across listener restarts."""
+        self._emergency_callback = callback
+        listener = self._evdev_listener
+        if listener is not None and hasattr(listener, "on_emergency"):
+            listener.on_emergency = callback
+
+    def sweep_input(self) -> int:
+        """Release modifiers the compositor may hold that we do not.
+
+        Only meaningful while idle; the daemon calls it from the watchdog
+        when neither recording nor processing. Bounded inside the listener
+        (rate + recency policy). Returns releases sent.
+        """
+        listener = self._evdev_listener
+        sweep = getattr(listener, "maybe_sweep_unheld_modifiers", None)
+        if sweep is None:
+            sweep = getattr(listener, "sweep_unheld_modifiers", None)
+        if sweep is None:
+            return 0
+        try:
+            return sweep()
+        except Exception as e:
+            log(f"[HOTKEY] input sweep failed: {e}")
+            return 0
 
     def input_status(self) -> dict:
         """Listener health snapshot for logs and diagnostics. Counts only."""
@@ -344,6 +381,9 @@ class HotkeyManager:
 
         listener = WinHotkeyListener()
         listener.escape_callback = self._handle_escape_key
+        if self._emergency_callback is not None and hasattr(
+                listener, "on_emergency"):
+            listener.on_emergency = self._emergency_callback
         for name, binding in self.active_bindings.items():
             key_str = "+".join(sorted(binding.keys))
             release_cb = (binding.callback_release
@@ -378,6 +418,8 @@ class HotkeyManager:
 
         listener = EvdevHotkeyObserver()
         listener.escape_callback = self._handle_escape_key
+        if self._emergency_callback is not None:
+            listener.on_emergency = self._emergency_callback
 
         for name, binding in self.active_bindings.items():
             # Build key string from the parsed set (which is normalized)
@@ -390,7 +432,7 @@ class HotkeyManager:
             # silently recreate the old exclusive proxy architecture.
             listener.register_hotkey(
                 name, key_str, press_cb, release_cb,
-                tap=binding.tap,
+                release_modifiers=False, tap=binding.tap,
             )
 
         self._install_listener(listener)
@@ -443,6 +485,9 @@ class HotkeyManager:
         listener = PortalHotkeyListener(
             on_bind_complete=self._on_portal_bind_complete)
         listener.escape_callback = self._handle_escape_key
+        if self._emergency_callback is not None and hasattr(
+                listener, "on_emergency"):
+            listener.on_emergency = self._emergency_callback
         for name, binding in self.active_bindings.items():
             # The raw chord, not the sorted key set: the portal turns the
             # last modifier of a modifiers-only chord into the key, so the
@@ -452,6 +497,7 @@ class HotkeyManager:
                           if binding.mode == HotkeyMode.PUSH_TO_TALK else None)
             listener.register_hotkey(
                 name, key_str, binding.callback_press, release_cb,
+                release_modifiers=False,
             )
         self._install_listener(listener)
         log("[HOTKEY] Portal global-shortcut backend started "
@@ -914,6 +960,7 @@ class HotkeyManager:
         current_time = time.time()
 
         # Update heartbeat timestamp
+        self.last_heartbeat = current_time
 
         # Only when it changes, exactly as the daemon's watchdog does.
         #

@@ -84,8 +84,66 @@ def _manager():
     return velopack.UpdateManager(velopack.HttpSource(UPDATE_URL))
 
 
+def check(notify=None) -> str | None:
+    """Look for a newer version. Returns its version, or None.
+
+    Never raises: an update check failing is not a reason for anything else
+    to stop, and the machine may simply be offline.
+    """
+    if not available():
+        return None
+    try:
+        update = _discover_update()
+    except Exception as e:
+        # Name the feed: a 404 from a source that asked the wrong URL is
+        # impossible to tell from a release that is genuinely missing.
+        log(f"[UPDATE] check failed against {UPDATE_URL}: {e}")
+        if notify:
+            notify("Couldn't check for updates")
+        return None
+
+    if not update:
+        log("[UPDATE] already current")
+        return None
+    version = _version_of(update)
+    log(f"[UPDATE] {version} is available")
+    return version
 
 
+def apply_now(notify=None) -> bool:
+    """Download the update and restart into it.
+
+    Returns False if there was nothing to do or it did not work. On success
+    this does not return - the process is replaced.
+    """
+    if not available():
+        return False
+    try:
+        update = _discover_update()
+        if not update:
+            if notify:
+                notify("Whisper Flow is up to date")
+            return False
+
+        version = _version_of(update)
+        if notify:
+            notify(f"Downloading Whisper Flow {version}…")
+        # One attempt: the user clicked, and a 50s retry loop would look
+        # like a hang. Background fetches are the ones that retry.
+        if isinstance(update, _LinuxUpdate):
+            dest = _linux_dest(update)
+            _http_download(update.url, dest, update.sha256)
+            update.path = dest
+        else:
+            _manager().download_updates(update)
+        if notify:
+            notify(f"Restarting into Whisper Flow {version}")
+        return _apply_update(update, notify)
+    except Exception as e:
+        log(f"[UPDATE] could not apply the update: {e}")
+        if notify:
+            notify(f"The update failed: {e}")
+        return False
 
 
 def _version_of(update) -> str:
@@ -100,6 +158,23 @@ def _version_of(update) -> str:
     return str(getattr(update, "version", "a new version"))
 
 
+def check_in_background(notify=None) -> None:
+    """Look for an update without holding up startup.
+
+    Only reports when there is something to say. A notification on every
+    launch saying nothing has changed is noise.
+    """
+    if not available():
+        return
+
+    def work():
+        version = check(notify=None)     # quiet: startup is not the moment
+        if version and notify:
+            notify(f"Whisper Flow {version} is available. Choose Check for "
+                   f"updates in the tray menu to install it.")
+
+    threading.Thread(target=work, daemon=True,
+                     name="whisper-flow-update-check").start()
 
 
 # ------------------------------------------------------------------ state
@@ -218,24 +293,12 @@ def download_in_background(notify=None, on_ready=None) -> str | None:
 
 def _fetch_with_retries(version, update, notify) -> bool:
     """Download, retrying a flaky connection. True when it landed."""
+    if isinstance(update, _LinuxUpdate):
+        return _linux_fetch_with_retries(version, update, notify)
     try:
-        if isinstance(update, _LinuxUpdate):
-            dest = _linux_dest(update)
-            if (dest.is_file()
-                    and _file_sha256(dest) == (update.sha256 or "").lower()):
-                update.path = dest
-                return True
-
-            def fetch():
-                _http_download(update.url, dest, update.sha256)
-                update.path = dest
-        else:
-            manager = _manager()
-
-            def fetch():
-                manager.download_updates(update)
+        manager = _manager()
     except Exception as e:
-        log(f"[UPDATE] cannot start the download of {version}: {e}")
+        log(f"[UPDATE] cannot build update manager: {e}")
         return False
     for attempt in range(_DOWNLOAD_RETRIES):
         try:
@@ -244,7 +307,7 @@ def _fetch_with_retries(version, update, notify) -> bool:
                     notify(f"Downloading Whisper Flow {version} in the background…")
                 except Exception:
                     pass
-            fetch()
+            manager.download_updates(update)
             return True
         except Exception as e:
             log(f"[UPDATE] download attempt {attempt + 1} for {version} failed: {e}")
@@ -267,7 +330,7 @@ def apply_pending(notify=None) -> bool:
     failure falls back to one fresh check-download-apply round before
     giving up. Never raises.
     """
-    global _pending_update, _pending_version, _checked_version
+    global _pending_update, _pending_version
     if not available():
         return False
     with _lock:
@@ -289,9 +352,6 @@ def apply_pending(notify=None) -> bool:
     with _lock:
         _pending_update = None
         _pending_version = None
-        # Forgotten with them, or later checks call this version seen and the
-        # update is never offered again.
-        _checked_version = None
     try:
         fresh = _discover_update()
         if not fresh:
@@ -615,6 +675,39 @@ def _linux_dest(update: _LinuxUpdate) -> Path:
     if not current:
         raise RuntimeError("not running from an AppImage")
     return Path(current).with_name(Path(current).name + ".new")
+
+
+def _linux_fetch_with_retries(version, update: _LinuxUpdate, notify) -> bool:
+    try:
+        dest = _linux_dest(update)
+    except Exception as e:
+        log(f"[UPDATE] cannot choose AppImage destination: {e}")
+        return False
+    if dest.is_file() and _file_sha256(dest) == (update.sha256 or "").lower():
+        update.path = dest
+        return True
+    for attempt in range(_DOWNLOAD_RETRIES):
+        try:
+            if notify and attempt == 0:
+                try:
+                    notify(f"Downloading Whisper Flow {version} in the background…")
+                except Exception:
+                    pass
+            _http_download(update.url, dest, update.sha256)
+            update.path = dest
+            return True
+        except Exception as e:
+            log(f"[UPDATE] download attempt {attempt + 1} for {version} failed: {e}")
+            if attempt + 1 < _DOWNLOAD_RETRIES:
+                time.sleep(_DOWNLOAD_BACKOFF[
+                    min(attempt, len(_DOWNLOAD_BACKOFF) - 1)])
+    log(f"[UPDATE] giving up on {version} until the next check")
+    if notify:
+        try:
+            notify(f"Couldn't download Whisper Flow {version}. Will try again later.")
+        except Exception:
+            pass
+    return False
 
 
 def _file_sha256(path: Path) -> str:

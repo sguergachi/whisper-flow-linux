@@ -883,6 +883,52 @@ jobs:
             ${{ (github.ref == 'refs/heads/master' ||
                  startsWith(github.ref, 'refs/tags/v')) && 30 || 5 }}
 
+  dictation:
+    # The built app, a real window, and speech on its microphone. Every other
+    # test passed on a build that a user could not dictate with.
+    name: dictate with ${{ matrix.model }} (windows)
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [ggml-base.en-q8_0, cohere-transcribe-2.0-nano-Q8_0]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-build
+          path: app
+      # A virtual sound card: what is played on it is heard on its microphone.
+      - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
+      - name: Hold the shortcut, talk, and read the window
+        shell: pwsh
+        env:
+          WHISPER_FLOW_MODEL_NAME: ${{ matrix.model }}
+          # The speech comes out of this machine's own speakers, which is
+          # exactly what echo cancelling is there to take out.
+          WHISPER_FLOW_ECHO_CANCELLATION: "false"
+          PYTHONIOENCODING: utf-8
+        run: |
+          $ErrorActionPreference = "Stop"
+          tar -xf (Get-ChildItem app -Filter *Portable.zip).FullName -C app
+          $worker = Get-ChildItem app -Recurse -Filter whisper-flow-worker.exe | Select-Object -First 1
+          $home_ = $worker.Directory.Parent.FullName
+          if ("${{ matrix.model }}" -like "cohere*") {
+            $models = "$env:LOCALAPPDATA\whisper-flow\models"
+            New-Item -ItemType Directory -Force $models | Out-Null
+            curl.exe -fsSL --retry 5 --retry-all-errors -o "$models\${{ matrix.model }}.bin" https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/main/${{ matrix.model }}.gguf
+            if ($LASTEXITCODE) { throw "the model did not download" }
+          }
+          python -u tests/windows_dictation_check.py "$home_\whisper-flow.exe" "$home_\worker\reference.wav"
+          exit $LASTEXITCODE
+
   release:
     name: release
     # Every merge to master publishes, and so does a version tag. Pull
@@ -900,7 +946,7 @@ jobs:
       (github.ref == 'refs/heads/master' ||
        github.ref == 'refs/heads/main' ||
        startsWith(github.ref, 'refs/tags/v'))
-    needs: [linux, windows]
+    needs: [linux, windows, dictation]
     runs-on: ubuntu-latest
     # One publish at a time. Two pushes landing minutes apart ran their
     # release jobs together: one deleted the rolling release while the other
@@ -1021,7 +1067,7 @@ jobs:
     # After the builds, and whatever they did: a failed run still uploads
     # nothing worth keeping, and the artifacts from every earlier run are
     # still there taking space.
-    needs: [linux, windows]
+    needs: [linux, windows, dictation]
     if: always()
     runs-on: ubuntu-latest
     permissions:

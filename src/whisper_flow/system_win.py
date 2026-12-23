@@ -73,6 +73,7 @@ WIN_KEYS = (VK_LWIN, VK_RWIN)
 EM_REPLACESEL = 0x00C2
 # What a refused cross-integrity message leaves in GetLastError.
 ERROR_ACCESS_DENIED = 5
+WM_CHAR = 0x0102
 WM_PASTE = 0x0302
 
 # Native edit controls that honour EM_REPLACESEL. Matched case-insensitively;

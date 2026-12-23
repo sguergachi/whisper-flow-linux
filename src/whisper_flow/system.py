@@ -1,7 +1,6 @@
 """System integration functionality for whisper-flow."""
 
 import ast
-import contextlib
 import json
 import os
 import re
@@ -108,11 +107,6 @@ class SystemManager:
             }
         return True
 
-    # How long a key helper may take. ydotoold can hang with its socket still
-    # there, and a wait without an end held the dictation, and with it every
-    # later press, for good.
-    KEY_TIMEOUT_S = 5
-
     MODIFIER_CODES = ["29", "97", "56", "100", "125", "126", "42", "54"]
 
     def _ydotool_available(self) -> bool:
@@ -134,21 +128,19 @@ class SystemManager:
         try:
             # Release all modifiers to clear any stuck state
             clear_codes = [f"{c}:0" for c in self.MODIFIER_CODES]
-            subprocess.run(["ydotool", "key", *clear_codes], check=False,
-                           timeout=self.KEY_TIMEOUT_S)
+            subprocess.run(["ydotool", "key", *clear_codes], check=False)
 
             # Ctrl+V with explicit down/up sequence
-            try:
-                result = subprocess.run(
-                    ["ydotool", "key", "29:1", "47:1", "47:0", "29:0"],
-                    capture_output=True, timeout=self.KEY_TIMEOUT_S,
-                )
-                return result.returncode == 0
-            finally:
-                # Release Ctrl again (safety net)
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    subprocess.run(["ydotool", "key", "47:0", "29:0", "97:0"],
-                                   check=False, timeout=self.KEY_TIMEOUT_S)
+            result = subprocess.run(
+                ["ydotool", "key", "29:1", "47:1", "47:0", "29:0"],
+                capture_output=True,
+            )
+            if result.returncode != 0:
+                return False
+
+            # Release Ctrl again (safety net)
+            subprocess.run(["ydotool", "key", "29:0", "97:0"], check=False)
+            return True
         except Exception:
             return False
 
@@ -159,7 +151,7 @@ class SystemManager:
         try:
             result = subprocess.run(
                 ["wtype", "-M", "ctrl", "-k", "v", "-m", "ctrl"],
-                capture_output=True, timeout=self.KEY_TIMEOUT_S,
+                capture_output=True,
             )
             return result.returncode == 0
         except Exception:
@@ -221,12 +213,10 @@ class SystemManager:
                 subprocess.run(
                     ["ydotool", "key", *clear_codes],
                     check=False, capture_output=True,
-                    timeout=self.KEY_TIMEOUT_S,
                 )
                 result = subprocess.run(
                     ["ydotool", "key", "1:1", "1:0"],
                     check=False, capture_output=True,
-                    timeout=self.KEY_TIMEOUT_S,
                 )
                 if result.returncode == 0:
                     time.sleep(0.05)
@@ -236,7 +226,6 @@ class SystemManager:
                 result = subprocess.run(
                     ["wtype", "-k", "Escape"],
                     check=False, capture_output=True,
-                    timeout=self.KEY_TIMEOUT_S,
                 )
                 if result.returncode == 0:
                     time.sleep(0.05)
@@ -296,7 +285,7 @@ class SystemManager:
         try:
             result = subprocess.run(
                 ["wtype", text],
-                capture_output=True, timeout=self._type_timeout(text),
+                capture_output=True,
             )
             if result.returncode != 0:
                 log(f"[PASTE] wtype type failed: {result.stderr.decode(errors='replace')}")
@@ -683,25 +672,14 @@ class SystemManager:
             log("[PASTE] clipboard paste failed, trying direct typing")
             return self._type_wayland(sanitized, prefer_wtype=True)
 
-        if not shutil.which("xdotool"):
-            return False
-        # Copied first: pressing Ctrl+V alone pasted whatever the user had on
-        # the clipboard, and called that delivered.
-        sanitized = text.replace("\n", " ")
-        if self.copy_to_clipboard(sanitized):
-            result = subprocess.run(
+        if shutil.which("xdotool"):
+            subprocess.run(
                 ["xdotool", "key", "--clearmodifiers", "ctrl+v"],
-                check=False, capture_output=True, timeout=self.KEY_TIMEOUT_S,
+                check=False,
             )
-            return result.returncode == 0
-        return self._xdotool_type(sanitized)
+            return True
 
-    def _xdotool_type(self, text: str) -> bool:
-        result = subprocess.run(
-            ["xdotool", "type", "--clearmodifiers", "--", text],
-            check=False, capture_output=True, timeout=self._type_timeout(text),
-        )
-        return result.returncode == 0
+        return False
 
     def type_text(self, text: str, only_where_it_started: bool = False,
                   final: bool = False) -> bool:
@@ -749,7 +727,12 @@ class SystemManager:
         if self._is_wayland():
             return self._type_wayland(sanitized)
         if shutil.which("xdotool"):
-            return self._xdotool_type(sanitized)
+            result = subprocess.run(
+                ["xdotool", "type", "--clearmodifiers", "--", sanitized],
+                check=False,
+                capture_output=True,
+            )
+            return result.returncode == 0
         return False
 
     def _type_wayland(self, text: str, *, prefer_wtype: bool = False) -> bool:
@@ -888,10 +871,53 @@ class SystemManager:
         except subprocess.TimeoutExpired:
             return True             # alive and holding the selection
 
+    def get_highlighted_text(self) -> str | None:
+        """Get currently highlighted/selected text.
+
+        Returns:
+            Highlighted text or None if unable to get
+
+        """
+        try:
+            if self._is_wayland() and shutil.which("wl-paste"):
+                result = subprocess.run(
+                    ["wl-paste", "--primary"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                if result.returncode == 0 and result.stdout.strip():
+                    return result.stdout.strip()
+
+            if shutil.which("xclip"):
+                result = subprocess.run(
+                    ["xclip", "-selection", "primary", "-o"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                if result.returncode == 0 and result.stdout.strip():
+                    return result.stdout.strip()
+
+            if shutil.which("xsel"):
+                result = subprocess.run(
+                    ["xsel", "--primary", "--output"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                if result.returncode == 0 and result.stdout.strip():
+                    return result.stdout.strip()
+
+            return None
+        except Exception:
+            return None
 
     def _is_wayland(self) -> bool:
         return self._wayland or self._xdg_session == "wayland"
 
+    def _release_modifiers_windows(self) -> None:
+        system_win.release_modifiers()
 
     def _release_modifiers(self) -> None:
         """Tell the compositor no modifiers are held, before injecting text.
@@ -913,7 +939,7 @@ class SystemManager:
             pass
 
     @staticmethod
-    def _type_timeout(text: str) -> float:
+    def _ydotool_type_timeout(text: str) -> float:
         """Seconds ydotool is allowed to spend injecting `text`.
 
         ydotool types keystroke-by-keystroke. A fixed 15s budget was enough
@@ -939,7 +965,7 @@ class SystemManager:
                 ["ydotool", "type", "--file", tmp],
                 check=False,
                 capture_output=True,
-                timeout=self._type_timeout(text),
+                timeout=self._ydotool_type_timeout(text),
             )
             if result.returncode != 0:
                 log(f"[PASTE] ydotool type failed: "
@@ -947,7 +973,7 @@ class SystemManager:
             return result.returncode == 0
         except subprocess.TimeoutExpired:
             log(f"[PASTE] ydotool type timed out after "
-                f"{self._type_timeout(text):.0f}s "
+                f"{self._ydotool_type_timeout(text):.0f}s "
                 f"({len(text)} chars)")
             return False
         except Exception as e:

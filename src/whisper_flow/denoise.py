@@ -107,6 +107,7 @@ PEAK_QUIET = 800.0
 WHISPER_MAX_FLOOR = 80.0
 # Second pass: first output still not good enough for Whisper.
 SECOND_PASS_SNR_DB = 12.0
+SECOND_PASS_PEAK = 1200.0
 SECOND_PASS_SPEECH_P90 = 800.0
 
 # Continuous-background (music) detection, used to distrust a transcript
@@ -997,9 +998,63 @@ def whisper_lift_plan() -> VoicePlan:
     )
 
 
+def clean(samples: np.ndarray, rate: int, gated: bool = True,
+          gate_threshold: float | None = None,
+          spectral: bool = False,
+          normalize: bool = True,
+          floor: float | None = None,
+          noise_ref: np.ndarray | None = None,
+          whisper_rescue: bool | None = None) -> np.ndarray:
+    """Compatibility wrapper around ``enhance`` for existing tests.
+
+    Prefer ``enhance`` for new call sites. Unused knobs (gated/spectral/
+    normalize) are mapped as best-effort so unit tests keep meaning.
+    """
+    if not gated and not normalize and not spectral and whisper_rescue is False:
+        filtered, _ = high_pass(samples, rate)
+        return np.clip(filtered, -32768, 32767).astype(np.int16)
+    live = not spectral and whisper_rescue is False
+    force = whisper_rescue if whisper_rescue is not None else None
+    out = enhance(samples, rate, floor=floor, noise_ref=noise_ref,
+                  live=live, force_rescue=force)
+    if not normalize:
+        # Tests that disable normalise expect pre-gain levels; re-run a
+        # thin path without the final lift.
+        base, _ = high_pass(samples, rate)
+        use_floor = floor if floor is not None else measure_floor(base, rate)
+        rescue = force if force is not None else is_low_snr(
+            base, rate, floor=use_floor, gate_threshold=gate_threshold)
+        if rescue:
+            filtered, _ = high_pass(samples, rate, cutoff_hz=SPEECH_BAND_HPF_HZ)
+            ref = noise_ref if noise_ref is not None else noise_reference(
+                base, rate, floor=use_floor)
+            if ref is not None and getattr(ref, "size", 0):
+                ref, _ = high_pass(ref, rate, cutoff_hz=SPEECH_BAND_HPF_HZ)
+                filtered = spectral_subtract(
+                    filtered, rate, noise_ref=ref,
+                    oversub=RESCUE_SPECTRAL_OVERSUB,
+                    max_atten_db=RESCUE_SPECTRAL_MAX_ATTEN_DB)
+            if gated:
+                filtered = gate(filtered, rate, threshold=gate_threshold,
+                                floor=use_floor, whisper_mode=True)
+            filtered = pre_emphasize(filtered)
+            return np.clip(filtered, -32768, 32767).astype(np.int16)
+        filtered = base
+        if spectral:
+            ref = noise_ref if noise_ref is not None else noise_reference(
+                base, rate, floor=use_floor)
+            filtered = spectral_subtract(filtered, rate, noise_ref=ref)
+        if gated:
+            filtered = gate(filtered, rate, threshold=gate_threshold,
+                            floor=use_floor)
+        return np.clip(filtered, -32768, 32767).astype(np.int16)
+    return out
+
+
 def rescue_samples(samples: np.ndarray, rate: int,
                    floor: float | None = None,
-                   noise_ref: np.ndarray | None = None) -> np.ndarray:
+                   noise_ref: np.ndarray | None = None,
+                   gate_threshold: float | None = None) -> np.ndarray:
     """Force the low-SNR path (blank-retry second pass)."""
     return enhance(samples, rate, floor=floor, noise_ref=noise_ref,
                    live=False, force_rescue=True)

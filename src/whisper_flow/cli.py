@@ -181,6 +181,7 @@ def list_devices(config_dir: ConfigDirOption = None):
 def init_config(config_dir: ConfigDirOption = None):
     """Initialize configuration files with defaults."""
     flow_app = WhisperFlow(config_dir)
+    flow_app.config.ensure_config_files()
     typer.echo(f"✓ Configuration files initialized in {flow_app.config.config_dir}")
     typer.echo("\nNext steps:")
     typer.echo("1. Run 'whisper-flow validate' to check your setup")
@@ -217,7 +218,7 @@ def daemon(
             typer.echo("\nDaemon stopped by user")
     except ImportError as e:
         typer.echo(f"Error: Missing dependency for daemon mode: {e}", err=True)
-        typer.echo("Install with: pip install whisper-flow", err=True)
+        typer.echo("Install with: pip install 'whisper-flow[daemon]'", err=True)
         raise typer.Exit(1)
     except Exception as e:
         typer.echo(f"Error starting daemon: {e}", err=True)

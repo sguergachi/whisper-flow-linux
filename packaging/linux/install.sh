@@ -11,10 +11,18 @@ BIN_DIR="${WHISPER_FLOW_BIN:-$HOME/.local/bin}"
 UNIT_DIR="${WHISPER_FLOW_UNIT_DIR:-$HOME/.config/systemd/user}"
 CONFIG_DIR="$HOME/.config/whisper-flow"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# The checkout this script sits in, two directories up.
-SRC_DIR="$(cd "$HERE/../.." && pwd)"
-TEMPLATE_DIR="$SRC_DIR/packaging/linux"
-INSTALL_TARGET=("$SRC_DIR")
+# Works from a source checkout and from the released bundle: the bundle ships
+# a wheel and the unit templates next to this script, a checkout has them two
+# directories up.
+if compgen -G "$HERE"/*.whl > /dev/null; then
+    SRC_DIR="$HERE"
+    TEMPLATE_DIR="$HERE"
+    INSTALL_TARGET=("$HERE"/*.whl)
+else
+    SRC_DIR="$(cd "$HERE/../.." && pwd)"
+    TEMPLATE_DIR="$SRC_DIR/packaging/linux"
+    INSTALL_TARGET=("$SRC_DIR")
+fi
 
 say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m warning:\033[0m %s\n' "$*"; }
@@ -151,8 +159,8 @@ fi
 if [[ ! -f "$CONFIG_DIR/.env" ]]; then
     say "Writing a starter config to $CONFIG_DIR/.env"
     cat > "$CONFIG_DIR/.env" <<'EOF'
-# The app runs its own speech engine. To use a whisper.cpp server of yours:
-# WHISPER_FLOW_LOCAL_WHISPER_URL=http://192.168.1.20:8080
+# Transcription backend: a local whisper.cpp server, which is the only one.
+WHISPER_FLOW_LOCAL_WHISPER_URL=http://127.0.0.1:8082
 
 WHISPER_FLOW_HOTKEY_TRANSCRIBE=super+alt
 WHISPER_FLOW_HOTKEY_AUTO_TRANSCRIBE=ctrl+super+alt

@@ -282,7 +282,7 @@ def test_the_cafe_rescue_learns_the_room_from_its_quiet_not_its_opening(
         boost._write_wav(str(path), clip, rate)
     seen = {}
 
-    def rescue(samples, rate, floor=None, noise_ref=None):
+    def rescue(samples, rate, floor=None, noise_ref=None, gate_threshold=None):
         seen["ref"] = noise_ref
         return samples
 

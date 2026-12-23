@@ -25,7 +25,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-import uuid
 import zipfile
 from pathlib import Path
 
@@ -336,12 +335,6 @@ def _verify_model_file(model: str, path: Path) -> bool:
                 log(f"[BACKEND] model {model} file appears empty/corrupted (zero header)")
                 return False
         return True
-    except OSError as e:
-        # Locked by a scanner, no permission, too many open files: that says
-        # nothing against the file, and False gets it deleted and fetched
-        # again. A worker that cannot read it either says so itself.
-        log(f"[BACKEND] could not check model {model}: {e}")
-        return True
     except Exception as e:
         log(f"[BACKEND] model verify failed for {model}: {e}")
         return False
@@ -610,37 +603,6 @@ def usable_cores() -> int:
     return max(2, min(8, min(_physical_cores(logical), logical)))
 
 
-def _windows_memory_gb() -> tuple[float, float]:
-    """(installed, available) memory in GB; zeros off Windows or on failure."""
-    if sys.platform != "win32":
-        return 0.0, 0.0
-    try:
-        import ctypes
-        import ctypes.wintypes
-
-        class Status(ctypes.Structure):
-            _fields_ = [
-                ("dwLength", ctypes.wintypes.DWORD),
-                ("dwMemoryLoad", ctypes.wintypes.DWORD),
-                ("ullTotalPhys", ctypes.c_ulonglong),
-                ("ullAvailPhys", ctypes.c_ulonglong),
-                ("ullTotalPageFile", ctypes.c_ulonglong),
-                ("ullAvailPageFile", ctypes.c_ulonglong),
-                ("ullTotalVirtual", ctypes.c_ulonglong),
-                ("ullAvailVirtual", ctypes.c_ulonglong),
-                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-            ]
-
-        status = Status()
-        status.dwLength = ctypes.sizeof(Status)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-            gb = 1024 ** 3
-            return status.ullTotalPhys / gb, status.ullAvailPhys / gb
-    except Exception:
-        pass
-    return 0.0, 0.0
-
-
 def total_ram_gb() -> float:
     """Roughly how much memory this machine has, or 0.0 if it will not say."""
     try:
@@ -649,7 +611,31 @@ def total_ram_gb() -> float:
             return pages * os.sysconf("SC_PAGE_SIZE") / (1024 ** 3)
     except (OSError, ValueError, AttributeError):
         pass
-    return _windows_memory_gb()[0]
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            import ctypes.wintypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.wintypes.DWORD),
+                    ("dwMemoryLoad", ctypes.wintypes.DWORD),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            status = Status()
+            status.dwLength = ctypes.sizeof(Status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return status.ullTotalPhys / (1024 ** 3)
+        except Exception:
+            pass
+    return 0.0
 
 
 def machine_facts() -> str:
@@ -665,7 +651,32 @@ def machine_facts() -> str:
     drv = (_driver_version
            or os.environ.get(DRIVER_VERSION_ENV, "").strip()
            or "none")
-    ram, avail = total_ram_gb(), _windows_memory_gb()[1]
+    ram = avail = 0.0
+    try:
+        ram = total_ram_gb()
+        if sys.platform == "win32":
+            import ctypes
+            import ctypes.wintypes
+
+            class _S(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.wintypes.DWORD),
+                    ("dwMemoryLoad", ctypes.wintypes.DWORD),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            st = _S()
+            st.dwLength = ctypes.sizeof(_S)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                avail = st.ullAvailPhys / (1024 ** 3)
+    except Exception:
+        pass
     return (f"cpu={cpu} ram_total={ram:.1f}GB ram_avail={avail:.1f}GB "
             f"nvidia_drv={drv}")
 
@@ -710,7 +721,31 @@ def available_ram_gb() -> float:
                     return int(line.split()[1]) / (1024 ** 2)
     except (OSError, ValueError):
         pass
-    return _windows_memory_gb()[1]
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            import ctypes.wintypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.wintypes.DWORD),
+                    ("dwMemoryLoad", ctypes.wintypes.DWORD),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            status = Status()
+            status.dwLength = ctypes.sizeof(Status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return status.ullAvailPhys / (1024 ** 3)
+        except Exception:
+            pass
+    return 0.0
 
 
 def _fits_now(model: str, available_gb: float) -> bool:
@@ -997,8 +1032,8 @@ def _acquire_install_lock(config_dir, cancel_event=None,
     the same unpack target: WinError 32 on the rename, half-unpacked
     engines, and poisoned DLL sets. The lock file serializes them; the
     waiter retries every 0.5s, honours cancel_event, and steals the lock
-    when its mtime proves the holder died (a holder touches it for as long
-    as it lives, so anything older than 120s is dead). Past `timeout` it raises
+    when its mtime proves the holder died (holders touch it per downloaded
+    chunk, so anything older than 120s is dead). Past `timeout` it raises
     InstallBusyError instead of proceeding unserialized — overlapping
     writes corrupt; waiting callers retry later. Returns the path to
     unlink on release, or None when locking is impossible (then the
@@ -1014,13 +1049,11 @@ def _acquire_install_lock(config_dir, cancel_event=None,
     while True:
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            token = f"{os.getpid()} {uuid.uuid4().hex}"
             try:
-                os.write(fd, token.encode())
+                os.write(fd, str(os.getpid()).encode())
             except OSError:
                 pass
             os.close(fd)
-            _keep_lock_fresh(path, token)
             return path
         except FileExistsError:
             pass
@@ -1050,43 +1083,9 @@ def _acquire_install_lock(config_dir, cancel_event=None,
         _time.sleep(0.5)
 
 
-# Lock path -> (what we wrote in it, the event that ends its heartbeat).
-_held_locks: dict[str, tuple[str, threading.Event]] = {}
-
-
-def _lock_is_ours(path, token: str) -> bool:
-    try:
-        return Path(path).read_text(encoding="utf-8") == token
-    except (OSError, ValueError):
-        return False
-
-
-def _keep_lock_fresh(path, token: str) -> None:
-    """Touch the lock until it is released or is no longer ours.
-
-    Downloads used to do this per chunk, but compiling the CUDA engine or a
-    slow unpack has no chunks: past two minutes a second process took the
-    lock from a live install and both wrote the same folder.
-    """
-    done = threading.Event()
-    _held_locks[str(path)] = (token, done)
-
-    def beat():
-        while not done.wait(20.0) and _lock_is_ours(path, token):
-            _touch(path)
-
-    threading.Thread(target=beat, daemon=True,
-                     name="whisper-flow-install-lock").start()
-
-
 def _release_install_lock(path) -> None:
     if path is None:
         return
-    token, done = _held_locks.pop(str(path), (None, None))
-    if done is not None:
-        done.set()
-    if token is not None and not _lock_is_ours(path, token):
-        return                  # taken over since: it is the new holder's
     try:
         Path(path).unlink(missing_ok=True)
     except OSError:
@@ -1147,12 +1146,6 @@ def _download(url: str, dest: Path, progress=None, cancel_event=None,
                     etag = response.headers.get("ETag", "")
                     validator = (etag if etag and not etag.startswith("W/") else
                                  response.headers.get("Last-Modified"))
-                if str(response.headers.get("Content-Type", "")).lower(
-                        ).startswith("text/html"):
-                    # Hotel and airport networks answer every address with
-                    # their own sign-in page, complete and with status 200.
-                    raise RuntimeError("the network sent a web page instead of "
-                                       "the file. Sign in to it and try again")
                 done = offset
                 last_report = 0.0
                 with open(tmp, "ab" if offset else "wb") as f:
@@ -1571,15 +1564,12 @@ class LocalBackend:
         self._ready = False
         self._last_started_model = None
         self._lock = threading.RLock()
-        # Set for good by close(): nothing may be started after it.
-        self._closing = False
-        # The worker being loaded, which close() ends without the lock.
-        self._loading = None
         # Consecutive 0xC0000005 deaths of the same engine file, and when the
         # server last stayed up. Reset by any start that survives past a
         # minute; the reinstall below resets the count.
         self._crash_count = 0
         self._crash_engine: str | None = None
+        self._last_healthy_at = 0.0
         # Identity of the engine file installed by the last reinstall, and
         # whether the plain-build fallback already ran. Crashes that survive
         # a fresh download implicate the BLAS path itself, not the bytes.
@@ -1669,34 +1659,15 @@ class LocalBackend:
             f"available here; using {fallback} instead")
         return fallback
 
-    def _adopt_worker(self, process) -> None:
-        self._loading = process
-        _adopt_into_job(self._job, process)
-        if self._closing:
-            process.kill()
-
     def _start_resident(self, model: str | None) -> str | None:
         from .resident import ReferenceDecodeError, ResidentWorker
 
         with self._lock:
-            if self._closing:
-                return None
             if self._resident and self._resident.alive:
                 return self.url
             self._stop_locked()
             model = model or self.decode_model()
             if not model or not self.model_path(model).is_file():
-                return None
-            path = self.model_path(model)
-            if not _verify_model_file(model, path):
-                # Ours to delete only in our own folder. Gone, it reads as
-                # not downloaded and is fetched again; kept, it would fail
-                # every start from here on.
-                if path.parent == _model_dir(self.config.config_dir):
-                    try:
-                        path.unlink(missing_ok=True)
-                    except OSError as e:
-                        log(f"[BACKEND] could not remove {path.name}: {e}")
                 return None
             # The Linux worker is a CPU build.
             gpu = (sys.platform == "win32"
@@ -1720,16 +1691,12 @@ class LocalBackend:
                         exe, self.model_path(model), self._thread_count(), gpu,
                         self._stderr_path,
                         creationflags=no_console_flags(),
-                        adopt=self._adopt_worker, env=env,
+                        adopt=lambda proc: _adopt_into_job(self._job, proc), env=env,
                         flash_attn=not standard_kernels, kind=model_kind(model),
                     )
                     try:
-                        # Twice on a GPU, whose kernels can go wrong between
-                        # one decode and the next. A processor gives the same
-                        # answer both times.
-                        errors = self._resident.verify_reference(
-                            reference, passes=2 if gpu else 1)
-                        log(f"[BACKEND] known-speech check passed: {errors}; "
+                        errors = self._resident.verify_reference(reference)
+                        log(f"[BACKEND] known-speech check passed twice: {errors}; "
                             f"standard kernels={standard_kernels}")
                         break
                     except ReferenceDecodeError as e:
@@ -1749,8 +1716,6 @@ class LocalBackend:
             except Exception as e:
                 self._resident_failed = True
                 self._stop_locked()
-                if self._closing:
-                    return None         # we ended it; nothing is wrong
                 # Windows falls back to whisper-cli because endpoint security
                 # there kills server listeners. Linux has whisper-server and
                 # nothing against it, so it simply goes back to that.
@@ -1800,12 +1765,8 @@ class LocalBackend:
         if self._resident is not None:
             self._resident_failed = True
             self._ready = False
-            # As in _start_resident: whisper-cli on Windows, whisper-server on
-            # Linux, where nothing stops it.
-            if sys.platform == "win32":
-                self.set_cli_mode(True)
-            log("[BACKEND] resident worker exited; using the fallback engine "
-                "without re-downloads")
+            self.set_cli_mode(True)
+            log("[BACKEND] resident worker exited; using CLI fallback without engine re-downloads")
             return False
         try:
             crashed = code if isinstance(code, int) else -1
@@ -1910,6 +1871,14 @@ class LocalBackend:
             pass
         return usable_cores()
 
+    def note_healthy(self) -> None:
+        """Call when the server has stayed up long enough to trust the bytes."""
+        try:
+            self._crash_count = 0
+            self._crash_engine = None
+            self._last_healthy_at = time.monotonic()
+        except Exception:
+            pass
 
     def _reinstall_cpu_engine(self) -> bool:
         """Delete the suspect CPU engine and fetch a pristine copy.
@@ -1985,10 +1954,7 @@ class LocalBackend:
         engine shadowing a fresh download is visible, not silent.
         """
         if self.resident_available():
-            worker = self.worker_exe(
-                model_kind(self.chosen_model() or self.config.model_name))
-            if worker is not None:
-                return worker
+            return bundled_dir() / "worker" / "whisper-flow-worker.exe"
         if self.installed_engine().startswith("cuda"):
             shared_cuda = _shared_runtime() / "cuda" / self._exe_name
             if shared_cuda.exists():
@@ -2385,9 +2351,12 @@ class LocalBackend:
             pass
 
     # ------------------------------------------------------------- install
-    def install(self, model: str | None = None,
+    def install(self, model: str | None = None, force_download: bool = False,
                 progress=None, cancel_event=None) -> bool:
         """Fetch the engine and model into the user's data directory.
+
+        `force_download` ignores anything bundled, which is how the GPU
+        upgrade replaces the shipped CPU engine.
 
         `progress` is called with (stage, fraction) as bytes arrive, so a
         setup window can draw a bar. Without it the only feedback is the
@@ -2405,12 +2374,13 @@ class LocalBackend:
         lock_path = _acquire_install_lock(self.config.config_dir,
                                           cancel_event=cancel_event)
         try:
-            return self._install_locked(model, progress, cancel_event,
-                                        lock_path)
+            return self._install_locked(model, force_download, progress,
+                                        cancel_event, lock_path)
         finally:
             _release_install_lock(lock_path)
 
     def _install_locked(self, model: str | None = None,
+                        force_download: bool = False,
                         progress=None, cancel_event=None,
                         lock_path=None) -> bool:
         """install() with the cross-process download mutex already held."""
@@ -2422,7 +2392,12 @@ class LocalBackend:
 
         wanted = self.installed_engine() if self.resident_available() else wanted_engine(accelerator)
         downloaded_model = _model_dir(self.config.config_dir) / f"{model}.bin"
-        have_exe = self.server_exe.exists()
+        # The engine this machine wants does not always live in the flat
+        # runtime directory: on Linux the source-built CUDA engine has its
+        # own directory, because it cannot sit beside the CPU build without
+        # the two clobbering each other whenever either is refreshed.
+        engine_exe = self._engine_exe(wanted)
+        have_exe = engine_exe.exists() if force_download else self.server_exe.exists()
         # An engine built for the wrong thing is not an engine we have.
         #
         # This is the whole of the bug that made a GPU machine slower than a
@@ -2440,7 +2415,8 @@ class LocalBackend:
                 f"not the {wanted} one this machine wants; fetching it")
             have_exe = False
 
-        have_model = self.model_path(model).exists()
+        have_model = (downloaded_model.exists() if force_download
+                      else self.model_path(model).exists())
 
         try:
             if not have_exe:
@@ -2536,9 +2512,6 @@ class LocalBackend:
                 _download(model_url(model), downloaded_model, report,
                           cancel_event=cancel_event,
                           keepalive=lock_path)
-                if not _verify_model_file(model, downloaded_model):
-                    downloaded_model.unlink(missing_ok=True)
-                    raise RuntimeError("the download was not a speech model")
 
             self._notify("Speech model ready")
             return True
@@ -3131,8 +3104,6 @@ class LocalBackend:
         if self._reconsider_cli_mode(model):
             return None
         with self._lock:
-            if self._closing:
-                return None
             if self._process and self._process.poll() is None:
                 return self.url
 
@@ -3340,14 +3311,7 @@ class LocalBackend:
                 quiet_period = 12.0
             else:
                 quiet_period = 4.0
-            probe_every = 3.0
-            if sys.platform != "win32":
-                # The crashes the silence is there for are Windows' own. Here
-                # it only held a server that was up in a second back for
-                # twenty, at every start and every revive.
-                quiet_period, probe_every = 0.5, 0.25
-            if self._wait_until_ready(quiet_period=quiet_period,
-                                      probe_every=probe_every):
+            if self._wait_until_ready(quiet_period=quiet_period):
                 # Ready means the port accepts connections. If our child
                 # already exited, that is an orphan (or a foreign server)
                 # answering - the exact failure stop_strays exists to prevent.
@@ -3455,8 +3419,7 @@ class LocalBackend:
         return f"http://127.0.0.1:{port}"
 
     def _wait_until_ready(self, timeout: float = 120.0,
-                          quiet_period: float = 0.5,
-                          probe_every: float = 3.0) -> bool:
+                          quiet_period: float = 0.5) -> bool:
         """Loading a multi-gigabyte model into VRAM is not instant.
 
         Probed with a complete HTTP request, never a bare TCP open-close:
@@ -3469,8 +3432,7 @@ class LocalBackend:
         Nothing touches the port for the first `quiet_period` seconds: a
         request landing mid-load is the worst moment to make contact, so
         the wait stays silent while the model almost certainly still is.
-        Afterwards at most one request per `probe_every` — never a hammer
-        loop.
+        Afterwards at most one request per 3s — never a hammer loop.
         """
         import http.client
 
@@ -3501,34 +3463,12 @@ class LocalBackend:
                         conn.close()
                 except Exception:
                     pass
-            time.sleep(probe_every)
+            time.sleep(3.0)
         return False
 
     def stop(self) -> None:
         with self._lock:
             self._stop_locked()
-
-    def close(self) -> None:
-        """Stop for good, because this process is ending.
-
-        A model being loaded holds the lock for as long as the load takes,
-        and waiting for that kept a process with no icon alive - and the next
-        launch away. Ending the engine it is waiting for ends the wait.
-        """
-        self._closing = True
-        for process in (self._loading, self._process):
-            try:
-                if process is not None and process.poll() is None:
-                    process.kill()
-            except Exception as e:
-                log(f"[BACKEND] could not end the engine: {e}")
-        if not self._lock.acquire(timeout=5):
-            log("[BACKEND] a start is still going; leaving without it")
-            return
-        try:
-            self._stop_locked()
-        finally:
-            self._lock.release()
 
     def _stop_locked(self) -> None:
         """Reap the child while the caller owns the lifecycle lock."""
@@ -3574,8 +3514,6 @@ class LocalBackend:
             return False
 
     def set_cli_mode(self, enabled: bool) -> None:
-        if self._closing:
-            return              # an engine we ended ourselves proves nothing
         try:
             self._cli_mode_marker.parent.mkdir(parents=True, exist_ok=True)
             if enabled:
@@ -3752,8 +3690,8 @@ class LocalBackend:
         cache[key] = supported
         return supported
 
-    def transcribe_file_cli(self, wav_path, model=None,
-                            timeout: float | None = None) -> str | None:
+    def transcribe_file_cli(self, wav_path, model=None, language: str = "en",
+                            timeout: float = 180.0) -> str | None:
         """Transcribe one file with whisper-cli: no server, no port.
 
         Last resort for a machine where the server process cannot stay up
@@ -3784,12 +3722,6 @@ class LocalBackend:
             except OSError:
                 return None
 
-            if timeout is None:
-                # Grows with the recording, as the server's does: a fixed
-                # three minutes lost the long dictations on a slow machine.
-                from .transcription import final_timeout, wav_duration
-                timeout = final_timeout(wav_duration(str(wav)))
-
             # CLIs that died natively this session stay dead: retrying a
             # binary that 0xC0000005s on model load wastes a model load
             # (18s on the report machine) per utterance, per candidate.
@@ -3806,7 +3738,7 @@ class LocalBackend:
                 try:
                     base = tmpdir / "out"
                     cmd = [str(cli), "-m", str(mpath), "-f", str(wav),
-                           "-l", getattr(self.config, "language", None) or "en",
+                           "-l", language or "en",
                            "--output-txt", "--output-file", str(base)]
                     log(f"[BACKEND] CLI fallback transcribing "
                         f"{wav.stat().st_size // 1024}KB with {model} "

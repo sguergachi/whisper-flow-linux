@@ -62,11 +62,13 @@ def mock_config():
     config.sample_rate = 16000
     config.frame_ms = 30
     config.vad_mode = 3
+    config.silence_timeout = 2.0
     config.mic_device_index = None
     config.daemon_enabled = True
     config.hotkey_transcribe = "ctrl+shift+t"
     config.hotkey_auto_transcribe = "ctrl+shift+a"
     config.notification_timeout = 5000
+    config.pystray_backend = "gtk"
     config.auto_stop_silence_duration = 2.0
     config.config_dir = Path("/tmp/test-config")
     return config
@@ -88,9 +90,52 @@ def mock_system_manager():
     manager = Mock(spec=SystemManager)
     manager.notify.return_value = None
     manager.get_active_window_title.return_value = "Test Window"
+    manager.get_highlighted_text.return_value = None
     manager.paste_text.return_value = True
     manager.copy_to_clipboard.return_value = True
     return manager
+
+
+@pytest.fixture
+def mock_audio_recorder():
+    """Create a mock audio recorder."""
+    recorder = Mock()
+    recorder.record_push_to_talk.return_value = "/tmp/test_audio.wav"
+    recorder.record_until_silence.return_value = "/tmp/test_audio.wav"
+    return recorder
+
+
+@pytest.fixture
+def mock_transcription_service():
+    """Create a mock transcription service."""
+    service = Mock()
+    service.transcribe_audio.return_value = "This is a test transcript"
+    return service
+
+
+@pytest.fixture
+def sample_audio_file():
+    """Create a sample audio file for testing."""
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_file:
+        # Create minimal WAV file for testing
+        import struct
+        import wave
+
+        with wave.open(tmp_file.name, "wb") as wav_file:
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(16000)
+            # Write 1 second of silence
+            silence = struct.pack("<h", 0) * 16000
+            wav_file.writeframes(silence)
+
+        yield tmp_file.name
+
+        # Cleanup
+        try:
+            os.unlink(tmp_file.name)
+        except Exception:
+            pass
 
 
 @pytest.fixture(autouse=True)

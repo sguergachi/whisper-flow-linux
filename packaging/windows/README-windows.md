@@ -43,7 +43,7 @@ requires no Windows service, firewall change, CUDA toolkit, or administrator
 access. On an NVIDIA machine it uses Vulkan through the existing graphics
 driver. CPU machines use the same resident worker on the CPU.
 
-**Settings → Model → Use my GPU** downloads and selects
+**Settings → Speech → Install GPU engine** downloads and selects
 `ggml-large-v3-turbo`. The Windows Vulkan worker is already included, so
 there is no CUDA engine archive to install. The model download is about
 1.6 GB; interrupted downloads retry and resume when the server supplies a
@@ -63,8 +63,8 @@ settings are ignored: shortening recordings by resampling changed the pitch
 and made live and final decoding hear different speech. The app's speed comes
 from the GPU and keeping the model loaded.
 
-The legacy HTTP engine is still available under **Settings → Dictation →
-Engine → Local engine → server**, or with `WHISPER_FLOW_LOCAL_ENGINE_TRANSPORT=server`.
+The legacy HTTP engine is still available under **Speech → Advanced → Local
+engine → server**, or with `WHISPER_FLOW_LOCAL_ENGINE_TRANSPORT=server`.
 Its Visual C++ runtime DLLs ship alongside the application and are copied
 beside downloaded engines; there is no separate elevated runtime installer.
 An explicit Server URL continues to use that external server.
@@ -108,7 +108,7 @@ security policies; this design does not disable or alter them.
 
 ## When something is wrong
 
-Right-click the tray icon and choose **Check setup**. It checks the
+Right-click the tray icon and choose **Test Configuration**. It checks the
 transcription backend, whether the server actually answers, the microphone,
 and the hotkeys. If anything fails, the full report is copied to the
 clipboard ready to paste into a bug report.

@@ -351,6 +351,7 @@ class WaitingWindow:
 def _waiting(daemon, window=None):
     window = window or WaitingWindow()
     daemon._setup_process = window
+    daemon._setup_waiting = True
     daemon._setup_shown = False
     return window
 
@@ -369,6 +370,7 @@ def test_prewarming_builds_a_window_nobody_has_asked_for_yet(daemon, monkeypatch
     assert popen.call_args.kwargs["env"]["WHISPER_FLOW_SETTINGS_RESIDENT"] == "1"
     # Without a pipe there is no way to tell it the click has happened.
     assert popen.call_args.kwargs["stdin"] is not None
+    assert daemon._setup_waiting is True
     assert daemon._setup_shown is False
     # Source runs launch python.exe (console); hide its prompt at login.
     expected = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -385,6 +387,7 @@ def test_the_click_shows_the_waiting_window_rather_than_starting_a_process(
         popen.assert_not_called()
 
     assert window.written == ["show\n"]
+    assert daemon._setup_waiting is False
     assert daemon._setup_shown is True
 
 

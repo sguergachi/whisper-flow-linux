@@ -4,8 +4,9 @@ import math
 import re
 import time
 import wave
-from bisect import bisect_right
 from pathlib import Path
+
+import requests
 
 from .config import Config
 from .logging import log
@@ -85,27 +86,24 @@ def _collapse_word_loop(words: list[str]) -> list[str]:
     if n < 2:
         return words
     keys = [_token_key(w) for w in words]
-    where: dict[str, list[int]] = {}
-    for position, key in enumerate(keys):
-        where.setdefault(key, []).append(position)
     out: list[str] = []
     i = 0
     while i < n:
         remaining = n - i
         best_len = 0
         best_copies = 0
-        # A repeated unit starts with the same word again, so only the later
-        # places that word stands are worth looking at. Trying every length
-        # at every position was cubic in the transcript length: a five-minute
-        # dictation paid seconds of pure Python per pass, on top of the
-        # decode, in both the live and the closing path.
-        spots = where[keys[i]]
-        for spot in spots[bisect_right(spots, i):]:
-            unit_len = spot - i
-            if unit_len > remaining // 2:
-                break
+        for unit_len in range(1, remaining // 2 + 1):
             thresh = _repeat_threshold(unit_len)
             if remaining < unit_len * thresh:
+                continue
+            # A repeated unit starts with the same word again. Checking
+            # that one word first keeps the common case - ordinary speech
+            # with no loop in it - from slicing a candidate unit out of
+            # the transcript for every length at every position, which
+            # made this cubic in the transcript length: a five-minute
+            # dictation paid seconds of pure Python per pass, on top of
+            # the decode, in both the live and the closing path.
+            if keys[i + unit_len] != keys[i]:
                 continue
             unit = keys[i:i + unit_len]
             if not any(unit):
@@ -208,9 +206,9 @@ def is_hallucination(text: str | None) -> bool:
     # says. Whisper invents unbounded tag words for nature beds ([birdsong],
     # [wind], [SOUND]...), so no keyword list can close the set.
     outside = re.sub(r"[\*\[\(\{][^\]\)\}]*[\*\]\)\}]", " ", t)
-    # Any letter or digit, in any script: asking for A-Z threw away every
-    # dictation in Russian or Greek, and a phone number on its own.
-    return not any(ch.isalnum() for ch in outside)
+    if re.search(r"[A-Za-z]", outside):
+        return False
+    return True
 
 
 # A recording can run to the configured maximum, and a CPU-only machine
@@ -458,17 +456,14 @@ class TranscriptionService:
         if getattr(self.config, "suppress_nst", False):
             data["suppress_nst"] = "true"
         # English-locked installs (common) stay stable under noise; a free
-        # language id on café music hallucinates other languages. "auto" is
-        # sent too: the server was started with English as its default.
-        data["language"] = str(getattr(self.config, "language", None) or "en")
+        # language id on café music hallucinates other languages.
+        language = getattr(self.config, "language", None) or "en"
+        if language and language != "auto":
+            data["language"] = str(language)
         if self.config.fast_encoder:
             context = audio_context(wav_duration(audio_path))
             if context:
                 data["audio_ctx"] = str(context)
-
-        # Here, not at the top: most installs talk to the worker over pipes and
-        # never need it, and it is a quarter of the daemon's import time.
-        import requests
 
         with open(audio_path, "rb") as audio_file:
             resp = requests.post(

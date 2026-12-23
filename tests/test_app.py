@@ -551,7 +551,7 @@ def test_a_quiet_recording_is_retried_louder_before_giving_up(monkeypatch, tmp_p
         def transcribe_audio(self, path, **kw):
             attempts.append(path)
             # Blank for the original, text once it has been amplified.
-            return "hello there" if path.endswith(".retry.wav") else None
+            return "hello there" if path.endswith(".louder.wav") else None
 
     flow = app_module.WhisperFlow.__new__(app_module.WhisperFlow)
     flow.transcription_service = Service()
@@ -559,8 +559,8 @@ def test_a_quiet_recording_is_retried_louder_before_giving_up(monkeypatch, tmp_p
     result = flow._transcribe_allowing_for_a_whisper(str(quiet))
     assert result == "hello there"
     assert len(attempts) == 2
-    assert attempts[1].endswith(".retry.wav")
-    assert not (tmp_path / "quiet.wav.retry.wav").exists()   # cleaned up
+    assert attempts[1].endswith(".louder.wav")
+    assert not (tmp_path / "quiet.wav.louder.wav").exists()   # cleaned up
 
 
 def test_a_recording_that_transcribes_is_not_retried(tmp_path):
@@ -645,7 +645,7 @@ def test_a_music_short_transcript_is_redecoded_steered(monkeypatch, tmp_path):
     assert kwargs.get("temperature") == 0.6
     assert "music" in (kwargs.get("prompt") or "")
     # The steered audio is written beside the source and cleaned up.
-    assert not (tmp_path / "x.wav.retry.wav").exists()
+    assert not (tmp_path / "x.wav.music.wav").exists()
     # And the rescue copy is kept for the audio-debug folder.
     assert (audio_debug.last_dir(tmp_path) / "music_steer.wav").exists()
 
@@ -1042,4 +1042,4 @@ def test_a_boost_that_heard_nothing_is_not_run_twice(tmp_path):
     flow._finalize_audio_debug = lambda **kw: None
 
     assert flow._transcribe_allowing_for_a_whisper(str(audio)) is None
-    assert passes == ["audio_file.wav", "audio_file.wav.retry.wav"]
+    assert passes == ["audio_file.wav", "audio_file.wav.boosted.wav"]

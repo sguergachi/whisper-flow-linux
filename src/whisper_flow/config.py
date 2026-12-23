@@ -7,10 +7,6 @@ from typing import Literal
 
 IS_WINDOWS = sys.platform == "win32"
 
-# The longest single recording. The speech worker refuses more than ten
-# minutes of audio outright, and every word of a refused clip is lost.
-MAX_RECORDING_SECONDS = 590.0
-
 
 def default_config_dir() -> Path:
     """Where settings live, per platform convention.
@@ -136,26 +132,30 @@ class Config(BaseSettings):
         gt=0,
         description="Audio frame duration in milliseconds",
     )
+    silence_timeout: float = Field(
+        default=1.5,
+        gt=0.0,
+        description="Silence timeout in seconds",
+        validation_alias=AliasChoices(
+            "SILENCE_TIMEOUT", "WHISPER_FLOW_SILENCE_TIMEOUT"),
+    )
     sample_rate: int = Field(
         default=16000,
         gt=0,
         description="Audio sample rate in Hz",
         validation_alias=AliasChoices("SAMPLE_RATE", "WHISPER_FLOW_SAMPLE_RATE"),
     )
-    language: str = Field(
-        default="en",
-        description="Spoken language code for the speech engine, or auto to "
-                    "detect it. Parakeet always detects",
-    )
     speedup_audio: float = Field(
         default=1,
         description="Audio speed multiplier (1.0 = normal speed, 1.5 = 1.5x speed, etc.)",
+        env="WHISPER_FLOW_SPEEDUP_AUDIO",
     )
     trim_silence: bool = Field(
         # Nothing to gain on a short dictation and 2.3x on a long one, where
         # the wait is actually felt. See audio.trim_silence.
         default=True,
         description="Drop silence either side of the speech before transcribing",
+        env="WHISPER_FLOW_TRIM_SILENCE",
     )
 
     # UI configuration
@@ -164,12 +164,14 @@ class Config(BaseSettings):
         description="Notification timeout in milliseconds",
         ge=1000,
         le=10000,
+        env="WHISPER_FLOW_NOTIFICATION_TIMEOUT",
     )
 
     # Daemon Configuration
     daemon_enabled: bool = Field(
         default=True,
         description="Enable daemon mode with system tray",
+        env="WHISPER_FLOW_DAEMON_ENABLED",
     )
     auto_stop_silence_duration: float = Field(
         # Long on purpose: auto-transcribe is for dictating at length, and a
@@ -183,52 +185,66 @@ class Config(BaseSettings):
             "WHISPER_FLOW_AUTO_STOP_SILENCE",
             "WHISPER_FLOW_AUTO_STOP_SILENCE_DURATION"),
     )
+    pystray_backend: str = Field(
+        default="gtk",
+        description="Pystray backend for system tray (gtk, appindicator, xorg)",
+        validation_alias=AliasChoices("PYSTRAY_BACKEND",
+                                      "WHISPER_FLOW_PYSTRAY_BACKEND"),
+    )
 
     # Stability and timeout configuration
     max_recording_duration: float = Field(
         default=400.0,
         description="Maximum recording duration in seconds before forced stop",
         ge=60.0,
-        le=1800.0,          # accepted, then held to MAX_RECORDING_SECONDS
+        le=1800.0,  # 30 minutes max
+        env="WHISPER_FLOW_MAX_RECORDING_DURATION",
     )
     processing_lock_timeout: float = Field(
         default=5.0,
         description="Timeout for acquiring processing lock in seconds",
         ge=1.0,
         le=30.0,
+        env="WHISPER_FLOW_PROCESSING_LOCK_TIMEOUT",
     )
     watchdog_interval: float = Field(
         default=2.0,
         description="Watchdog check interval in seconds",
         ge=0.5,
         le=10.0,
+        env="WHISPER_FLOW_WATCHDOG_INTERVAL",
     )
     queue_request_timeout: float = Field(
         default=30.0,
         description="Maximum age of queued requests in seconds before dropping",
         ge=10.0,
         le=300.0,
+        env="WHISPER_FLOW_QUEUE_REQUEST_TIMEOUT",
     )
 
     notifications_enabled: bool = Field(
         default=True,
         description="Show desktop notifications at all",
+        env="WHISPER_FLOW_NOTIFICATIONS_ENABLED",
     )
     sounds_enabled: bool = Field(
         default=True,
         description="A soft sound when dictation starts and when it stops",
+        env="WHISPER_FLOW_SOUNDS_ENABLED",
     )
     notification_min_interval: float = Field(
         default=5.0,
         description="Seconds before the same notification may repeat",
         ge=0.0,
         le=3600.0,
+        env="WHISPER_FLOW_NOTIFICATION_MIN_INTERVAL",
     )
 
     # Live (streaming) transcription
     live_transcription: bool = Field(
         default=True,
         description="Type text as you speak instead of all at once on release",
+        env="WHISPER_FLOW_LIVE_TRANSCRIPTION",
     )
     keep_mic_hot: bool = Field(
         # Opening the capture stream is most of the wait between pressing the
@@ -243,6 +259,7 @@ class Config(BaseSettings):
         # seconds after each recording, as before.
         default=True,
         description="Keep the microphone initialised so dictation starts at once",
+        env="WHISPER_FLOW_KEEP_MIC_HOT",
     )
     lock_on_target: bool = Field(
         # Where dictation lands used to follow whatever was in front: the live
@@ -253,18 +270,21 @@ class Config(BaseSettings):
         # without pulling focus around while they work somewhere else.
         default=False,
         description="Deliver dictation to the field it was started in, even if you click away",
+        env="WHISPER_FLOW_LOCK_ON_TARGET",
     )
     live_interval: float = Field(
         default=0.5,
         description="Minimum seconds between live transcription passes",
         ge=0.3,
         le=5.0,
+        env="WHISPER_FLOW_LIVE_INTERVAL",
     )
 
     # Managed local speech engine
     manage_local_server: bool = Field(
         default=True,
         description="Download and run a local whisper.cpp server automatically",
+        env="WHISPER_FLOW_MANAGE_LOCAL_SERVER",
     )
     model_name: str = Field(
         # What ships with the build: the one model that keeps up with speech
@@ -272,16 +292,19 @@ class Config(BaseSettings):
         # offers better where the hardware allows it.
         default="ggml-base.en-q8_0",
         description="whisper.cpp model to download and run",
+        env="WHISPER_FLOW_MODEL_NAME",
     )
     local_server_port: int = Field(
         default=8082,
         description="Port for the managed local server",
         ge=1024,
         le=65535,
+        env="WHISPER_FLOW_LOCAL_SERVER_PORT",
     )
     local_engine_transport: Literal["auto", "server"] = Field(
         default="auto",
         description="Auto uses the resident Windows worker; server uses whisper.cpp HTTP",
+        env="WHISPER_FLOW_LOCAL_ENGINE_TRANSPORT",
     )
     echo_cancellation: bool = Field(
         default=True,
@@ -315,6 +338,7 @@ class Config(BaseSettings):
         # settings window. See transcription.audio_context.
         default=False,
         description="Match the encoder window to the length of each recording",
+        env="WHISPER_FLOW_FAST_ENCODER",
     )
 
     # --- Decode knobs -------------------------------------------------------
@@ -331,12 +355,14 @@ class Config(BaseSettings):
         ge=1,
         le=16,
         description="Beam search width (1 = greedy; 5+ explores alternatives)",
+        env="WHISPER_FLOW_BEAM_SIZE",
     )
     best_of: int = Field(
         default=2,
         ge=1,
         le=16,
         description="Candidate paths kept at each greedy step",
+        env="WHISPER_FLOW_BEST_OF",
     )
     repeat_decode: str = Field(
         # whisper.cpp decodes audio it is unsure of again, at rising
@@ -347,6 +373,7 @@ class Config(BaseSettings):
         # which are superseded anyway, decode once.
         default="final",
         description="Re-decode unsure audio: final transcript only, always, or off",
+        env="WHISPER_FLOW_REPEAT_DECODE",
     )
     no_speech_thold: float = Field(
         # Lower means the decoder tries harder on quiet clips instead of
@@ -355,6 +382,7 @@ class Config(BaseSettings):
         ge=0.0,
         le=1.0,
         description="No-speech probability threshold (lower tries harder)",
+        env="WHISPER_FLOW_NO_SPEECH_THOLD",
     )
     suppress_nst: bool = Field(
         # Experimental. Suppressing non-speech tokens stops [MUSIC] tags -
@@ -363,28 +391,33 @@ class Config(BaseSettings):
         # pasted. Off unless someone is testing it.
         default=False,
         description="Suppress non-speech tokens (experimental)",
+        env="WHISPER_FLOW_SUPPRESS_NST",
     )
 
     # Local whisper.cpp configuration
     local_whisper_url: str | None = Field(
         default=None,
         description="URL for local whisper.cpp server (e.g. http://localhost:8082)",
+        env="WHISPER_FLOW_LOCAL_WHISPER_URL",
     )
 
     # Hotkey Configuration
     hotkey_transcribe: str = Field(
         default_factory=lambda: _HOTKEYS["transcribe"],
         description="Hotkey for push-to-talk transcription",
+        env="WHISPER_FLOW_HOTKEY_TRANSCRIBE",
     )
     hotkey_auto_transcribe: str = Field(
         default_factory=lambda: _HOTKEYS["auto_transcribe"],
         description="Hotkey for auto-stop transcription",
+        env="WHISPER_FLOW_HOTKEY_AUTO_TRANSCRIBE",
     )
 
     # Logging configuration
     logging_enabled: bool = Field(
         default=False,  # Disable debug logging now that hotkeys work
         description="Enable debug logging and print statements",
+        env="WHISPER_FLOW_LOGGING_ENABLED",
     )
 
     # Leave the last recording on disk. Off: the audio exists only while its
@@ -394,6 +427,7 @@ class Config(BaseSettings):
     keep_debug_audio: bool = Field(
         default=False,
         description="Keep the last recording on disk for troubleshooting",
+        env="WHISPER_FLOW_KEEP_DEBUG_AUDIO",
     )
 
     # Keep a copy of every capture, not just the ones Whisper blanked.
@@ -404,13 +438,8 @@ class Config(BaseSettings):
     keep_all_captures: bool = Field(
         default=False,
         description="Archive every capture to the samples library",
+        env="WHISPER_FLOW_KEEP_ALL_CAPTURES",
     )
-
-    @field_validator("max_recording_duration", mode="after")
-    @classmethod
-    def cap_recording_length(cls, v):
-        """Settings once offered up to 1800, which lost the recording."""
-        return min(v, MAX_RECORDING_SECONDS)
 
     @field_validator("hotkey_auto_transcribe", mode="before")
     @classmethod
@@ -439,6 +468,12 @@ class Config(BaseSettings):
         path.mkdir(parents=True, exist_ok=True)
         return path
 
+    def ensure_config_files(self):
+        """Ensure configuration files exist with default content.
+
+        Creating the config directory is all there is to it: every setting
+        lives in the environment or the .env file, so nothing is written here.
+        """
 
 
 def reload_config(config_dir: Path | None = None) -> Config:

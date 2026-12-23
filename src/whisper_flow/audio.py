@@ -43,7 +43,7 @@ except ImportError:
 
 from . import audio_debug, denoise, echo
 from .boost import DEAD_PEAK, needs_boost, peak_of, soft_limit, speech_peak
-from .config import MAX_RECORDING_SECONDS, Config
+from .config import Config
 from .logging import log
 from .system import SystemManager
 
@@ -92,13 +92,10 @@ MAX_REOPENS = 2
 # spends the budget and carries on.
 SILENT_REOPEN_S = 1.0
 
-# How long a pinned microphone that gave only digital silence is passed over
-# before it gets another chance. One that is really dead costs a dictation
-# each time it is tried.
-AVOID_RETRY_S = 600.0
-
-# The longest single recording, whatever ceiling a caller names.
-MAX_UTTERANCE_SECONDS = MAX_RECORDING_SECONDS
+# The longest single recording, whatever the configured ceiling says. The
+# resident speech worker refuses more than ten minutes of audio outright, and
+# a deterministic refusal is retried and then loses the whole utterance.
+MAX_UTTERANCE_SECONDS = 590.0
 
 # The microphone is held ready between recordings only where that is safe to do
 # from three recorders at once: Windows (WASAPI shared mode) opens the same
@@ -495,11 +492,7 @@ def _raise_capture_priority() -> None:
         return
     try:
         import ctypes
-        # Declared, or the pseudo-handle comes back cut to 32 bits and names
-        # no thread at all. A loader of its own, so nobody else's is changed.
-        kernel32 = ctypes.WinDLL("kernel32")
-        kernel32.GetCurrentThread.restype = ctypes.c_void_p
-        kernel32.SetThreadPriority.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        kernel32 = ctypes.windll.kernel32
         kernel32.SetThreadPriority(kernel32.GetCurrentThread(),
                                    THREAD_PRIORITY_ABOVE_NORMAL)
     except Exception:
@@ -665,8 +658,6 @@ def _rescan_locked(unique) -> bool:
         for recorder in unique:
             # Logged again on the next open: the list it printed is stale.
             recorder._devices_logged = False
-            # New numbering, and perhaps the very device plugged back in.
-            recorder._avoid_device = None
             try:
                 with suppress_alsa_warnings():
                     recorder.pa = pyaudio.PyAudio()
@@ -773,7 +764,6 @@ class AudioRecorder:
         # left alone (a muted mic unmutes, a wrong device does not fix
         # itself, and only the user can tell which it was).
         self._avoid_device: int | None = None
-        self._avoided_at = float("-inf")
         self._devices_logged = False
         self._warm_chunk = None
         # What the device is actually running at. Equal to the configured
@@ -791,6 +781,7 @@ class AudioRecorder:
         # dictation, stay on the rescue path for the rest of the utterance
         # (and the final pass re-checks the full clip retroactively).
         self._rescue_latched = False
+        self._latched_floor: float | None = None
         if pyaudio is None:
             log("[AUDIO] pyaudio is not installed; recording is unavailable")
             return
@@ -1218,20 +1209,10 @@ class AudioRecorder:
                 return
             peak, _ = self._loudness(frames)
             if peak >= DEAD_PEAK:
-                avoided = getattr(self, "_avoid_device", None)
-                if avoided is None:
-                    return
-                used = (getattr(self, "_last_open_device", None)
-                        or (None, "default"))[0]
-                # Sound from the stand-in says nothing about the device it
-                # stands in for: forgiving on it went back to a dead
-                # microphone, and lost that dictation, every other press.
-                # Tried again now and then, for one that was only muted.
-                if (used == avoided or time.monotonic() - getattr(
-                        self, "_avoided_at", float("-inf")) > AVOID_RETRY_S):
+                if getattr(self, "_avoid_device", None) is not None:
                     self._avoid_device = None
-                    log("[AUDIO] configured device restored for the next "
-                        "recording")
+                    log("[AUDIO] capture device is delivering audio again; "
+                        "configured device restored")
                 return
             if duration_s < 1.0:
                 return
@@ -1253,7 +1234,6 @@ class AudioRecorder:
                     pass
                 else:
                     self._avoid_device = device
-                    self._avoided_at = time.monotonic()
                     log(f"[AUDIO] {name} (index {device}) delivered "
                         f"{duration_s:.1f}s of digital silence — avoiding "
                         f"it for now, next recording uses the default input")
@@ -1807,7 +1787,7 @@ class AudioRecorder:
             return chunk
         return max(1, int(round(chunk * capture_rate / self.config.sample_rate)))
 
-    def _read_audio_with_timeout(self, stream, chunk):
+    def _read_audio_with_timeout(self, stream, chunk, timeout=0.1):
         """Read one chunk, at whisper's rate whatever the device runs at.
 
         The conversion belongs here so that everything downstream - the
@@ -2038,7 +2018,7 @@ class AudioRecorder:
                         or 300.0)
                 except (TypeError, ValueError):
                     max_duration = 300.0
-            max_duration = min(max_duration, MAX_UTTERANCE_SECONDS)
+                max_duration = min(max_duration, MAX_UTTERANCE_SECONDS)
             started_at = time.monotonic()
             read_errors = 0
             reopens = 0
@@ -2217,12 +2197,12 @@ class AudioRecorder:
         chunk = frame_len
         self._reset_snr_latch()
         # Fall back to the configured ceiling so a missing max never means
-        # "wait forever", and never past what the speech worker accepts: it
-        # refuses a longer clip whole, and every word of it is lost.
+        # "wait forever".
         if max_duration is None:
-            max_duration = float(
-                getattr(self.config, "max_recording_duration", 120.0) or 120.0)
-        max_duration = min(max_duration, MAX_UTTERANCE_SECONDS)
+            max_duration = min(
+                float(getattr(self.config, "max_recording_duration", 120.0)
+                      or 120.0),
+                MAX_UTTERANCE_SECONDS)
 
         try:
             stream = self._open_input_stream(chunk)
@@ -2455,6 +2435,8 @@ class AudioRecorder:
     def _reset_snr_latch(self) -> None:
         """Clear mid-dictation rescue state at the start of each recording."""
         self._rescue_latched = False
+        self._latched_floor = None
+        self._live_prepare_light_logged = False
         self._whisper_trim_noted = False
         self._echo_tally = [0, 0.0, 0.0]
         self._last_read_at = None

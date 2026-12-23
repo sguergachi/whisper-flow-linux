@@ -41,7 +41,9 @@ DBUS_PATH = "/org/freedesktop/DBus"
 DBUS_IFACE = "org.freedesktop.DBus"
 
 RESPONSE_SUCCESS = 0
+RESPONSE_CANCELLED = 1
 
+CREATE_TIMEOUT_S = 10.0
 BIND_TIMEOUT_S = 300.0
 PENDING_NOTICE_S = 4.0
 
@@ -298,24 +300,6 @@ class RealPortalIO:
             None, PORTAL_IFACE, member, PORTAL_PATH, arg0,
             self._Gio.DBusSignalFlags.NONE, callback, None)
 
-    def subscribe_lost(self, conn, callback) -> list:
-        """callback(session path) when a session is closed under us, and
-        callback(None) when the portal leaves the bus."""
-        def closed(_conn, _sender, path, *_rest):
-            callback(path)
-
-        def owner_changed(_conn, _sender, _path, _iface, _signal, params, _data):
-            if not params.unpack()[2]:
-                callback(None)
-
-        none = self._Gio.DBusSignalFlags.NONE
-        return [
-            self._subscribe(conn, None, SESSION_IFACE, "Closed", None, None,
-                            none, closed, None),
-            self._subscribe(conn, DBUS_BUS, DBUS_IFACE, "NameOwnerChanged",
-                            DBUS_PATH, PORTAL_BUS, none, owner_changed, None),
-        ]
-
     def _subscribe(self, conn, *args):
         # GIO dispatches signals on the subscribing thread's default context.
         # Keep portal callbacks off GTK's main context and UI thread.
@@ -417,8 +401,6 @@ class PortalHotkeyListener:
         self._running = False
         self._bound = False
         self._bind_error: str | None = None
-        # Bound once, and then the session or the portal itself went away.
-        self._lost = False
         self._bound_triggers: dict[str, str] = {}
         self._pending_notice_sent = False
         self._started_at = 0.0
@@ -429,13 +411,15 @@ class PortalHotkeyListener:
         self._bind_timeout = bind_timeout
         self._lock = threading.Lock()
         self.escape_callback = None
+        self.on_emergency = None
         # Compositor-consumed shortcuts never reach applications: injection
         # needs no modifier cleanup and no Alt-menu repair afterwards.
         self.shortcuts_consumed = True
 
     # -- registration --------------------------------------------------------
     def register_hotkey(self, name, key_string, callback_press,
-                        callback_release=None):
+                        callback_release=None, release_modifiers=False):
+        del release_modifiers
         trigger = config_to_trigger(key_string)
         self._bindings[name] = (trigger, callback_press, callback_release)
 
@@ -511,11 +495,16 @@ class PortalHotkeyListener:
 
     @property
     def bind_pending(self) -> bool:
-        return (self._running and not self._bound and not self._lost
-                and self._bind_error is None)
+        return self._running and not self._bound and self._bind_error is None
 
     def pump_age_seconds(self):
         return None
+
+    def sweep_unheld_modifiers(self) -> int:
+        return 0
+
+    def maybe_sweep_unheld_modifiers(self) -> int:
+        return 0
 
     def status_snapshot(self) -> dict:
         return {
@@ -572,9 +561,6 @@ class PortalHotkeyListener:
             subs.append(io.subscribe_signal(conn, "Activated", None, on_shortcut))
             subs.append(io.subscribe_signal(conn, "Deactivated", None,
                                             on_shortcut))
-            subs.extend(io.subscribe_lost(conn, lambda session: (
-                self._session_lost() if session in (None, state["session"])
-                else None)))
             io.tick_each_second(lambda: self._tick(io, state, plan))
             io.call_create_session(conn, create_path, create_token,
                                    session_token)
@@ -656,28 +642,6 @@ class PortalHotkeyListener:
         if not self._bound:
             return
         self._callbacks.put((shortcut_id, kind, callback))
-
-    def _session_lost(self) -> None:
-        """The portal ended our session: nothing will fire from here on.
-
-        A portal that restarts forgets every shortcut and says so only here.
-        Reading as dead, not as failed, gets a fresh bind from the manager;
-        a failure would switch to the basic shortcuts for good.
-        """
-        with self._lock:
-            if not self._bound:
-                return
-            self._bound = False
-            self._lost = True
-        _log.info("[HOTKEY] the portal closed the shortcuts session")
-        for name, (_trigger, _press, release) in self._bindings.items():
-            # A key held just now will never be reported let go.
-            if release is not None:
-                self._callbacks.put((name, "release", release))
-        try:
-            self._io.quit_loop()
-        except Exception:
-            pass
 
     def _tick(self, io, state, plan) -> bool:
         # True keeps the per-second tick alive; False stops it.

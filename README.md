@@ -351,6 +351,7 @@ whatever the release's build log recorded.
 
 | Package | Used for | Platform |
 |---|---|---|
+| PyYAML (≥6.0) | Reading configuration | All |
 | requests (≥2.31) | Talking to the local speech engine | All |
 | pyaudio (≥0.2.11), PortAudio | Recording from the microphone | All |
 | webrtcvad (≥2.0.10) | Detecting speech in audio | All |

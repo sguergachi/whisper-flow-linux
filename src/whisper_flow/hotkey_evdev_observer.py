@@ -26,7 +26,6 @@ NAME_TO_CODE = {
     "alt": ecodes.KEY_LEFTALT,
     "shift": ecodes.KEY_LEFTSHIFT,
     "space": ecodes.KEY_SPACE,
-    "return": ecodes.KEY_ENTER, "escape": ecodes.KEY_ESC,
 }
 
 CODE_ALIASES = {
@@ -67,23 +66,24 @@ class EvdevHotkeyObserver:
         self._last_pump_at = 0.0
         self._esc_press_times: list[float] = []
         self._open_failures = []
-        self._seen_nodes: set | None = None
         self._discovery_total = 0
         self._discovery_skips: list[str] = []
         self.escape_callback = None
+        self.on_emergency = None
 
     def register_hotkey(self, name, key_string, callback_press,
-                        callback_release=None,
+                        callback_release=None, release_modifiers=False,
                         tap=False):
-        keys = self._parse_key_string(key_string)
-        if not keys:
-            return                  # nothing to bind, and nothing to fire on
+        # Retained for interface compatibility only. Observer mode never
+        # synthesises input in either direction.
+        del release_modifiers
         if tap:
             from .hotkey_tap import LoneTap
-            self._taps[name] = (LoneTap(keys), callback_press)
+            self._taps[name] = (LoneTap(self._parse_key_string(key_string)),
+                                callback_press)
             return
         self._bindings[name] = (
-            keys,
+            self._parse_key_string(key_string),
             callback_press,
             callback_release,
         )
@@ -99,19 +99,12 @@ class EvdevHotkeyObserver:
 
     @staticmethod
     def _parse_key_string(key_string):
-        """The keys of a chord, or none of them if one is unknown: dropping
-        just that one turned Ctrl+Nonsense into every press of Ctrl."""
         codes = set()
         for part in [item.strip().lower() for item in key_string.split("+")]:
-            if not part:
-                continue
             code = NAME_TO_CODE.get(
                 part, getattr(ecodes, f"KEY_{part.upper()}", None))
-            if not code:
-                app_log(f"[HOTKEY] unknown key {part!r} in {key_string!r}; "
-                        f"that shortcut is not bound")
-                return frozenset()
-            codes.add(code)
+            if code:
+                codes.add(code)
         return frozenset(codes)
 
     def _find_keyboard_devices(self):
@@ -125,8 +118,6 @@ class EvdevHotkeyObserver:
         """
         devices = []
         skips: list[str] = []
-        # Before the look, so a node that arrives during it is new next time.
-        self._seen_nodes = self._input_nodes()
         paths = evdev.list_devices()
         for path in paths:
             try:
@@ -136,8 +127,6 @@ class EvdevHotkeyObserver:
                 dev = evdev.InputDevice(path, readonly=True)
             except OSError as exc:
                 skips.append(f"{path}: {exc}")
-                # Often a node udev has not finished with: look again.
-                self._seen_nodes = None
                 continue
             try:
                 # Never observe virtual injectors such as ydotool: dictated
@@ -156,29 +145,6 @@ class EvdevHotkeyObserver:
         self._discovery_total = len(paths)
         self._discovery_skips = skips
         return devices
-
-    @staticmethod
-    def _input_nodes() -> set | None:
-        """Which input nodes exist, without opening one."""
-        try:
-            return {(path, os.stat(path).st_ino)
-                    for path in evdev.list_devices()}
-        except OSError:
-            return None
-
-    def _keyboards_changed(self) -> bool:
-        """Whether the keyboards are no longer the ones being read.
-
-        Opening and closing every node takes most of a tenth of a second,
-        during which no key is heard, so it is done only when the list of
-        nodes has changed.
-        """
-        nodes = self._input_nodes()
-        if (nodes is not None and nodes == self._seen_nodes
-                and not self._open_failures):
-            return False
-        return {dev.path for dev in self._kbd_devices} != set(
-            self._find_keyboard_devices())
 
     def _discovery_summary(self) -> str:
         """One line naming why each input node was not a keyboard."""
@@ -285,7 +251,8 @@ class EvdevHotkeyObserver:
                 self._reconcile_with_kernel()
             if now >= next_scan:
                 next_scan = now + RESCAN_SECONDS
-                if self._keyboards_changed():
+                if {dev.path for dev in self._kbd_devices} != set(
+                        self._find_keyboard_devices()):
                     return
 
     def _kernel_held_keys(self) -> set[int] | None:
@@ -435,6 +402,12 @@ class EvdevHotkeyObserver:
         if not self._last_pump_at:
             return None
         return time.monotonic() - self._last_pump_at
+
+    def sweep_unheld_modifiers(self) -> int:
+        return 0
+
+    def maybe_sweep_unheld_modifiers(self) -> int:
+        return 0
 
     def status_snapshot(self) -> dict:
         age = self.pump_age_seconds()

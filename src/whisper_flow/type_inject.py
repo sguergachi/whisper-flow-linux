@@ -98,19 +98,6 @@ def _device():
         return _device_locked()
 
 
-def prepare() -> None:
-    """Create the keyboard before the first dictation needs it.
-
-    The compositor takes a moment to notice a new device, and that wait was
-    inside the first paste. A failure here is not remembered: permission to
-    create one may still arrive before it is wanted.
-    """
-    global _DEVICE_FAILED
-    with _DEVICE_LOCK:
-        if _device_locked() is None:
-            _DEVICE_FAILED = False
-
-
 def _device_locked():
     global _DEVICE, _DEVICE_FAILED
     if _DEVICE is not None or _DEVICE_FAILED or not HAVE_EVDEV:

@@ -39,6 +39,7 @@ DWMSBT_TRANSIENTWINDOW = 3   # acrylic; the flyout/transient variant
 # DWM_WINDOW_CORNER_PREFERENCE
 DWMWCP_DONOTROUND = 1        # we cut our own shape; DWM must not add corners
 DWMWCP_ROUND = 2             # the full radius, as used by system flyouts
+DWMWCP_ROUNDSMALL = 3
 
 # DwmEnableBlurBehindWindow, which is what makes the alpha channel real.
 DWM_BB_ENABLE = 0x1

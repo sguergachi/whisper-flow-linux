@@ -746,12 +746,11 @@ elif scenario == "mic_host_api":
     assert all("Speakers" not in name for _, name in listed)
     assert all("DirectSound" not in name for _, name in listed)
     assert all("WDM" not in name for _, name in listed)
-    from whisper_flow.audio import host_api_supported
-    assert host_api_supported("WASAPI")
-    assert host_api_supported("MME")
-    assert host_api_supported("ALSA")
-    assert not host_api_supported("DirectSound")
-    assert not host_api_supported("WDM-KS")
+    assert settings_gtk._host_api_supported("WASAPI")
+    assert settings_gtk._host_api_supported("MME")
+    assert settings_gtk._host_api_supported("ALSA")
+    assert not settings_gtk._host_api_supported("DirectSound")
+    assert not settings_gtk._host_api_supported("WDM-KS")
 elif scenario == "mic_remap":
     # Device 12 is the saved DirectSound row. It must not stay selected
     # as "(unsupported - pick WASAPI)"; the WASAPI twin (18) is picked.

@@ -15,8 +15,6 @@ and take the whole config down with it.
 
 from dataclasses import dataclass
 
-from .config import MAX_RECORDING_SECONDS
-
 
 @dataclass(frozen=True)
 class Field:
@@ -50,7 +48,11 @@ SECTIONS = ("Model", "Hotkeys", "Dictation", "General")
 # One line per group, only where its rows do not already say it. A
 # description that repeats the rows below it is noise, and said each thing
 # twice.
+GROUP_HELP = {
+    ("Hotkeys", "Shortcuts"): "Click a shortcut, then press the new keys.",
+}
 
+ADVANCED_HELP = ""
 
 # What a collapsed, all-advanced group holds, said on the row itself.
 ADVANCED_SUBTITLES = {
@@ -65,9 +67,10 @@ ADVANCED_SUBTITLES = {
 #                     code, never a preference
 #   audio plumbing    sample rate, frame size, voice-detection mode - the
 #                     engine wants 16 kHz and the rest is tuned to it
-#   legacy            audio speed (changes pitch; Windows ignores it), trim
-#                     silence
-#   footguns          the daemon switch (off stops the app)
+#   legacy            silence timeout (read by nothing), audio speed (changes
+#                     pitch; Windows ignores it), trim silence
+#   footguns          the daemon switch (off stops the app), the tray backend
+#                     (decided at import, before the config is read)
 #   testing           keep every capture
 #   notification fine print, the local server's port and whether to run it
 #   decoding          beam width, best-of, the no-speech threshold and hiding
@@ -126,8 +129,7 @@ FIELDS = (
           help="Auto-transcribe only",
           group="Stopping", live=True),
     Field("max_recording_duration", "WHISPER_FLOW_MAX_RECORDING_DURATION",
-          "Max recording (s)", "Dictation", "float", 60.0,
-          MAX_RECORDING_SECONDS,
+          "Max recording (s)", "Dictation", "float", 60.0, 1800.0,
           group="Stopping", live=True),
 
     # The engine: kept out of sight. Its defaults are what nearly everyone

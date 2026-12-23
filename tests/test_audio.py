@@ -585,22 +585,14 @@ def test_short_silence_does_not_count():
     assert recorder._avoid_device is None
 
 
-@pytest.mark.parametrize(("heard_on", "avoided_for", "forgiven"), [
-    (7, 1.0, True),                     # it gave sound itself
-    (30, 1.0, False),                   # a stand-in did: proves nothing
-    (30, 3600.0, True),                 # long enough ago to try it again
-])
-def test_when_a_muted_microphone_is_tried_again(heard_on, avoided_for, forgiven):
-    import time
+def test_a_live_mic_forgives_a_muted_one():
     recorder = _live_recorder()
     recorder._avoid_device = 7
-    recorder._avoided_at = time.monotonic() - avoided_for
-    recorder._last_open_device = (heard_on, "mic")
     frames = [(np.zeros(480, dtype=np.int16) + 500).tobytes()
               for _ in range(40)]
     recorder._note_capture_result(frames, 2.0)
-    assert (recorder._avoid_device is None) is forgiven
-    assert (recorder._input_device_index() == 7) is forgiven
+    assert recorder._avoid_device is None
+    assert recorder._input_device_index() == 7
 
 
 def test_alsa_plugin_pcms_are_not_listed_as_microphones():

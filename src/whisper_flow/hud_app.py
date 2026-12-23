@@ -2024,7 +2024,7 @@ class HudWindow(Gtk.Window):
                       flush=True)
             self._raise_win32()
 
-    def answer_ping(self, seq: str):
+    def answer_ping(self, seq: str, second_look: bool = False):
         """Tell the daemon whether the pill is really on screen.
 
         Runs on the main loop, so an answer at all proves the loop is alive
@@ -2043,7 +2043,14 @@ class HudWindow(Gtk.Window):
             if settle > 0:
                 GLib.timeout_add(int(settle * 1000) + 1, self.answer_ping, seq)
                 return False
-        _leave_pong(seq, self._health())
+        health = self._health()
+        if health != "ok" and not second_look and self._is_up():
+            # Screens take a second to finish changing, and being replaced
+            # costs the pill for as long. Only what lasts is worth it.
+            GLib.timeout_add(int(HEALTH_SETTLE_S * 1000), self.answer_ping,
+                             seq, True)
+            return False
+        _leave_pong(seq, health)
         return False
 
     def _is_up(self) -> bool:
@@ -2107,6 +2114,12 @@ class HudWindow(Gtk.Window):
             cloaked.value = 0
         if cloaked.value:
             return f"the window is cloaked ({cloaked.value})"
+        # Put right first, and measured after. The other way round, a screen
+        # unplugged as the check ran was judged by where the pill had been:
+        # it had just moved itself, and was replaced for being on no screen.
+        wrong = self._keep_placed_win32()
+        if wrong:
+            return f"the pill will not go where it belongs: {wrong}"
         rect = (ctypes.c_long * 4)()
         user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         if not user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rect)):
@@ -2114,9 +2127,6 @@ class HudWindow(Gtk.Window):
         user32.MonitorFromRect.argtypes = [ctypes.c_void_p, ctypes.c_uint]
         user32.MonitorFromRect.restype = ctypes.c_void_p
         MONITOR_DEFAULTTONULL = 0
-        wrong = self._keep_placed_win32()
-        if wrong:
-            return f"the pill will not go where it belongs: {wrong}"
         if not user32.MonitorFromRect(ctypes.byref(rect),
                                       MONITOR_DEFAULTTONULL):
             return (f"the window is on no screen "

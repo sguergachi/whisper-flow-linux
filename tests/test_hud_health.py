@@ -271,3 +271,66 @@ def test_the_daemon_starts_the_checks():
 def test_the_windows_overlay_is_started_without_a_console():
     flags = hud_module.CREATE_NO_WINDOW
     assert flags == subprocess.CREATE_NO_WINDOW
+
+
+def _overlay_module():
+    pytest.importorskip("cairo")
+    pytest.importorskip("gi")
+    import whisper_flow.hud_app as hud_app
+    return hud_app
+
+
+def test_a_pill_that_just_moved_itself_is_not_judged_by_where_it_was(
+        monkeypatch):
+    """A screen unplugged as the check ran: the pill moved to the one that is
+    left, and was then replaced for having been on the one that is gone."""
+    import ctypes
+    from unittest.mock import Mock
+    hud_app = _overlay_module()
+    gone, here = (2385, 673, 2479, 692), (889, 951, 1030, 979)
+    at = [gone]
+    user32 = Mock()
+    user32.IsIconic.return_value = 0
+
+    def window_rect(_hwnd, out):
+        out._obj[:] = at[0]
+        return 1
+
+    user32.GetWindowRect = Mock(side_effect=window_rect)
+    user32.MonitorFromRect = Mock(
+        side_effect=lambda out, _flag: 1 if tuple(out._obj) == here else 0)
+    dwmapi = Mock()
+    dwmapi.DwmGetWindowAttribute.return_value = 0
+    monkeypatch.setattr(ctypes, "windll",
+                        Mock(user32=user32, dwmapi=dwmapi), raising=False)
+    win = hud_app.HudWindow.__new__(hud_app.HudWindow)
+    win._hwnd = 1
+    win._is_up = lambda: True
+    win._bring_back_win32 = lambda: None
+
+    def move():
+        at[0] = here
+
+    win._keep_placed_win32 = move
+    assert win._win32_problem() is None
+
+
+def test_a_passing_fault_gets_a_second_look_before_the_pill_is_replaced(
+        monkeypatch):
+    hud_app = _overlay_module()
+    later, answers = [], []
+    monkeypatch.setattr(hud_app.GLib, "timeout_add",
+                        lambda _ms, call, *args: later.append((call, args)))
+    monkeypatch.setattr(hud_app, "_leave_pong",
+                        lambda seq, health: answers.append((seq, health)))
+    win = hud_app.HudWindow.__new__(hud_app.HudWindow)
+    win._is_up = lambda: True
+    win._shown_at = -1e9
+    for second, expected in (("ok", "ok"), ("bad still", "bad still")):
+        health = iter(["bad for now", second])
+        win._health = lambda: next(health)
+        win.answer_ping("7")
+        assert not answers
+        call, args = later.pop()
+        call(*args)
+        assert answers.pop() == ("7", expected)

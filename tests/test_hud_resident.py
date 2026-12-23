@@ -685,11 +685,13 @@ elif scenario == "health":
         user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
         # Hidden behind GTK's back, the way the shell or a display change
         # can: GTK still believes it is up, and present() would do nothing.
+        # The check puts it back at once instead of waiting for a press.
         user32.ShowWindow(ctypes.c_void_p(win._hwnd), 0)        # SW_HIDE
-        assert "hidden" in win._health(), win._health()
-        win.begin_show(path, "")        # the next press puts it back
-        pump(0.8)
+        assert win._health() == "ok", win._health()
         user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+        assert user32.IsWindowVisible(ctypes.c_void_p(win._hwnd))
+        win.begin_show(path, "")
+        pump(0.8)
         assert user32.IsWindowVisible(ctypes.c_void_p(win._hwnd))
         assert win._health() == "ok", win._health()
     win.begin_hide()

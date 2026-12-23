@@ -32,7 +32,7 @@ def _render(shown, echo, lift=0.0):
             processing=False, shown_risk=0.0, shown_lift=lift, start=0.0,
             hover=0.0, shown=shown, echo_shown=echo, stop_button=False,
             stop_hover=0.0, waiting=False, _chrome=None, _chrome_size=None,
-            _blur=None, _style=None).items():
+            _blur=None, _style=None, _monitor=None).items():
         setattr(win, key, value)
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, H.WIDTH * Z, H.HEIGHT * Z)
     cr = cairo.Context(surface)

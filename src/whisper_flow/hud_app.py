@@ -71,6 +71,7 @@ def _load_sibling(name):
 
 if IS_WINDOWS:
     _win_blur = _load_sibling("blur_win")
+    _screens = _load_sibling("screens_win")
     _wayland_blur = None
 
     class _WINDOWPOS(ctypes.Structure):
@@ -814,10 +815,18 @@ class HudWindow(Gtk.Window):
         the first monitor is a guess and will be wrong on multi-head setups,
         which is why the daemon works to supply one of these.
 
+        On Windows the answer is a screens_win.Screen, not GDK's monitor: a
+        name whose numbers are read from Windows whenever they are used.
+
         `point` is passed per recording by a resident overlay, which outlives
         any one of them; the environment is the answer for an overlay spawned
         for a single recording, whose environment was built for it.
         """
+        if IS_WINDOWS:
+            screen = self._pick_screen(
+                point or os.environ.get("WHISPER_FLOW_HUD_POINT", ""))
+            if screen is not None:
+                return screen
         display = Gdk.Display.get_default()
         monitors = display.get_monitors()
         candidates = [monitors.get_item(i) for i in range(monitors.get_n_items())]
@@ -841,6 +850,21 @@ class HudWindow(Gtk.Window):
                     return mon
 
         return candidates[0]
+
+    def _pick_screen(self, point: str):
+        """The Windows screen at `point`, the nearest to it, or the primary."""
+        at = None
+        try:
+            at = tuple(int(v) for v in point.split(",", 1)) if point else None
+        except ValueError:
+            pass
+        info = _screens.choose(_screens.snapshot(), at)
+        if info is None:
+            return None
+        current = getattr(self, "_monitor", None)
+        if getattr(current, "name", None) == info.name:
+            return current
+        return _screens.Screen(info)
 
     def _monitor_bounds(self, monitor):
         """A monitor's rectangle in the same units the point arrives in.
@@ -891,6 +915,8 @@ class HudWindow(Gtk.Window):
         """Whether the output the pill is on is still one of the display's."""
         if self._monitor is None:
             return False
+        if hasattr(self._monitor, "is_there"):
+            return self._monitor.is_there()
         try:
             monitors = Gdk.Display.get_default().get_monitors()
             return any(monitors.get_item(i) is self._monitor
@@ -1304,6 +1330,13 @@ class HudWindow(Gtk.Window):
             ctypes.c_void_p(self._hwnd), None, int(x), int(y), 0, 0,
             0x1 | SWP_NOZORDER | SWP_NOACTIVATE)          # NOSIZE
 
+    def _surface_scale(self) -> float:
+        """The scale GDK draws the window at; 0 when it cannot say."""
+        try:
+            return max(0.0, float(self.get_surface().get_scale()))
+        except Exception:
+            return 0.0
+
     def _physical_size(self) -> tuple[int, int]:
         """The size the window should have now, in physical pixels.
 
@@ -1311,13 +1344,7 @@ class HudWindow(Gtk.Window):
         rectangle back with. Rounded down: GDK rounds up on the way back, so
         this returns to exactly the logical size it came from.
         """
-        scale = 0.0
-        try:
-            scale = float(self.get_surface().get_scale())
-        except Exception:
-            pass
-        if scale <= 0:
-            scale = self._monitor_scale()
+        scale = self._surface_scale() or self._monitor_scale()
         return (int(self._window_width() * scale + 1e-6),
                 int(self._window_height() * scale + 1e-6))
 
@@ -1388,11 +1415,17 @@ class HudWindow(Gtk.Window):
             SWP_NOSIZE, SWP_NOMOVE, SWP_STATECHANGED = 0x1, 0x2, 0x8000
             GWLP_WNDPROC = -4
 
+            # WM_DISPLAYCHANGE, WM_SETTINGCHANGE (the taskbar), WM_DPICHANGED.
+            SCREEN_MESSAGES = (0x007E, 0x001A, 0x02E0)
+
             def hook(hwnd, msg, wparam, lparam):
                 # Never let this raise: the return value is the window's
                 # answer to every message it gets, and a broken one is a
                 # broken window rather than a mispositioned one.
                 try:
+                    if msg in SCREEN_MESSAGES:
+                        # After GDK has had the message, not during it.
+                        self._screens_moved_win32()
                     if (msg == WM_WINDOWPOSCHANGING and self._pin is not None
                             and lparam):
                         # from_address, not cast: lparam arrives as a plain
@@ -1817,7 +1850,18 @@ class HudWindow(Gtk.Window):
                         or self._pin_proc is not None)
         self._put_up()
         print(f"[HUD] {'waiting' if waiting else 'visible'} "
-              f"{time.time():.6f}", flush=True)
+              f"{time.time():.6f}{self._whereabouts(point)}", flush=True)
+
+    def _whereabouts(self, point: str) -> str:
+        """For hud.log: where the pill was asked for and where it went."""
+        if not IS_WINDOWS:
+            return ""
+        try:
+            info = self._monitor.now()
+            return (f" for {point or 'no window'} on {info.name} "
+                    f"{info.bounds} at {info.scale:g}x, pill at {self._pin}")
+        except Exception:
+            return ""
 
     def _put_up(self):
         """Map the window, and on Windows make sure Windows agrees it is up.
@@ -1934,6 +1978,9 @@ class HudWindow(Gtk.Window):
         user32.MonitorFromRect.argtypes = [ctypes.c_void_p, ctypes.c_uint]
         user32.MonitorFromRect.restype = ctypes.c_void_p
         MONITOR_DEFAULTTONULL = 0
+        wrong = self._keep_placed_win32()
+        if wrong:
+            return f"the pill will not go where it belongs: {wrong}"
         if not user32.MonitorFromRect(ctypes.byref(rect),
                                       MONITOR_DEFAULTTONULL):
             return (f"the window is on no screen "
@@ -1996,6 +2043,8 @@ class HudWindow(Gtk.Window):
         if not IS_WINDOWS or self._monitor is None:
             return none
         try:
+            if hasattr(self._monitor, "insets"):
+                return self._monitor.insets()
             g = self._monitor.get_geometry()
             scale = self._monitor_scale() or 1.0
             areas = _work_area_win32((g.x + g.width / 2) * scale,
@@ -2017,6 +2066,80 @@ class HudWindow(Gtk.Window):
         home_x, home_y = self._default_pos()
         return abs(x - home_x) <= SNAP_HOME and abs(y - home_y) <= SNAP_HOME
 
+    def _target_win32(self) -> tuple[int, int]:
+        """Where the window belongs now, in physical pixels."""
+        local = (self._clamp(*self._centred(self._pos))
+                 if self._pos is not None else self._default_pos())
+        scale = self._monitor_scale()
+        if hasattr(self._monitor, "now"):
+            # From the screen's own physical corner, never through logical
+            # desktop coordinates: with two scales on one desktop there is
+            # no such single space.
+            left, top = self._monitor.now().bounds[:2]
+        else:
+            g = self._monitor.get_geometry() if self._monitor else None
+            left, top = (g.x * scale, g.y * scale) if g else (0, 0)
+        return int(left + local[0] * scale), int(top + local[1] * scale)
+
+    # When the screens change Windows is not finished when it says so: the
+    # work area, the scale and the other windows follow over a second or
+    # two. Looked at again after each of these.
+    SETTLE_MS = (0, 250, 1000, 3000)
+
+    def _screens_moved_win32(self) -> None:
+        """The displays, a scale or the taskbar changed. Never raises."""
+        self._settle_gen = generation = getattr(self, "_settle_gen", 0) + 1
+
+        def look():
+            if generation == self._settle_gen:
+                self._keep_placed_win32()
+            return False
+
+        for delay in self.SETTLE_MS:
+            GLib.timeout_add(delay, look)
+
+    def _misplaced_win32(self) -> str | None:
+        """How the window differs from where and what it should be, or None."""
+        from ctypes import wintypes
+        if not self._hwnd or self._dragging:
+            return None
+        rect = wintypes.RECT()
+        if not ctypes.windll.user32.GetWindowRect(
+                ctypes.c_void_p(self._hwnd), ctypes.byref(rect)):
+            return None
+        if not self._monitor_still_there():
+            return "its screen has gone"
+        had = (rect.left, rect.top,
+               rect.right - rect.left, rect.bottom - rect.top)
+        want = (*self._target_win32(), *self._physical_size())
+        if had != want:
+            return f"at {had}, not {want}"
+        drawn, screen = self._surface_scale(), self._monitor_scale()
+        if drawn and abs(drawn - screen) > 0.01:
+            return f"drawn at {drawn:g}x on a {screen:g}x screen"
+        return None
+
+    def _keep_placed_win32(self) -> str | None:
+        """Put the window right if anything has moved it. What is still
+        wrong afterwards, or None."""
+        try:
+            wrong = self._misplaced_win32()
+            if wrong is None:
+                return None
+            if wrong != getattr(self, "_misplaced_logged", None):
+                self._misplaced_logged = wrong
+                print(f"[HUD] the pill is misplaced: {wrong}", flush=True)
+            if not self._monitor_still_there():
+                monitor = self._pick_monitor(None, None)
+                if monitor is not None and monitor is not self._monitor:
+                    self._adopt_monitor(monitor)
+            self._reflow_for_monitor()
+            self._raise_win32()
+            return self._misplaced_win32()
+        except Exception as e:
+            print(f"[HUD] could not check the pill's place: {e}", flush=True)
+            return None
+
     def _apply_position(self):
         """Anchor bottom-centre by default, or top-left at a dragged position."""
         if LayerShell is None:
@@ -2025,13 +2148,7 @@ class HudWindow(Gtk.Window):
             # units. This is the one place the two meet.
             # Clamped: a position saved on a larger screen, or at another
             # resolution, put the pill off the edge of this one.
-            local = (self._clamp(*self._centred(self._pos))
-                     if self._pos is not None else self._default_pos())
-            g = self._monitor.get_geometry() if self._monitor else None
-            scale = self._monitor_scale()
-            self._apply_position_win32(
-                ((g.x if g else 0) + local[0]) * scale,
-                ((g.y if g else 0) + local[1]) * scale)
+            self._apply_position_win32(*self._target_win32())
             return
         if self._pos is None:
             LayerShell.set_anchor(self, LayerShell.Edge.LEFT, False)
@@ -2522,6 +2639,11 @@ class HudWindow(Gtk.Window):
         """The lifetime cap, which no longer has a level timer to live on."""
         if not self._check_lifetime():
             return False
+        if IS_WINDOWS and self._is_up():
+            # Whatever moved, shrank or covered it, and whether or not
+            # Windows said so, a pill that is up is put back within half a
+            # second.
+            self._keep_placed_win32()
         return True
 
     def _outline(self, cr, x, y, w, h):

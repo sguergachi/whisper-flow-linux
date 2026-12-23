@@ -2,7 +2,9 @@
 
 Run by .github/workflows/displays.yml on a Windows runner with the usbmmidd
 virtual display driver installed (USBMMIDD names its deviceinstaller64.exe).
-Not collected by pytest: it rearranges the desktop it runs on.
+Not collected by pytest: it rearranges the desktop it runs on. Takes the
+name of one group of changes (see GROUPS); each is about a minute, and CI
+gives each a machine of its own.
 
 The pill counts as shown only when its own colour is read back off the
 screen, where it should be. A window Windows calls visible is not enough.
@@ -183,27 +185,35 @@ class Backdrop:
 
     def __init__(self):
         self.process = subprocess.Popen([sys.executable, __file__, "backdrop"],
-                                        stdin=subprocess.PIPE)
+                                        stdout=subprocess.DEVNULL)
 
     def close(self):
         self.process.kill()
 
 
-def backdrop_main():
+def static_window(title, x, y, w, h):
     user32.CreateWindowExW.restype = ctypes.c_void_p
     user32.CreateWindowExW.argtypes = [
         wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
         ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     # A STATIC control with SS_WHITERECT: a white window, no class needed.
-    hwnd = user32.CreateWindowExW(0x08000000 | 0x80, "STATIC", "backdrop",
+    hwnd = user32.CreateWindowExW(0x08000000 | 0x80, "STATIC", title,
                                   0x80000000 | 0x10000000 | 0x6,
-                                  -8000, -8000, 20000, 20000,
-                                  None, None, None, None)
+                                  x, y, w, h, None, None, None, None)
+    print(hwnd, flush=True)
     message = wintypes.MSG()
     while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
         user32.DispatchMessageW(ctypes.byref(message))
-    return hwnd
+
+
+def point_as_the_app_finds_it(hwnd):
+    """The daemon's own lookup, in a process as unaware of scaling as the
+    shipped whisper-flow.exe, whose manifest declares nothing."""
+    out = subprocess.run([sys.executable, __file__, "lookup", str(hwnd)],
+                         capture_output=True, text=True, check=True).stdout
+    x, y = out.split()[-2:]
+    return int(x), int(y)
 
 
 class Check:
@@ -286,11 +296,14 @@ class Check:
         began = time.time()
         good = None
         last = "?"
+        seen = []
         while time.time() - began < within + hold:
             try:
                 last = self.wrong()
             except Exception as e:
                 last = f"check failed: {e!r}"
+            if not seen or seen[-1][1] != last:
+                seen.append((round(time.time() - began, 2), last))
             if last is None:
                 good = good or time.time()
                 if time.time() - good >= hold:
@@ -305,6 +318,8 @@ class Check:
         took = f"{good - began:.2f}s" if ok else ""
         print(f"{'ok  ' if ok else 'FAIL'} {name} {took}"
               f"{'' if ok else f'  <- {last}'}", flush=True)
+        if ok and good - began > 0.6:
+            print(f"       slow: {seen[:6]}", flush=True)
         if not ok:
             for s in screens():
                 print(f"       screen {s}", flush=True)
@@ -316,6 +331,24 @@ class Check:
                 print(f"       no screenshot: {e}", flush=True)
         self.results.append((name, ok))
         return ok
+
+    def typing(self, name):
+        """Dictating into a window on each screen, found as the app does."""
+        for device in [s[0] for s in screens()]:
+            x, y = centre_of(device)
+            target = subprocess.Popen(
+                [sys.executable, __file__, "target", str(x - 200),
+                 str(y - 150)], stdout=subprocess.PIPE, text=True)
+            try:
+                hwnd = int(target.stdout.readline())
+                found = point_as_the_app_finds_it(hwnd)
+                self.press(found)
+                self.point = (x, y)      # judged by where it really is
+                self.expect(f"{name}: typing on {device} at {(x, y)}, "
+                            f"app says {found}")
+                self.release()
+            finally:
+                target.kill()
 
     def presses(self, name, delays=(0.0, 0.3, 1.5)):
         """A press right after a change, and on every screen there is."""
@@ -348,7 +381,10 @@ class Check:
         self.release()
 
 
-def main():
+GROUPS = ("sides", "typing", "unplug", "docking", "scales")
+
+
+def main(group):
     print("screens at start:", screens(), flush=True)
     backdrop = Backdrop()
     time.sleep(1)
@@ -358,7 +394,7 @@ def main():
     def arrange(where, w=1920, h=1080, primary=False):
         v = virtual()[0][0]
         hw = next(s for s in screens() if s[0] == home)[1]
-        width, height = hw[2] - hw[0], hw[3] - hw[1]
+        width = hw[2] - hw[0]
         x, y = {"right": (width, 0), "left": (-w, 0),
                 "above": (0, -h)}[where]
         if primary:
@@ -371,44 +407,67 @@ def main():
     def scale(which, percent):
         set_scale(virtual()[0][0] if which == "v" else home, percent)
 
-    try:
-        check.press()
-        if not check.expect("one screen"):
-            return 1
-        check.release()
-        check.presses("one screen")
-
+    def sides():
         plug(True)
         check.presses("plugged in while idle")
-        print("screens:", screens(), flush=True)
         for where in ("right", "left", "above"):
             arrange(where)
             check.presses(f"{where} of the first", (0.0, 1.0))
             for percent in (150, 100):
                 scale("v", percent)
                 check.presses(f"{where} at {percent}%", (0.0, 1.0))
+
+    def typing():
+        check.typing("one screen")
+        plug(True)
+        check.typing("plugged in")
+        for where in ("right", "left", "above"):
+            arrange(where)
+            scale("v", 150)
+            time.sleep(1)
+            check.typing(f"{where} at 150%")
+        arrange("right", primary=True)
+        time.sleep(1)
+        check.typing("beside a 150% primary")
+        plug(False)
+        check.typing("unplugged")
+
+    def unplug():
+        plug(True)
+        arrange("right")
         scale("v", 150)
         time.sleep(1)
         arrange("right", primary=True)
         check.presses("the 150% screen made primary")
         check.during("unplugged the 150% primary", lambda: plug(False))
         check.during("plugged in again", lambda: plug(True))
-        print("screens:", screens(), flush=True)
         point = centre_of(virtual()[0][0])
         check.during("unplugged the screen it is on", lambda: plug(False),
                      point)
+
+    def docking():
         check.toasted("plugged in with a new microphone", lambda: plug(True))
         check.toasted("unplugged with a new microphone", lambda: plug(False))
-        check.during("first screen to 125%", lambda: scale("r", 125))
-        check.during("plugged in beside a 125% screen", lambda: plug(True))
-        check.during("first screen to 100%", lambda: scale("r", 100))
-        check.during("resolution changed",
-                     lambda: arrange("right", 1280, 720))
-        for n in range(6):
-            plug(n % 2 == 1)
+        for n in range(8):
+            plug(n % 2 == 0)
             check.press()
             check.expect(f"cycle {n}", within=3)
             check.release()
+
+    def scales():
+        check.during("first screen to 125%", lambda: scale("r", 125))
+        check.during("plugged in beside a 125% screen", lambda: plug(True))
+        check.during("first screen to 100%", lambda: scale("r", 100))
+        check.during("resolution up", lambda: arrange("right"))
+        check.during("resolution down", lambda: arrange("right", 1024, 768))
+
+    groups = {f.__name__: f for f in (sides, typing, unplug, docking, scales)}
+    try:
+        check.press()
+        if not check.expect("one screen"):
+            return 1
+        check.release()
+        groups[group]()
     finally:
         for line in check.log:
             print("daemon:", line, flush=True)
@@ -424,7 +483,17 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["backdrop"]:
-        backdrop_main()
+    what, *rest = sys.argv[1:]
+    if what == "backdrop":
+        static_window("backdrop", -8000, -8000, 20000, 20000)
+    elif what == "target":
+        static_window("target", int(rest[0]), int(rest[1]), 400, 300)
+    elif what == "lookup":
+        # Unaware, said again for this thread: Python's own manifest or the
+        # call at the top of this file must not make it better than the exe.
+        user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-1))
+        from whisper_flow import system_win
+        print(*(system_win.window_center(int(rest[0])) or (0, 0)))
     else:
-        sys.exit(main())
+        sys.exit(main(what))

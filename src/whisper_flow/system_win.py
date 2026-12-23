@@ -491,10 +491,41 @@ def window_center(hwnd: int) -> tuple[int, int] | None:
     monitor GDK listed and stayed there. On one screen that is invisibly
     correct; on two it put the pill on the other one, every time.
 
-    Physical, because GetWindowRect is: the caller converts.
+    Physical only because it is asked as a per-monitor aware thread. This
+    process declares no awareness, and to such a process Windows reports
+    every rectangle as if all screens were at 100%: with a 150% laptop
+    beside a 100% monitor the answer named a spot on the wrong screen, or on
+    none, and the pill went there.
     """
     if not hwnd:
         return None
+    with _per_monitor_aware():
+        return _window_center(hwnd)
+
+
+@contextlib.contextmanager
+def _per_monitor_aware():
+    """Real pixels from every Win32 call this thread makes meanwhile."""
+    previous = None
+    try:
+        switch = _user32.SetThreadDpiAwarenessContext
+        switch.argtypes = [ctypes.c_void_p]
+        switch.restype = ctypes.c_void_p
+        PER_MONITOR_AWARE_V2 = -4
+        previous = switch(ctypes.c_void_p(PER_MONITOR_AWARE_V2))
+    except Exception:
+        pass
+    try:
+        yield
+    finally:
+        if previous:
+            try:
+                switch(ctypes.c_void_p(previous))
+            except Exception:
+                pass
+
+
+def _window_center(hwnd: int) -> tuple[int, int] | None:
     try:
         if not _user32.IsWindow(wintypes.HWND(hwnd)):
             return None

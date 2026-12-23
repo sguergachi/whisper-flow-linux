@@ -20,9 +20,15 @@ permissions:
 
 jobs:
   displays:
-    name: monitors plugged and unplugged (windows)
+    name: monitors ${{ matrix.group }} (windows)
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
+    # A machine each: the groups fight over the desktop, and in a row they
+    # take five times as long.
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [sides, typing, unplug, docking, scales]
     steps:
       - uses: actions/checkout@v4
       # The UI is GTK4, and PyGObject has no PyPI wheels for Windows: MSYS2's
@@ -108,11 +114,11 @@ jobs:
           source .venv/bin/activate
           mkdir -p shots
           export SHOTS="$(cygpath -w "$PWD/shots")" PYTHONIOENCODING=utf-8
-          python -u tests/windows_display_check.py
+          python -u tests/windows_display_check.py ${{ matrix.group }}
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: displays
+          name: displays-${{ matrix.group }}
           path: shots
           if-no-files-found: ignore

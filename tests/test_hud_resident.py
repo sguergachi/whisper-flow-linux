@@ -288,7 +288,7 @@ def test_the_overlay_is_placed_in_physical_pixels():
     source = _hud_app_source()
     assert "_monitor_scale" in source, (
         "the overlay needs the monitor's logical-to-physical factor")
-    branch = source.split("def _apply_position(", 1)[1].split("\n    def ", 1)[0]
+    branch = source.split("def _target_win32(", 1)[1].split("\n    def ", 1)[0]
     assert "_monitor_scale()" in branch, (
         "the Win32 branch of _apply_position must scale GDK's logical "
         "coordinates to physical pixels before calling SetWindowPos")

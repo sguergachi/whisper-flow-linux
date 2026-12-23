@@ -38,6 +38,15 @@ def block_settings_prewarm(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def leave_the_running_app_its_pid_file(tmp_path_factory, monkeypatch):
+    """A daemon run by a test wrote its own number over the real app's."""
+    from whisper_flow import daemon
+
+    path = tmp_path_factory.mktemp("pid") / "daemon.pid"
+    monkeypatch.setattr(daemon, "_pid_file", lambda: path)
+
+
+@pytest.fixture(autouse=True)
 def block_real_typing_device(monkeypatch):
     """Unit tests must never inject keys into the developer's desktop."""
     from whisper_flow import type_inject

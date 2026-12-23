@@ -3323,6 +3323,14 @@ class SettingsWindow(Adw.ApplicationWindow):
             if (remapped is not None
                     and str(remapped) in self._mic_display.values()):
                 selected = str(remapped)
+            elif selected == saved:
+                # Unplugged, say. Falling to System default here showed a
+                # change nobody had made, and the next Save of anything else
+                # forgot the microphone.
+                name = getattr(self.config, "mic_device_name", None)
+                name = name if isinstance(name, str) and name else "Selected microphone"
+                self._mic_names.setdefault(selected, name)
+                self._mic_display[f"{name} (not connected)"] = selected
             else:
                 selected = ""
         elif (selected and selected == saved and remapped is not None

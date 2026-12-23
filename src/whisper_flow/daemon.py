@@ -17,7 +17,7 @@ from PIL import Image
 
 from . import audio as audio_module
 from . import backend as backend_module
-from . import icon, settings_single
+from . import icon, restart, settings_single
 from . import updater
 from .icon import ICON_IDLE, ICON_RECORDING
 from .app import WhisperFlow
@@ -45,6 +45,12 @@ def _keys(value: str) -> str:
 # Only plain push-to-talk. Auto-transcribe is single-press: speak until
 # silence.
 PUSH_TO_TALK_MODES = ("transcribe",)
+
+# The recorder stops itself at the maximum length. One still going this long
+# after it is stuck, and the watchdog takes the lock from it. Room for a slow
+# microphone open, which the watchdog's clock includes and the recorder's
+# does not.
+WEDGED_AFTER_S = 15.0
 
 # How long a Settings tray click suppresses the next one. Opening the tool
 # window holds the tray callback for the 0.4s liveness probe (and more if a
@@ -260,6 +266,11 @@ class WhisperFlowDaemon:
         # has been loading since the process began rather than since here.
         self.hud = take_early_hud() or HUD()
 
+        # Someone else's server, named in the settings. Read before anything
+        # writes our own server's address into the same field.
+        url = getattr(self.config, "local_whisper_url", None)
+        self._external_server = bool(isinstance(url, str) and url.strip())
+
         # Managed speech engine, so a fresh install has something to talk to
         self.backend = LocalBackend(self.config, notify=self.notify)
         self._backend_warm_lock = threading.Lock()
@@ -380,7 +391,7 @@ class WhisperFlowDaemon:
                     if (
                         self.recording_start_time
                         and time.time() - self.recording_start_time
-                        > self.max_recording_duration
+                        > self.max_recording_duration + WEDGED_AFTER_S
                     ):
                         log(
                             f"[DAEMON] WARNING: Recording exceeded {self.max_recording_duration}s limit",
@@ -404,7 +415,12 @@ class WhisperFlowDaemon:
                 # consecutive native crashes of the same bytes. A circuit
                 # breaker backs off when revives keep failing, instead of
                 # restart-spamming every 2s forever.
-                if not self.is_recording and not self.is_processing:
+                # Nothing to revive where whisper-cli decodes each clip, or the
+                # server is somebody else's: every attempt failed by design,
+                # and the user was told speech to text keeps crashing.
+                if (not self.is_recording and not self.is_processing
+                        and not self._cli_mode()
+                        and not getattr(self, "_external_server", False)):
                     try:
                         url = (self.config.local_whisper_url or "").strip()
                         proc = getattr(self.backend, "_process", None)
@@ -457,7 +473,8 @@ class WhisperFlowDaemon:
                                         except Exception as e:
                                             log(f"[DAEMON] crash tracking failed: {e}")
                                     revived = self._ensure_backend_running()
-                                    self._revive_failures.append(now)
+                                    if not revived:
+                                        self._revive_failures.append(now)
                                     if not revived and len(self._revive_failures) >= 5:
                                         # Circuit breaker: this is not a blip.
                                         # Back off for a minute. The log notes
@@ -482,11 +499,6 @@ class WhisperFlowDaemon:
                 # Hotkey/hud auto-heal: if listener died, restart it without crashing daemon
                 if not self.is_recording:
                     self._maybe_heal_hotkeys()
-                    # Compositor-side stuck modifiers: while idle, release
-                    # anything the desktop may hold that we do not. Bounded
-                    # inside the listener (once a minute, only shortly after
-                    # hotkey activity), harmless when healthy, and it heals
-                    # the "every key opens a shortcut" state without input.
                     if not self.is_processing:
                         # A plugged-in microphone that became the OS default
                         # is picked up here, while idle so no recording is
@@ -592,7 +604,7 @@ class WhisperFlowDaemon:
             log("[DAEMON] Setting up hotkeys...")
 
             # Register processing callback
-            self.hotkey_manager.register_processing_callback(self._is_processing)
+            self.hotkey_manager.register_processing_callback(self._keys_ignored)
 
             refused = []
 
@@ -696,6 +708,11 @@ class WhisperFlowDaemon:
         # directory, so the first dictation's sound is not late.
         threading.Thread(target=lambda: self._sound_player().prepare(),
                          daemon=True, name="whisper-flow-sounds").start()
+        # And the keyboard the words are typed with, on Wayland.
+        if sys.platform != "win32" and os.environ.get("WAYLAND_DISPLAY"):
+            from . import type_inject
+            threading.Thread(target=type_inject.prepare, daemon=True,
+                             name="whisper-flow-typing").start()
 
     def prewarm_microphone(self) -> None:
         """Do the capture path's cold start now, on its own thread.
@@ -755,6 +772,15 @@ class WhisperFlowDaemon:
             except Exception as e:
                 log(f"[AUDIO] {method} failed: {e}")
 
+    def _keys_ignored(self) -> bool:
+        """Whether the X11 listener should drop keys: we are busy with one.
+
+        Not during an auto-dictation, which its own shortcut ends.
+        """
+        if self.is_recording and self.current_mode == "auto_transcribe":
+            return False
+        return self._is_processing()
+
     def _is_processing(self) -> bool:
         """Check if system is currently processing a request."""
         return self.is_processing or self.is_recording
@@ -802,7 +828,7 @@ class WhisperFlowDaemon:
         if self.is_recording and self.current_mode == "auto_transcribe":
             log(f"[DAEMON] Second {mode} press - stopping recording")
             self.notify("Stopping…")
-            self._stop_recording_if_active(mode)
+            self._stop_recording_if_active(self.current_mode)
             return
 
         if self.is_processing or self.is_recording:
@@ -811,8 +837,6 @@ class WhisperFlowDaemon:
                 # drains the key is long released, so the recording would run
                 # until the max-duration watchdog kills it.
                 log(f"[DAEMON] System busy, dropping {mode} request")
-                # Do not leave the compositor holding Super/Alt: a later key
-                # would arrive as a shortcut (mission control, lock, logout).
                 self.notify("Still working on the last one")
                 return
             # Queue the request
@@ -846,6 +870,7 @@ class WhisperFlowDaemon:
 
         log(f"[DAEMON] Processing lock acquired for mode: {mode}")
         self.is_processing = True
+        self._request_mode = mode
         self.recording_start_time = time.time()
         try:
             started = self.start_recording(mode)
@@ -875,10 +900,6 @@ class WhisperFlowDaemon:
             log(f"[DAEMON] Processing lock released for mode: {mode}")
             self.is_processing = False
             self.recording_start_time = None
-            # Release any modifier the hotkey manager may still hold, so the
-            # next keystroke is not read as a shortcut (mission control, lock,
-            # logout). Best-effort and bounded inside the listener; never
-            # blocks the finish path.
             # Now there is a transcript, or a failure. Either way the waiting
             # is over and the overlay has said all it can.
             self._take_down_overlay()
@@ -1305,7 +1326,7 @@ class WhisperFlowDaemon:
             # on this machine but whisper-cli does. The final pass goes
             # straight there - no revive attempt, no crash loop, no waiting
             # for a server that cannot stay up.
-            if not live and self.backend.cli_mode() is True:
+            if not live and self._cli_mode():
                 text = self._transcribe_via_cli(args, kwargs)
                 if text:
                     return text
@@ -1322,16 +1343,13 @@ class WhisperFlowDaemon:
                 msg = str(e)
                 is_no_server = "No whisper server" in msg or "No whisper server configured" in msg
                 is_conn = "Cannot reach" in msg or "Connection" in msg or "Failed to connect" in msg
-                if not (is_no_server or is_conn):
+                if (not (is_no_server or is_conn)
+                        or getattr(self, "_external_server", False)):
                     raise
                 if live:
                     # Live passes are disposable. Waiting for model startup
                     # here stalls the streaming worker and its closing pass.
-                    try:
-                        cli = self.backend.cli_mode() is True
-                    except Exception:
-                        cli = False
-                    if cli:
+                    if self._cli_mode():
                         # No server by diagnosis, and a model load per live
                         # tick would bury the dictation: stay quiet and let
                         # the closing pass decode via whisper-cli.
@@ -1408,6 +1426,22 @@ class WhisperFlowDaemon:
                 daemon=True, name="WhisperFlow-HUDCancel",
             ).start()
             log(f"[DAEMON] Using app instance for mode: {mode}")
+
+            def recorded():
+                """The microphone is done; what follows is transcription.
+
+                A recording that ends by itself - silence, or the maximum
+                length - went on counting as a recording until its text was
+                pasted: the pill said so, and Escape and the watchdog acted
+                on a recorder that had already gone.
+                """
+                if (generation is not None and generation != getattr(
+                        self, "_recording_gen", generation)):
+                    return
+                if self.is_recording:
+                    self._say_if_cut_off()
+                    self._stop_recording()
+
             orig_transcribe = app.transcription_service.transcribe_audio
             app.transcription_service.transcribe_audio = self._healing_transcribe(app)
 
@@ -1424,15 +1458,13 @@ class WhisperFlowDaemon:
                     level_file=getattr(self, "_level_file", None),
                     stop_event=self.stop_recording_event,
                     on_ready=self._show_hud_now,
+                    on_recorded=recorded,
                     max_duration=self.config.max_recording_duration,
                 )
             elif mode == "transcribe":
                 # Push-to-talk: hold to talk, release to stop.
                 hotkey = self.config.hotkey_transcribe
-                try:
-                    cli_mode = self.backend.cli_mode() is True
-                except Exception:
-                    cli_mode = False
+                cli_mode = self._cli_mode()
                 try:
                     input_backend = self.hotkey_manager.input_status().get(
                         "backend")
@@ -1458,6 +1490,7 @@ class WhisperFlowDaemon:
                         stop_event=self.stop_recording_event,
                         level_file=getattr(self, "_level_file", None),
                         on_ready=self._show_hud_now,
+                        on_recorded=recorded,
                     )
                 else:
                     if self.config.live_transcription and observer_mode:
@@ -1469,6 +1502,7 @@ class WhisperFlowDaemon:
                         stop_event=self.stop_recording_event,
                         level_file=getattr(self, "_level_file", None),
                         on_ready=self._show_hud_now,
+                        on_recorded=recorded,
                     )
             else:
                 # Fallback to auto-stop
@@ -1477,6 +1511,7 @@ class WhisperFlowDaemon:
                     silence_duration=self.config.auto_stop_silence_duration,
                     stop_event=self.stop_recording_event,
                     on_ready=self._show_hud_now,
+                    on_recorded=recorded,
                     max_duration=self.config.max_recording_duration,
                 )
 
@@ -1498,7 +1533,7 @@ class WhisperFlowDaemon:
                 # or Escape cancelled it. A failure report copies diagnostics
                 # over whatever the user had on the clipboard and says the
                 # recording failed.
-                if mode != "auto_transcribe" and not discarded:
+                if not discarded:
                     transcript = getattr(app, "_undelivered_transcript", None)
                     if isinstance(transcript, str) and transcript:
                         self._keep_undelivered(app, transcript)
@@ -1550,6 +1585,14 @@ class WhisperFlowDaemon:
         """Cancel current recording."""
         log("[DAEMON] Cancel recording requested")
         if not self.is_recording:
+            # An auto-dictation ends on its own, so Escape can land just after
+            # it did. Push-to-talk ends with the key; Escape after that is
+            # meant for the app in front.
+            if (self.is_processing and getattr(self, "_request_mode", None)
+                    == "auto_transcribe"):
+                log("[DAEMON] dropping the auto-dictation being transcribed")
+                self._get_app_for_mode("auto_transcribe").abort()
+                return
             log("[DAEMON] Not recording, nothing to cancel")
             return
 
@@ -1558,13 +1601,23 @@ class WhisperFlowDaemon:
         # discards what it has instead of handing it on to be transcribed and
         # typed - which is what stopping alone did.
         try:
-            self._get_app_for_mode(self.current_mode).audio_recorder \
-                .cancel_requested = True
+            app = self._get_app_for_mode(self.current_mode)
+            app.audio_recorder.cancel_requested = True
+            app.abort()
         except Exception as e:
             log(f"[DAEMON] could not mark the recording cancelled: {e}")
         # Force-reset hotkey state to prevent stuck modifiers
         self.hotkey_manager.force_reset()
         self._stop_recording()
+
+    def _say_if_cut_off(self) -> None:
+        """Say so when the maximum length ended the recording, not the user."""
+        started = self.recording_start_time
+        event = self.stop_recording_event
+        if (started and event is not None and not event.is_set()
+                and time.time() - started >= self.max_recording_duration):
+            self.notify("Recording stopped because it reached the maximum "
+                        "length.")
 
     def _stop_recording(self):
         """Stop the current recording.
@@ -2165,15 +2218,10 @@ class WhisperFlowDaemon:
         fetched by the watchdog/settings paths; recording still proceeds so
         the closing pass can retry once the engine lands.
         """
-        try:
-            # `is True`: test doubles answer everything, and a Mock must not
-            # decide that this machine has no server.
-            if self.backend.cli_mode() is True:
-                # The doctor proved no server binary survives here; reviving
-                # one is the crash loop, and the final pass uses whisper-cli.
-                return False
-        except Exception:
-            pass
+        if self._cli_mode():
+            # The doctor proved no server binary survives here; reviving
+            # one is the crash loop, and the final pass uses whisper-cli.
+            return False
         try:
             # Already have a URL and the process is alive
             if self._backend_alive_now():
@@ -2289,11 +2337,7 @@ class WhisperFlowDaemon:
                                  args=(model,), daemon=True,
                                  name="whisper-flow-model-fetch").start()
                 return
-            try:
-                cli = self.backend.cli_mode() is True
-            except Exception:
-                cli = False
-            if cli:
+            if self._cli_mode():
                 # No start was attempted: the doctor diagnosed that no
                 # server survives here, so whisper-cli decodes each
                 # utterance instead. Say that - not "failed to start",
@@ -2387,8 +2431,28 @@ class WhisperFlowDaemon:
             except Exception as e:
                 log(f"[DAEMON] auto GPU install check failed: {e}")
 
+    def _cli_mode(self) -> bool:
+        """Whether each clip is decoded by whisper-cli, no server at all.
+
+        `is True`: test doubles answer everything, and a Mock must not
+        decide that this machine has no server. Never raises.
+        """
+        if getattr(self, "_external_server", False):
+            return False
+        try:
+            return self.backend.cli_mode() is True
+        except Exception:
+            return False
+
     def _backend_alive_now(self) -> bool:
-        """Instant check: URL set and server process alive. No I/O, no locks."""
+        """Instant check: URL set and server process alive. No I/O, no locks.
+
+        A server the user pointed us at is theirs to run: there is no
+        process of ours to look at, and taking it for dead started a second
+        engine on every press and wrote its address over the user's.
+        """
+        if getattr(self, "_external_server", False):
+            return True
         try:
             return bool(self.config.local_whisper_url
                         and self.backend.is_ready
@@ -2714,6 +2778,7 @@ class WhisperFlowDaemon:
                 self.notify("Update will install when this dictation finishes")
                 return
             self.notify("Restarting to install the update…")
+            self._give_back_clipboard()
             if not updater.apply_pending(notify=self.notify):
                 self.notify("Couldn't install the update. Will try again later.")
                 self._refresh_tray_menu()
@@ -2854,18 +2919,32 @@ class WhisperFlowDaemon:
             self.tray_icon.stop()
 
     def reload_daemon(self, icon=None, item=None):
-        """Reload/restart the daemon via systemd."""
+        """Replace this daemon with a fresh one.
+
+        Through systemd where it runs us; anywhere else - Windows, the
+        AppImage - by starting the new one ourselves, which waits for this
+        process to go. Nothing is stopped until that has worked.
+        """
         log("[DAEMON] Reload daemon requested")
         try:
             self.notify("Restarting Whisper Flow…")
         except Exception:
             pass
-        subprocess.Popen(
-            ["systemctl", "--user", "restart", "whisper-flow.service"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-        )
+        try:
+            if restart.systemd_unit_active():
+                subprocess.Popen(
+                    ["systemctl", "--user", "restart", restart.UNIT],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL,
+                )
+            else:
+                restart._spawn(restart.respawn_command(),
+                               replacing=os.getpid())
+        except Exception as e:
+            log(f"[DAEMON] could not restart: {e}")
+            self.notify("Couldn't restart Whisper Flow")
+            return
         self.is_running = False
         if self.tray_icon:
             self.tray_icon.stop()
@@ -3176,23 +3255,11 @@ Use 'whisper-flow stop' to exit daemon
                 self.setup_hotkeys()
                 trace_stage("hotkeys set up")
 
-                # And a transcription backend, if one is installed
-                self._start_managed_backend()
-                trace_stage("backend started")
-
-                # CLI mode: the engine doctor found that no server binary
-                # survives on this machine while whisper-cli does (an EDR
-                # killing listeners, typically). Say so once - live preview
-                # is gone and each utterance pays the model load, which is
-                # otherwise baffling after a working dictation.
-                try:
-                    if self.backend.cli_mode() is True:
-                        log("[DAEMON] CLI transcription mode: no speech server "
-                            "here, whisper-cli decodes each utterance instead")
-                        self.notify("Running in safe mode, so live typing "
-                                    "is off.")
-                except Exception:
-                    pass
+                # And a transcription backend, if one is installed. Off this
+                # thread: loading the model takes seconds, and the tray icon
+                # below was waiting for it.
+                threading.Thread(target=self._bring_up_backend, daemon=True,
+                                 name="whisper-flow-backend-start").start()
 
                 # Recordings from before they stopped being kept, and from
                 # a crash mid-dictation, are removed unless asked for.
@@ -3269,6 +3336,23 @@ Use 'whisper-flow stop' to exit daemon
                     except Exception:
                         pass
 
+    def _bring_up_backend(self) -> None:
+        """Start the speech engine at launch. Never raises."""
+        try:
+            self._start_managed_backend()
+        except Exception as e:
+            log(f"[DAEMON] speech engine start failed: {e}")
+        trace_stage("backend started")
+        # CLI mode: the engine doctor found that no server binary survives on
+        # this machine while whisper-cli does (an EDR killing listeners,
+        # typically). Say so once - live preview is gone and each utterance
+        # pays the model load, which is otherwise baffling after a working
+        # dictation.
+        if self._cli_mode():
+            log("[DAEMON] CLI transcription mode: no speech server here, "
+                "whisper-cli decodes each utterance instead")
+            self.notify("Running in safe mode, so live typing is off.")
+
     def _cleanup(self):
         """Clean up resources and stop all components."""
         log("[DAEMON] Starting cleanup process...")
@@ -3282,6 +3366,8 @@ Use 'whisper-flow stop' to exit daemon
         if self.is_recording:
             log("[DAEMON] Stopping active recording during cleanup")
             self._stop_recording()
+
+        self._give_back_clipboard()
 
         # Retire the overlay. A resident one outlives a single recording by
         # design, so it has to be told to go; if this is missed the pipe
@@ -3322,6 +3408,17 @@ Use 'whisper-flow stop' to exit daemon
 
         self.is_running = False
         log("[DAEMON] Cleanup complete")
+
+    @staticmethod
+    def _give_back_clipboard() -> None:
+        """A paste borrows the clipboard for a moment; leave none borrowed."""
+        if sys.platform != "win32":
+            return
+        try:
+            from . import clipboard_win
+            clipboard_win.give_back()
+        except Exception as e:
+            log(f"[DAEMON] could not give the clipboard back: {e}")
 
     def _start_tray(self, retry_sleep=None) -> bool:
         """Create the tray icon and run it, retrying a slow desktop.
@@ -3384,9 +3481,14 @@ Use 'whisper-flow stop' to exit daemon
         # Windows.
         try:
             if self._capture_hardware_changed():
+                self._mic_rescan_due = True
+            if getattr(self, "_mic_rescan_due", False):
                 recorders = [app.audio_recorder for app in (
                     self.transcribe_app, self.auto_transcribe_app)]
+                # False while a recording is starting: tried again next pass,
+                # or the plug that asked for it would be forgotten.
                 if audio_module.rescan_capture_hardware(recorders):
+                    self._mic_rescan_due = False
                     # Hot again, for the new enumeration.
                     self.prewarm_microphone()
         except Exception as e:

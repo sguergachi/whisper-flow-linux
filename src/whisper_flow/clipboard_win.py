@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import ctypes
 import threading
+import time
 
 from .logging import log
 
@@ -73,6 +74,11 @@ RESTORE_AFTER_S = 0.5
 # their document. A later paste that is read proves the queue has moved past
 # it (an app reads its input in order), and restores on the short delay.
 RESTORE_AFTER_UNREAD_S = 5.0
+
+# Another app holding the clipboard open is over in milliseconds; keep asking
+# for five seconds all the same.
+RESTORE_RETRY_S = 0.2
+RESTORE_RETRIES = 25
 
 WM_RENDERFORMAT = 0x0305
 WM_RENDERALLFORMATS = 0x0306
@@ -232,6 +238,10 @@ class Paster:
         # back: while it is, the clipboard is ours and must not be mistaken
         # for theirs.
         self._lent = False
+        # Whether the last restore got the clipboard open, and how many in a
+        # row have not.
+        self._put_back = True
+        self._restore_tries = 0
         # A withdrawn paste whose keystroke has not been seen arriving. Until
         # it is, nothing new is offered: the stale keystroke would read it
         # and paste it, and the keystroke sent for it would paste it again.
@@ -402,10 +412,16 @@ class Paster:
 
     def _restore(self) -> None:
         api, hwnd, saved = self._api, self._hwnd, self._saved
+        if saved is not None and not api.OpenClipboard(hwnd):
+            # Another app has it open this instant. What we hold is the only
+            # copy of the user's clipboard, so it is kept for the next try.
+            self._put_back = False
+            return
+        self._put_back = True
         self._saved = None
         self._lent = False
         self._outstanding = False
-        if saved is None or not api.OpenClipboard(hwnd):
+        if saved is None:
             return
         try:
             # Someone copied since: theirs is the clipboard now.
@@ -477,11 +493,21 @@ class Paster:
         self._timer.daemon = True
         self._timer.start()
 
+    def _ask_restore(self) -> bool:
+        """Restore, on the window's own thread. False if it must be retried."""
+        self._put_back = True
+        if self._hwnd:
+            self._api.SendMessageW(self._hwnd, WM_APP_RESTORE, 0, 0)
+        return self._put_back
+
     def _restore_now(self) -> None:
         with self._lock:
             self._timer = None
-            if self._hwnd:
-                self._api.SendMessageW(self._hwnd, WM_APP_RESTORE, 0, 0)
+            if self._ask_restore():
+                self._restore_tries = 0
+            elif self._restore_tries < RESTORE_RETRIES:
+                self._restore_tries += 1
+                self._schedule_restore(RESTORE_RETRY_S)
 
     def flush(self) -> None:
         """Put the user's clipboard back now, if it is still borrowed."""
@@ -489,8 +515,10 @@ class Paster:
             if self._timer:
                 self._timer.cancel()
                 self._timer = None
-            if self._hwnd:
-                self._api.SendMessageW(self._hwnd, WM_APP_RESTORE, 0, 0)
+            for _ in range(10):
+                if self._ask_restore():
+                    return
+                time.sleep(0.02)
 
 
 _paster: Paster | None = None
@@ -503,6 +531,12 @@ def paster() -> Paster:
         if _paster is None:
             _paster = Paster()
         return _paster
+
+
+def give_back() -> None:
+    """Put the user's clipboard back before this process ends."""
+    if _paster is not None:
+        _paster.flush()
 
 
 def paste(text: str, send, timeout: float = READ_TIMEOUT_S, readers=None):

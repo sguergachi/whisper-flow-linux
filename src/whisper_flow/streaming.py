@@ -193,6 +193,7 @@ class LiveTranscriber:
         self._pending = None  # latest frame snapshot awaiting a pass
         self._lock = threading.Lock()
         self._wake = threading.Event()
+        self._stopping = threading.Event()
         self._running = False
         self._thread = None
         # The one file every pass of this dictation is written into; see
@@ -232,6 +233,7 @@ class LiveTranscriber:
         self._last_windows = 0
 
     def start(self):
+        self._stopping.clear()
         self._running = True
         self._thread = threading.Thread(
             target=self._loop, daemon=True, name="whisper-flow-live",
@@ -351,7 +353,10 @@ class LiveTranscriber:
             cadence = pass_cadence(self._interval, elapsed)
             remaining = cadence - elapsed
             if remaining > 0:
-                time.sleep(remaining)
+                # Woken by the end of the recording: quiesce() waits for this
+                # thread, so sleeping it out was up to half a second added
+                # between letting go of the key and the closing pass.
+                self._stopping.wait(remaining)
 
     def _run_pass(self, frames: list) -> str | None:
         path = None
@@ -460,8 +465,7 @@ class LiveTranscriber:
             self._delivery_failures += 1
             self._delivery_aborted = True
             self._closed = True
-            self._running = False
-            self._wake.set()
+            self._halt()
             log(f"[LIVE] stopping after partial typing: {e}")
             return False
         except Exception as e:
@@ -494,6 +498,12 @@ class LiveTranscriber:
         """True once live passes have given up on this dictation."""
         return self._suspended
 
+    def _halt(self) -> None:
+        """Tell the loop to end, waking it wherever it is waiting."""
+        self._running = False
+        self._stopping.set()
+        self._wake.set()
+
     def quiesce(self, timeout: float = 1.0) -> None:
         """Stop starting new passes, before the closing one is issued.
 
@@ -509,8 +519,7 @@ class LiveTranscriber:
         pass begins. Unlike stop(), the transcriber stays open, so finalize
         can still type the tail.
         """
-        self._running = False
-        self._wake.set()
+        self._halt()
         if self._thread:
             self._thread.join(timeout=timeout)
 
@@ -520,8 +529,7 @@ class LiveTranscriber:
         The final pass sees the complete utterance, so it supersedes the
         running hypothesis - only its tail is still unspoken for.
         """
-        self._running = False
-        self._wake.set()
+        self._halt()
         if self._thread:
             self._thread.join(timeout=5)
             self._thread = None
@@ -591,8 +599,7 @@ class LiveTranscriber:
 
     def stop(self):
         """Tear down without emitting anything further."""
-        self._running = False
-        self._wake.set()
+        self._halt()
         with self._emit_lock:
             self._closed = True
         if self._thread:

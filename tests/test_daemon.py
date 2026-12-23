@@ -705,7 +705,7 @@ class TestWhisperFlowDaemon:
 
             # Simulate recording that exceeds duration limit
             daemon.is_recording = True
-            daemon.recording_start_time = time.time() - 10.0  # 10 seconds ago
+            daemon.recording_start_time = time.time() - 60.0
             daemon.recording_thread = Mock()
             daemon.recording_thread.is_alive.return_value = True
 
@@ -1063,15 +1063,15 @@ class TestLiveSettings:
         d = self._daemon(tmp_path)
         (tmp_path / ".env").write_text(
             "WHISPER_FLOW_AUTO_STOP_SILENCE=42\n"
-            "WHISPER_FLOW_MAX_RECORDING_DURATION=900\n"
+            "WHISPER_FLOW_MAX_RECORDING_DURATION=500\n"
             "WHISPER_FLOW_LIVE_TRANSCRIPTION=false\n", encoding="utf-8")
         d._take_saved_settings()
         for config in (d.config, d.transcribe_app.config,
                        d.auto_transcribe_app.config):
             assert config.auto_stop_silence_duration == 42.0
-            assert config.max_recording_duration == 900.0
+            assert config.max_recording_duration == 500.0
             assert config.live_transcription is False
-        assert d.max_recording_duration == 900.0
+        assert d.max_recording_duration == 500.0
 
     def test_a_setting_that_needs_a_restart_is_left_for_it(self, tmp_path):
         d = self._daemon(tmp_path)

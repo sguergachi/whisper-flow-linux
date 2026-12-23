@@ -15,6 +15,8 @@ and take the whole config down with it.
 
 from dataclasses import dataclass
 
+from .config import MAX_RECORDING_SECONDS
+
 
 @dataclass(frozen=True)
 class Field:
@@ -124,7 +126,8 @@ FIELDS = (
           help="Auto-transcribe only",
           group="Stopping", live=True),
     Field("max_recording_duration", "WHISPER_FLOW_MAX_RECORDING_DURATION",
-          "Max recording (s)", "Dictation", "float", 60.0, 1800.0,
+          "Max recording (s)", "Dictation", "float", 60.0,
+          MAX_RECORDING_SECONDS,
           group="Stopping", live=True),
 
     # The engine: kept out of sight. Its defaults are what nearly everyone

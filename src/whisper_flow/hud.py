@@ -427,7 +427,11 @@ class HUD:
 
         Polled rather than waited on: a wait from another thread races the
         supervisor's own polls of the same process for its exit status.
+        Windows has no status to race for, so there it simply waits.
         """
+        if sys.platform == "win32":
+            self._watch_overlay_exit(process, log_path)
+            return
         while process.poll() is None:
             if self._stopped.wait(0.5):
                 return

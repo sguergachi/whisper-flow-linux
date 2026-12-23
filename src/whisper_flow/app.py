@@ -533,13 +533,16 @@ class WhisperFlow:
 
     def run_voice_flow_push_to_talk_daemon(self, stop_key: str, stop_event,
                                            level_file: str | None = None,
-                                           on_ready=None) -> bool:
+                                           on_ready=None,
+                                           on_recorded=None) -> bool:
         """Run voice flow with daemon-controlled push-to-talk recording.
 
         Args:
             stop_key: Hotkey combination that stops recording (for display)
             stop_event: Threading event to control recording stop
             level_file: Path to write audio levels for HUD visualization
+            on_recorded: Called once the microphone is done with, before the
+                transcription, however the recording ended
 
         Returns:
             True if successful, False otherwise
@@ -549,6 +552,9 @@ class WhisperFlow:
             # Record audio with daemon-controlled stop event
             audio_file = self.audio_recorder.record_push_to_talk(
                 stop_key, stop_event, level_file=level_file, on_ready=on_ready)
+
+            if on_recorded:
+                on_recorded()
 
             if not audio_file:
                 # Too short, silent, or cancelled: not a failure to report.
@@ -565,7 +571,8 @@ class WhisperFlow:
 
     def run_voice_flow_push_to_talk_live(self, stop_key: str, stop_event,
                                          level_file: str | None = None,
-                                         on_ready=None) -> bool:
+                                         on_ready=None,
+                                         on_recorded=None) -> bool:
         """Push-to-talk that types text while the user is still speaking.
 
         Words are typed as soon as two consecutive transcription passes agree
@@ -576,6 +583,8 @@ class WhisperFlow:
             stop_key: Hotkey combination that stops recording (for display)
             stop_event: Threading event to control recording stop
             level_file: Path to write audio levels for HUD visualization
+            on_recorded: Called once the microphone is done with, before the
+                transcription, however the recording ended
 
         Returns:
             True if successful, False otherwise
@@ -627,6 +636,9 @@ class WhisperFlow:
                 on_ready=on_ready,
             )
 
+            if on_recorded:
+                on_recorded()
+
             if not audio_file:
                 self._discarded = True
                 live.stop()
@@ -656,7 +668,7 @@ class WhisperFlow:
                     "is on your clipboard: select what was typed and paste.")
 
             if not final_text and not live.committed_text:
-                log("Transcription produced nothing")
+                self._nothing_heard()
                 return False
 
             if live.delivery_failed:
@@ -692,6 +704,7 @@ class WhisperFlow:
         stop_event=None,
         on_ready=None,
         max_duration: float | None = None,
+        on_recorded=None,
     ) -> bool:
         """Run voice flow with auto-stop on silence.
 
@@ -701,6 +714,8 @@ class WhisperFlow:
             stop_event: Set by the daemon to cancel (Escape / force-stop)
             on_ready: Called once the microphone is capturing (show the HUD)
             max_duration: Hard cap so a silent room cannot hang forever
+            on_recorded: Called once the microphone is done with, before the
+                transcription, however the recording ended
 
         Returns:
             True if successful, False otherwise
@@ -717,10 +732,14 @@ class WhisperFlow:
                 max_duration=max_duration,
             )
 
+            if on_recorded:
+                on_recorded()
+
             if not audio_file:
                 if getattr(self, "_aborted", False):
                     log("Dictation cancelled")
                     return False
+                self._discarded = True
                 # Distinct from a hard failure: the mic opened, nobody spoke
                 # (or VAD heard nothing). Without this toast, single-press
                 # auto looks exactly like a dead hotkey.
@@ -772,6 +791,17 @@ class WhisperFlow:
             self._saved_to_clipboard = True
         return copied
 
+    def _nothing_heard(self) -> None:
+        """The engine answered, and heard no words.
+
+        Not a failure to report: that copies diagnostics over whatever the
+        user had on the clipboard, and holding the key without speaking is
+        enough to get here. An engine that did not answer raises instead.
+        """
+        log("Transcription produced nothing")
+        self._discarded = True
+        self.system_manager.notify("No speech heard")
+
     def _process_recorded_audio(self, audio_file: str) -> bool:
         """Process recorded audio file through the full pipeline.
 
@@ -788,11 +818,11 @@ class WhisperFlow:
             log("Transcribing...")
             transcript = self._transcribe_allowing_for_a_whisper(audio_file)
 
-            if not transcript:
-                log("Transcription failed")
-                return False
             if getattr(self, "_aborted", False):
                 log("Dictation cancelled; transcript dropped")
+                return False
+            if not transcript:
+                self._nothing_heard()
                 return False
 
             log("Transcript completed")

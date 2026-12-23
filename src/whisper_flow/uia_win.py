@@ -293,7 +293,10 @@ def release(field: Field | None) -> None:
         return
     pointer, field.pointer = field.pointer, 0
     try:
-        _get_worker().call(lambda automation: _release(pointer))
+        # Queued, not waited for: this runs as the next dictation starts, and
+        # the app that owns the field may be the one that has hung.
+        _get_worker().jobs.put(
+            (lambda automation: _release(pointer), [], threading.Event()))
     except Exception:
         pass
 

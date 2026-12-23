@@ -5,7 +5,6 @@ from unittest.mock import Mock
 
 import pytest
 
-from whisper_flow import transcription as transcription_module
 from whisper_flow.transcription import (
     AUDIO_CTX_FULL,
     AUDIO_CTX_MIN,
@@ -155,7 +154,7 @@ def _service_posting(monkeypatch, config):
         response.json.return_value = {"text": "hello"}
         return response
 
-    monkeypatch.setattr(transcription_module.requests, "post", fake_post)
+    monkeypatch.setattr("requests.post", fake_post)
     return TranscriptionService(config), posted
 
 
@@ -320,7 +319,7 @@ def test_a_looped_server_transcript_is_collapsed_before_return(
         response.json.return_value = {"text": (_LOOPED_SENTENCE + " ") * 4}
         return response
 
-    monkeypatch.setattr(transcription_module.requests, "post", fake_post)
+    monkeypatch.setattr("requests.post", fake_post)
     assert service.transcribe_audio(_wav(tmp_path / "a.wav", 3.0)) == (
         _LOOPED_SENTENCE)
 
@@ -335,7 +334,7 @@ def test_a_looped_filler_is_rejected_as_a_hallucination(
         response.json.return_value = {"text": "Thank you. Thank you. Thank you."}
         return response
 
-    monkeypatch.setattr(transcription_module.requests, "post", fake_post)
+    monkeypatch.setattr("requests.post", fake_post)
     assert service.transcribe_audio(_wav(tmp_path / "a.wav", 3.0)) is None
 
 

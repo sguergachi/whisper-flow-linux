@@ -371,11 +371,17 @@ class WinHotkeyListener:
                   for vk in watched if get(vk) & HELD_MASK}
         if alive:
             held = set(hook.state)
+            # The helper is told only the chords' keys. A tap shortcut's own
+            # keys - Ctrl, beside a Win+Alt chord - still come from polling:
+            # taken for keys the helper had missed, they made it look blind,
+            # and the tap itself never fired.
+            chords = {vk for keys, _, _ in self._bindings.values()
+                      for vk in keys}
             # Checked while blind too: it is how the helper is trusted again.
             if not _suppressed():
-                self._check_hook_sight(polled - held, hook)
+                self._check_hook_sight((polled & chords) - held, hook)
             if not self._hook_blind:
-                return held
+                return held | (polled - chords)
         return polled
 
     def _revive_hook(self) -> None:

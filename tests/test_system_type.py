@@ -15,15 +15,15 @@ def known_us_layout(monkeypatch):
     monkeypatch.setattr(SystemManager, "_us_layout_active", staticmethod(lambda: True))
 
 
-def test_ydotool_type_timeout_scales_with_text_length():
+def test_type_timeout_scales_with_text_length():
     # Short text keeps the historical 15s floor.
-    assert SystemManager._ydotool_type_timeout("hi") == 15.0
+    assert SystemManager._type_timeout("hi") == 15.0
     # ~500 chars used to blow a fixed 15s budget on KDE.
-    long_timeout = SystemManager._ydotool_type_timeout("x" * 500)
+    long_timeout = SystemManager._type_timeout("x" * 500)
     assert long_timeout >= 25.0
     assert long_timeout <= 120.0
     # Cap so a stuck helper cannot hang the recording thread forever.
-    assert SystemManager._ydotool_type_timeout("x" * 100_000) == 120.0
+    assert SystemManager._type_timeout("x" * 100_000) == 120.0
 
 
 def test_type_text_falls_back_to_clipboard_when_direct_type_fails(
@@ -372,7 +372,8 @@ def test_alt_focus_repair_falls_back_to_wayland_virtual_keyboard(
 
     assert manager._repair_modifier_only_alt_focus() is True
     run.assert_called_once_with(
-        ["wtype", "-k", "Escape"], check=False, capture_output=True)
+        ["wtype", "-k", "Escape"], check=False, capture_output=True,
+        timeout=SystemManager.KEY_TIMEOUT_S)
 
 
 

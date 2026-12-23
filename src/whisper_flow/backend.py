@@ -25,6 +25,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -1000,8 +1001,8 @@ def _acquire_install_lock(config_dir, cancel_event=None,
     the same unpack target: WinError 32 on the rename, half-unpacked
     engines, and poisoned DLL sets. The lock file serializes them; the
     waiter retries every 0.5s, honours cancel_event, and steals the lock
-    when its mtime proves the holder died (holders touch it per downloaded
-    chunk, so anything older than 120s is dead). Past `timeout` it raises
+    when its mtime proves the holder died (a holder touches it for as long
+    as it lives, so anything older than 120s is dead). Past `timeout` it raises
     InstallBusyError instead of proceeding unserialized — overlapping
     writes corrupt; waiting callers retry later. Returns the path to
     unlink on release, or None when locking is impossible (then the
@@ -1017,11 +1018,13 @@ def _acquire_install_lock(config_dir, cancel_event=None,
     while True:
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            token = f"{os.getpid()} {uuid.uuid4().hex}"
             try:
-                os.write(fd, str(os.getpid()).encode())
+                os.write(fd, token.encode())
             except OSError:
                 pass
             os.close(fd)
+            _keep_lock_fresh(path, token)
             return path
         except FileExistsError:
             pass
@@ -1051,9 +1054,43 @@ def _acquire_install_lock(config_dir, cancel_event=None,
         _time.sleep(0.5)
 
 
+# Lock path -> (what we wrote in it, the event that ends its heartbeat).
+_held_locks: dict[str, tuple[str, threading.Event]] = {}
+
+
+def _lock_is_ours(path, token: str) -> bool:
+    try:
+        return Path(path).read_text(encoding="utf-8") == token
+    except (OSError, ValueError):
+        return False
+
+
+def _keep_lock_fresh(path, token: str) -> None:
+    """Touch the lock until it is released or is no longer ours.
+
+    Downloads used to do this per chunk, but compiling the CUDA engine or a
+    slow unpack has no chunks: past two minutes a second process took the
+    lock from a live install and both wrote the same folder.
+    """
+    done = threading.Event()
+    _held_locks[str(path)] = (token, done)
+
+    def beat():
+        while not done.wait(20.0) and _lock_is_ours(path, token):
+            _touch(path)
+
+    threading.Thread(target=beat, daemon=True,
+                     name="whisper-flow-install-lock").start()
+
+
 def _release_install_lock(path) -> None:
     if path is None:
         return
+    token, done = _held_locks.pop(str(path), (None, None))
+    if done is not None:
+        done.set()
+    if token is not None and not _lock_is_ours(path, token):
+        return                  # taken over since: it is the new holder's
     try:
         Path(path).unlink(missing_ok=True)
     except OSError:
@@ -1114,6 +1151,12 @@ def _download(url: str, dest: Path, progress=None, cancel_event=None,
                     etag = response.headers.get("ETag", "")
                     validator = (etag if etag and not etag.startswith("W/") else
                                  response.headers.get("Last-Modified"))
+                if str(response.headers.get("Content-Type", "")).lower(
+                        ).startswith("text/html"):
+                    # Hotel and airport networks answer every address with
+                    # their own sign-in page, complete and with status 200.
+                    raise RuntimeError("the network sent a web page instead of "
+                                       "the file. Sign in to it and try again")
                 done = offset
                 last_report = 0.0
                 with open(tmp, "ab" if offset else "wb") as f:
@@ -1636,6 +1679,14 @@ class LocalBackend:
             model = model or self.decode_model()
             if not model or not self.model_path(model).is_file():
                 return None
+            path = self.model_path(model)
+            if not _verify_model_file(model, path):
+                # Ours to delete only in our own folder. Gone, it reads as
+                # not downloaded and is fetched again; kept, it would fail
+                # every start from here on.
+                if path.parent == _model_dir(self.config.config_dir):
+                    path.unlink(missing_ok=True)
+                return None
             # The Linux worker is a CPU build.
             gpu = (sys.platform == "win32"
                    and detect_accelerator().startswith("cuda"))
@@ -1662,8 +1713,12 @@ class LocalBackend:
                         flash_attn=not standard_kernels, kind=model_kind(model),
                     )
                     try:
-                        errors = self._resident.verify_reference(reference)
-                        log(f"[BACKEND] known-speech check passed twice: {errors}; "
+                        # Twice on a GPU, whose kernels can go wrong between
+                        # one decode and the next. A processor gives the same
+                        # answer both times.
+                        errors = self._resident.verify_reference(
+                            reference, passes=2 if gpu else 1)
+                        log(f"[BACKEND] known-speech check passed: {errors}; "
                             f"standard kernels={standard_kernels}")
                         break
                     except ReferenceDecodeError as e:
@@ -1732,8 +1787,12 @@ class LocalBackend:
         if self._resident is not None:
             self._resident_failed = True
             self._ready = False
-            self.set_cli_mode(True)
-            log("[BACKEND] resident worker exited; using CLI fallback without engine re-downloads")
+            # As in _start_resident: whisper-cli on Windows, whisper-server on
+            # Linux, where nothing stops it.
+            if sys.platform == "win32":
+                self.set_cli_mode(True)
+            log("[BACKEND] resident worker exited; using the fallback engine "
+                "without re-downloads")
             return False
         try:
             crashed = code if isinstance(code, int) else -1
@@ -1913,7 +1972,10 @@ class LocalBackend:
         engine shadowing a fresh download is visible, not silent.
         """
         if self.resident_available():
-            return bundled_dir() / "worker" / "whisper-flow-worker.exe"
+            worker = self.worker_exe(
+                model_kind(self.chosen_model() or self.config.model_name))
+            if worker is not None:
+                return worker
         if self.installed_engine().startswith("cuda"):
             shared_cuda = _shared_runtime() / "cuda" / self._exe_name
             if shared_cuda.exists():
@@ -2461,6 +2523,9 @@ class LocalBackend:
                 _download(model_url(model), downloaded_model, report,
                           cancel_event=cancel_event,
                           keepalive=lock_path)
+                if not _verify_model_file(model, downloaded_model):
+                    downloaded_model.unlink(missing_ok=True)
+                    raise RuntimeError("the download was not a speech model")
 
             self._notify("Speech model ready")
             return True
@@ -3260,7 +3325,14 @@ class LocalBackend:
                 quiet_period = 12.0
             else:
                 quiet_period = 4.0
-            if self._wait_until_ready(quiet_period=quiet_period):
+            probe_every = 3.0
+            if sys.platform != "win32":
+                # The crashes the silence is there for are Windows' own. Here
+                # it only held a server that was up in a second back for
+                # twenty, at every start and every revive.
+                quiet_period, probe_every = 0.5, 0.25
+            if self._wait_until_ready(quiet_period=quiet_period,
+                                      probe_every=probe_every):
                 # Ready means the port accepts connections. If our child
                 # already exited, that is an orphan (or a foreign server)
                 # answering - the exact failure stop_strays exists to prevent.
@@ -3368,7 +3440,8 @@ class LocalBackend:
         return f"http://127.0.0.1:{port}"
 
     def _wait_until_ready(self, timeout: float = 120.0,
-                          quiet_period: float = 0.5) -> bool:
+                          quiet_period: float = 0.5,
+                          probe_every: float = 3.0) -> bool:
         """Loading a multi-gigabyte model into VRAM is not instant.
 
         Probed with a complete HTTP request, never a bare TCP open-close:
@@ -3381,7 +3454,8 @@ class LocalBackend:
         Nothing touches the port for the first `quiet_period` seconds: a
         request landing mid-load is the worst moment to make contact, so
         the wait stays silent while the model almost certainly still is.
-        Afterwards at most one request per 3s — never a hammer loop.
+        Afterwards at most one request per `probe_every` — never a hammer
+        loop.
         """
         import http.client
 
@@ -3412,7 +3486,7 @@ class LocalBackend:
                         conn.close()
                 except Exception:
                     pass
-            time.sleep(3.0)
+            time.sleep(probe_every)
         return False
 
     def stop(self) -> None:
@@ -3639,8 +3713,8 @@ class LocalBackend:
         cache[key] = supported
         return supported
 
-    def transcribe_file_cli(self, wav_path, model=None, language: str = "en",
-                            timeout: float = 180.0) -> str | None:
+    def transcribe_file_cli(self, wav_path, model=None,
+                            timeout: float | None = None) -> str | None:
         """Transcribe one file with whisper-cli: no server, no port.
 
         Last resort for a machine where the server process cannot stay up
@@ -3671,6 +3745,12 @@ class LocalBackend:
             except OSError:
                 return None
 
+            if timeout is None:
+                # Grows with the recording, as the server's does: a fixed
+                # three minutes lost the long dictations on a slow machine.
+                from .transcription import final_timeout, wav_duration
+                timeout = final_timeout(wav_duration(str(wav)))
+
             # CLIs that died natively this session stay dead: retrying a
             # binary that 0xC0000005s on model load wastes a model load
             # (18s on the report machine) per utterance, per candidate.
@@ -3687,7 +3767,7 @@ class LocalBackend:
                 try:
                     base = tmpdir / "out"
                     cmd = [str(cli), "-m", str(mpath), "-f", str(wav),
-                           "-l", language or "en",
+                           "-l", getattr(self.config, "language", None) or "en",
                            "--output-txt", "--output-file", str(base)]
                     log(f"[BACKEND] CLI fallback transcribing "
                         f"{wav.stat().st_size // 1024}KB with {model} "

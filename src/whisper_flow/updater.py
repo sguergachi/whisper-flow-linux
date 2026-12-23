@@ -267,7 +267,7 @@ def apply_pending(notify=None) -> bool:
     failure falls back to one fresh check-download-apply round before
     giving up. Never raises.
     """
-    global _pending_update, _pending_version
+    global _pending_update, _pending_version, _checked_version
     if not available():
         return False
     with _lock:
@@ -289,6 +289,9 @@ def apply_pending(notify=None) -> bool:
     with _lock:
         _pending_update = None
         _pending_version = None
+        # Forgotten with them, or later checks call this version seen and the
+        # update is never offered again.
+        _checked_version = None
     try:
         fresh = _discover_update()
         if not fresh:

@@ -82,8 +82,9 @@ class ResidentWorker:
     def alive(self) -> bool:
         return bool(self.ready and self.process and self.process.poll() is None)
 
-    def verify_reference(self, audio_path: Path) -> list[float]:
-        """Check real speech twice, after warmup, in the same GPU context.
+    def verify_reference(self, audio_path: Path,
+                         passes: int = 2) -> list[float]:
+        """Check real speech, after warmup, in the same GPU context.
 
         Silence can execute corrupt GPU kernels without exposing incorrect
         output. The bundled public reference bypasses microphones, gain,
@@ -92,7 +93,7 @@ class ResidentWorker:
         config = SimpleNamespace(language="en", beam_size=1, best_of=2,
                                  fast_encoder=False, no_speech_thold=0.6)
         errors = []
-        for _ in range(2):
+        for _ in range(passes):
             text = self.transcribe(audio_path, config, timeout=90)
             error = reference_error_rate(text)
             if error > 0.25:

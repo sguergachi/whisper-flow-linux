@@ -7,6 +7,10 @@ from typing import Literal
 
 IS_WINDOWS = sys.platform == "win32"
 
+# The longest single recording. The speech worker refuses more than ten
+# minutes of audio outright, and every word of a refused clip is lost.
+MAX_RECORDING_SECONDS = 590.0
+
 
 def default_config_dir() -> Path:
     """Where settings live, per platform convention.
@@ -138,6 +142,11 @@ class Config(BaseSettings):
         description="Audio sample rate in Hz",
         validation_alias=AliasChoices("SAMPLE_RATE", "WHISPER_FLOW_SAMPLE_RATE"),
     )
+    language: str = Field(
+        default="en",
+        description="Spoken language code for the speech engine, or auto to "
+                    "detect it. Parakeet always detects",
+    )
     speedup_audio: float = Field(
         default=1,
         description="Audio speed multiplier (1.0 = normal speed, 1.5 = 1.5x speed, etc.)",
@@ -180,7 +189,7 @@ class Config(BaseSettings):
         default=400.0,
         description="Maximum recording duration in seconds before forced stop",
         ge=60.0,
-        le=1800.0,  # 30 minutes max
+        le=1800.0,          # accepted, then held to MAX_RECORDING_SECONDS
     )
     processing_lock_timeout: float = Field(
         default=5.0,
@@ -396,6 +405,12 @@ class Config(BaseSettings):
         default=False,
         description="Archive every capture to the samples library",
     )
+
+    @field_validator("max_recording_duration", mode="after")
+    @classmethod
+    def cap_recording_length(cls, v):
+        """Settings once offered up to 1800, which lost the recording."""
+        return min(v, MAX_RECORDING_SECONDS)
 
     @field_validator("hotkey_auto_transcribe", mode="before")
     @classmethod

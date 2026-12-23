@@ -200,6 +200,10 @@ class FakePortalIO:
         self.signal_subs[member] = callback
         return self._sub_id
 
+    def subscribe_lost(self, conn, callback):
+        self.lost = callback
+        return []
+
     def unsubscribe(self, conn, sub_id):
         pass
 

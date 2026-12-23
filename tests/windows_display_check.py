@@ -254,6 +254,7 @@ class Check:
         self.n = 0
         self.level = None
         self.results = []
+        self.lost = 0
 
     def press(self, point=None):
         self.n += 1
@@ -275,18 +276,18 @@ class Check:
         """Why the pill is not properly on screen now, or None."""
         process = self.hud._process
         if process is None or process.poll() is not None:
-            return "the overlay process is gone"
+            return "LOST: the overlay process is gone"
         hwnd = self.find(process.pid)
         if not hwnd:
-            return "there is no window"
+            return "LOST: there is no window"
         if not user32.IsWindowVisible(ctypes.c_void_p(hwnd)):
-            return "the window is hidden"
+            return "LOST: the window is hidden"
         l, t, r, b = rect = window_rect(hwnd)
         home = [s for s in screens()
                 if s[1][0] <= l and r <= s[1][2]
                 and s[1][1] <= t and b <= s[1][3]]
         if not home:
-            return f"{rect} is not inside any screen"
+            return f"LOST: {rect} is not inside any screen"
         _device, monitor, work, scale, _primary = home[0]
         if self.point and not (monitor[0] <= self.point[0] < monitor[2]
                                and monitor[1] <= self.point[1] < monitor[3]):
@@ -294,7 +295,10 @@ class Check:
                 s[1][0] <= self.point[0] < s[1][2]
                 and s[1][1] <= self.point[1] < s[1][3] for s in screens())
             if on_a_screen:
-                return f"{rect} is on another screen than {self.point}"
+                return f"LOST: {rect} is on another screen than {self.point}"
+        missing = painted(rect)
+        if missing:
+            return f"LOST: {missing}"
         size = (r - l, b - t)
         want = (PILL[0] * scale, PILL[1] * scale)
         if abs(size[0] - want[0]) > 3 or abs(size[1] - want[1]) > 3:
@@ -303,7 +307,7 @@ class Check:
             return f"{rect} is not centred on {work}"
         if b > work[3] or work[3] - b > 60 * scale:
             return f"{rect} is not at the bottom of {work}"
-        return painted(rect)
+        return None
 
     def expect(self, name, within=2.5, hold=0.6):
         """The pill must be right within `within` s and stay so for `hold`."""
@@ -332,6 +336,7 @@ class Check:
         took = f"{good - began:.2f}s" if ok else ""
         print(f"{'ok  ' if ok else 'FAIL'} {name} {took}"
               f"{'' if ok else f'  <- {last}'}", flush=True)
+        self.lost += not ok and "LOST" in str(last)
         if ok and good - began > 0.6:
             print(f"       slow: {seen[:6]}", flush=True)
         if not ok:
@@ -548,8 +553,7 @@ def main(group):
         laptop_side, laptop_above, laptop_undock)}
     try:
         check.press()
-        if not check.expect("one screen"):
-            return 1
+        check.expect("one screen")
         check.release()
         groups[group]()
     finally:
@@ -561,7 +565,8 @@ def main(group):
         backdrop.close()
         check.hud.shutdown()
     failed = [name for name, ok in check.results if not ok]
-    print(f"{len(check.results) - len(failed)} ok, {len(failed)} failed",
+    print(f"{len(check.results) - len(failed)} ok, {len(failed)} failed, "
+          f"{check.lost} of them with no pill to be seen",
           flush=True)
     return 1 if failed else 0
 

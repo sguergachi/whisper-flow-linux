@@ -341,6 +341,7 @@ _MODEL_NAMES = {
     "ggml-medium.en-q8_0": ("Medium", "English"),
     "ggml-small.en-q8_0": ("Small", "English"),
     "ggml-base.en-q8_0": ("Base", "English"),
+    # No longer offered; named for whoever is still using it.
     "ggml-tiny.en-q8_0": ("Tiny", "English"),
 }
 
@@ -360,7 +361,7 @@ def model_title(name: str) -> str:
 # (6.38%) and Large v3 Turbo (Large v3: 7.84%) a step under it: the Nano
 # makes a fifth more errors than the 2B in English, half again as many in
 # other languages and twice as many when a speaker switches language. Then
-# Medium, Small, Base and Tiny in that order. A short clean clip all of
+# Medium, Small and Base in that order. A short clean clip all of
 # them get right says nothing here; that is how the Nano got a 5 at first. Speed depends on what runs the model, so it has two
 # ranks: on a GPU everything up to Medium keeps up with speech and Large v3
 # Turbo is close; on a processor the big Whisper models fall far behind,
@@ -375,7 +376,6 @@ _MODEL_TRAITS = {
     "ggml-medium.en-q8_0":            (3, 2, 4),
     "ggml-small.en-q8_0":             (5, 3, 3),
     "ggml-base.en-q8_0":              (5, 4, 2),
-    "ggml-tiny.en-q8_0":              (5, 5, 1),
 }
 SPEED_WORDS = ("Slowest", "Slow", "Steady", "Fast", "Fastest")
 ACCURACY_WORDS = ("Rough", "Fair", "Good", "Very good", "Best")
@@ -394,7 +394,6 @@ _MODEL_LOAD = {
     "ggml-medium.en-q8_0":            (3, 4),
     "ggml-small.en-q8_0":             (2, 3),
     "ggml-base.en-q8_0":              (1, 2),
-    "ggml-tiny.en-q8_0":              (1, 1),
 }
 LOAD_WORDS = ("Very light", "Light", "Moderate", "Heavy", "Very heavy")
 
@@ -425,7 +424,6 @@ _ACCURACY_ORDER = (
     "ggml-medium.en-q8_0",
     "ggml-small.en-q8_0",
     "ggml-base.en-q8_0",
-    "ggml-tiny.en-q8_0",
 )
 
 

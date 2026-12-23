@@ -309,11 +309,11 @@ def test_every_catalogued_model_is_ranked_for_the_meters():
     assert settings_def.model_traits({"name": "ggml-hand-made"}) is None
     # The ranks say what the list is for: the small models trade accuracy
     # for speed, and Turbo is only fast with a GPU behind it.
-    tiny = settings_def.model_traits({"name": "ggml-tiny.en-q8_0",
+    base = settings_def.model_traits({"name": "ggml-base.en-q8_0",
                                       "accelerated": False})
     turbo = settings_def.model_traits({"name": "ggml-large-v3-turbo",
                                        "accelerated": False})
-    assert tiny[0] > turbo[0] and tiny[1] < turbo[1]
+    assert base[0] > turbo[0] and base[1] < turbo[1]
 
 
 def test_the_model_list_runs_from_most_accurate_down():
@@ -323,15 +323,15 @@ def test_the_model_list_runs_from_most_accurate_down():
         [{"name": name} for name in MODELS])]
     assert set(names) == set(MODELS), "a catalogued model has no place"
     assert names[0] == "cohere-transcribe-2.0-Q4_K_M"
-    assert names[-1] == "ggml-tiny.en-q8_0"
+    assert names[-1] == "ggml-base.en-q8_0"
     # Never against the meter: a model above another has at least its bars.
     bars = [settings_def.model_traits({"name": n})[1] for n in names]
     assert bars == sorted(bars, reverse=True), list(zip(names, bars))
     # A file the app is using that nobody catalogued stays on top.
-    mixed = [{"name": "ggml-tiny.en-q8_0"}, {"name": "my-own-model"},
+    mixed = [{"name": "ggml-base.en-q8_0"}, {"name": "my-own-model"},
              {"name": "cohere-transcribe-2.0-Q4_K_M"}]
     assert [i["name"] for i in settings_def.by_accuracy(mixed)] == [
-        "my-own-model", "cohere-transcribe-2.0-Q4_K_M", "ggml-tiny.en-q8_0"]
+        "my-own-model", "cohere-transcribe-2.0-Q4_K_M", "ggml-base.en-q8_0"]
 
 
 def test_every_catalogued_model_says_how_heavy_it_is():
@@ -344,10 +344,10 @@ def test_every_catalogued_model_says_how_heavy_it_is():
         assert 1 <= on_gpu <= on_cpu <= 5, (
             f"{name} is lighter on the processor than on the GPU")
     assert settings_def.model_load({"name": "ggml-hand-made"}) is None
-    # The big models are the heavy ones, and Tiny is the lightest there is.
-    tiny = settings_def.model_load({"name": "ggml-tiny.en-q8_0"})
+    # The big models are the heavy ones, and Base is a light one.
+    base = settings_def.model_load({"name": "ggml-base.en-q8_0"})
     turbo = settings_def.model_load({"name": "ggml-large-v3-turbo"})
-    assert tiny == 1 and turbo == 5
+    assert base == 2 and turbo == 5
     assert len(settings_def.LOAD_WORDS) == 5
 
 

@@ -82,7 +82,6 @@ MODELS = {
     "ggml-medium.en-q8_0": (823, 1235, (1420, 565)),
     "ggml-small.en-q8_0": (264, 545, (745, 560)),
     "ggml-base.en-q8_0": (82, 270, (500, 565)),
-    "ggml-tiny.en-q8_0": (44, 200, (445, 560)),
 }
 
 # Downloads that do not live in the whisper.cpp model repository.
@@ -760,27 +759,26 @@ def recommended_model(accelerator: str, parakeet: bool = False,
                       cohere: bool = False, held_gb: float = 0.0) -> str:
     """The best model this machine can run now without falling behind speech.
 
-    The most accurate model the machine has room for, so a machine with a
-    lot to spare is offered the best and a busy or modest one the next best
-    that still fits - rather than falling straight to the Whisper tiers.
+    A busy or modest machine is offered the next one that still fits, rather
+    than falling straight to the Whisper tiers. Cohere 2 itself is never the
+    recommendation, though the most accurate in the list: its Nano is close
+    behind at a third of the download and under half the memory, and over
+    twice as fast. It is there to be chosen.
     `held_gb` is memory the running app's model holds now: switching models
     hands it back, so it counts as free.
 
     In order:
-      Cohere 2        where its worker is installed (`cohere`): 4+ cores,
-                      8GB, and room for it in free memory. The most accurate
-                      in the list, and it keeps up on a CPU (eight times
-                      speech on six cores), so it comes before the GPU tier.
-      Cohere 2 Nano   the same worker, on 2+ cores and 4GB with room for it
-                      (about 1.1GB free). Next in accuracy - ahead of turbo
-                      and Parakeet - at under half the memory of either,
-                      and twenty times speech on six cores.
+      Cohere 2 Nano   where its worker is installed (`cohere`): 2+ cores,
+                      4GB, and room for it in free memory (about 1.1GB).
+                      Ahead of turbo and Parakeet in accuracy at under half
+                      the memory of either, and twenty times speech on six
+                      cores, so it comes before the GPU tier.
       large-v3-turbo  an NVIDIA GPU with GPU_MIN_VRAM_GB of video memory
       Parakeet        where our worker is installed (`parakeet`): 4+ cores,
                       8GB, and room for it in free memory
       small.en        a full desktop or workstation CPU
-      base.en         a typical laptop - clearly the common case
-      tiny.en         a thin, old or memory-starved machine
+      base.en         everything else, down to a thin or old laptop: bundled,
+                      so always there, and the floor whatever is free
 
     Each must also fit in the memory free right now, with MEMORY_HEADROOM;
     one that does not steps down a tier. A too-small model is merely less
@@ -791,9 +789,6 @@ def recommended_model(accelerator: str, parakeet: bool = False,
     free = available_ram_gb()
     if free and held_gb > 0:
         free += held_gb
-    if (cohere and cores >= 4 and (not ram or ram >= 8)
-            and _fits_now(COHERE_MODEL, free)):
-        return COHERE_MODEL
     if (cohere and cores >= 2 and (not ram or ram >= 4)
             and _fits_now(COHERE_NANO_MODEL, free)):
         return COHERE_NANO_MODEL
@@ -810,24 +805,12 @@ def recommended_model(accelerator: str, parakeet: bool = False,
     # small.en is resident for as long as the daemon runs, which is a lot to
     # ask of an 8GB machine that is also running a browser.
     #
-    # The thresholds are seven and four physical cores, which is the same
-    # hardware these tiers have always meant. usable_cores() used to hold a
-    # core back and so reported one fewer than it does now; sizing the model
-    # off the new number without moving the thresholds would have quietly
-    # promoted every six-core desktop to a model it was never offered.
-    if ram and ram < 4:
-        tier = "ggml-tiny.en-q8_0"
-    elif cores >= 7 and (not ram or ram >= 8):
-        tier = "ggml-small.en-q8_0"
-    elif cores >= 4:
-        tier = "ggml-base.en-q8_0"
-    else:
-        tier = "ggml-tiny.en-q8_0"
-    ladder = ["ggml-small.en-q8_0", "ggml-base.en-q8_0", "ggml-tiny.en-q8_0"]
-    for model in ladder[ladder.index(tier):]:
-        if _fits_now(model, free):
-            return model
-    return "ggml-tiny.en-q8_0"
+    # Seven physical cores: usable_cores() once held one back, and this is
+    # the same hardware the tier has always meant.
+    if (cores >= 7 and (not ram or ram >= 8)
+            and _fits_now("ggml-small.en-q8_0", free)):
+        return "ggml-small.en-q8_0"
+    return "ggml-base.en-q8_0"
 
 
 def wanted_engine(accelerator: str) -> str:
@@ -2205,8 +2188,8 @@ class LocalBackend:
         """Main memory the running app's model holds now, in GB.
 
         Free memory is read with the app running, its model loaded: without
-        this, a machine running Cohere 2 found too little free to recommend
-        it, and recommended a lesser model for the one it already runs.
+        this, a machine running the Nano could find too little free to
+        recommend it, and recommend a lesser model than it already runs.
         Nothing is held when the app is not running.
         """
         if current not in MODELS:
@@ -2800,7 +2783,6 @@ class LocalBackend:
         candidates: list[str | None] = [
             recommended_model("cpu"),
             "ggml-base.en-q8_0",
-            "ggml-tiny.en-q8_0",
             self.bundled_model(),
             failed_model,
         ]

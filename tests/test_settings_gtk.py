@@ -1037,8 +1037,8 @@ elif scenario == "model_rows":
     after = (bounds(small), bounds(w._model_slots["ggml-small.en-q8_0"]))
     assert before == after, f"the download moved the row: {before} -> {after}"
     # One download at a time, and the others say so.
-    tiny = w._model_slots["ggml-tiny.en-q8_0"].get_child_by_name("download")
-    assert not tiny.get_sensitive()
+    base = w._model_slots["ggml-base.en-q8_0"].get_child_by_name("download")
+    assert not base.get_sensitive()
 elif scenario == "quiet_window":
     w.present()
     assert pump(lambda: w.get_visible())

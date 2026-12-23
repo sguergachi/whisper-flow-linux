@@ -22,7 +22,7 @@ no API key. WhisperFlow runs from the system tray on **Windows 11** and
 - **Cleaner audio.** Boost voice levels quiet speech and keeps whispers.
   Cancel echo removes what your computer is playing, so a call or a video
   does not end up in the transcript.
-- **Several speech models,** from Tiny to Cohere Transcribe 2, picked by what
+- **Several speech models,** from Base to Cohere Transcribe 2, picked by what
   your machine can run. See [Models](#models).
 - **Your GPU, if you have one.** NVIDIA on both platforms, with the model
   kept loaded between recordings.
@@ -164,13 +164,12 @@ engine you are actually running, ordered most accurate first.
 | Model | Languages | Notes |
 |---|---|---|
 | Cohere Transcribe 2 | 14 | Most accurate. Keeps up on a CPU |
-| Cohere Transcribe 2 Nano | 14 | Close behind, and light and fast on a CPU |
+| Cohere Transcribe 2 Nano | 14 | Recommended. Close behind, and light and fast on a CPU |
 | Parakeet v3 | 25 European | Several times faster than Large v3 Turbo on a CPU |
 | Large v3 Turbo | Multilingual | Needs the GPU engine |
 | Medium | English | |
 | Small | English | Keeps up on a desktop CPU |
 | Base | English | Bundled. The safe default everywhere |
-| Tiny | English | For thin, old or 4 GB machines |
 
 The Whisper models are the 8-bit builds. The 5-bit ones are smaller but
 measurably slower, because unpacking five-bit weights costs more than the
@@ -409,7 +408,7 @@ quantised builds, for size.
 
 | Model | Source |
 |---|---|
-| Whisper Large v3 Turbo, Medium, Small, Base, Tiny | `ggerganov/whisper.cpp`, from OpenAI's Whisper |
+| Whisper Large v3 Turbo, Medium, Small, Base | `ggerganov/whisper.cpp`, from OpenAI's Whisper |
 | Parakeet v3 (0.6B) | `ggml-org/parakeet-GGUF`, from NVIDIA |
 | Cohere Transcribe 2 and Nano | `handy-computer/cohere-transcribe-2.0-gguf`, from Cohere |
 

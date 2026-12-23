@@ -72,63 +72,53 @@ def test_parakeet_is_recommended_on_a_cpu_where_the_worker_is(monkeypatch):
     _machine(monkeypatch, 8, 16, free=1.2)
     assert recommended_model("cpu", parakeet=True) == "ggml-small.en-q8_0"
     _machine(monkeypatch, 2, 16)
-    assert recommended_model("cpu", parakeet=True) == "ggml-tiny.en-q8_0"
+    assert recommended_model("cpu", parakeet=True) == "ggml-base.en-q8_0"
 
 
-def test_cohere_transcribe_2_is_recommended_wherever_its_worker_is(monkeypatch):
-    c = backend_module.COHERE_MODEL
-    _machine(monkeypatch, 4, 8)
-    assert recommended_model("cpu", parakeet=True, cohere=True) == c
+def test_the_cohere_nano_is_recommended_wherever_its_worker_is(monkeypatch):
+    """Never the full Cohere 2, however much there is to spare."""
+    nano = backend_module.COHERE_NANO_MODEL
+    for cores, ram in ((2, 16), (4, 8), (8, 4), (16, 64)):
+        _machine(monkeypatch, cores, ram)
+        assert recommended_model("cpu", parakeet=True, cohere=True) == nano
     # Ahead of turbo too: more accurate, and it keeps up on the GPU worker
     # and on a CPU alike.
     _machine(monkeypatch, 8, 32, vram=8.0)
-    assert recommended_model("cuda12", parakeet=True, cohere=True) == c
+    assert recommended_model("cuda12", parakeet=True, cohere=True) == nano
     # No worker for it: the tiers it would have replaced.
     assert recommended_model("cuda12", parakeet=True) == "ggml-large-v3-turbo"
-    # Too few cores, too little memory, or no room right now: step down -
-    # to its Nano, the next most accurate, rather than past it.
-    nano = backend_module.COHERE_NANO_MODEL
-    _machine(monkeypatch, 2, 16)
-    assert recommended_model("cpu", cohere=True) == nano
-    _machine(monkeypatch, 8, 4)
-    assert recommended_model("cpu", parakeet=True, cohere=True) == nano
-    _machine(monkeypatch, 8, 16, free=2.0)          # 1.6GB x 1.5 headroom
-    assert recommended_model("cpu", parakeet=True, cohere=True) == nano
 
 
-def test_less_to_spare_recommends_a_lighter_model_that_is_still_accurate(
-        monkeypatch):
-    """Lots free: Cohere 2. Less: its Nano, ahead of turbo and Parakeet,
-    which it beats on accuracy at half their memory. Too little even for
-    the Nano, or one core: what fits, the Whisper tiers."""
-    c, nano = backend_module.COHERE_MODEL, backend_module.COHERE_NANO_MODEL
-    for free, wanted in ((16.0, c), (2.5, c), (2.3, nano), (1.2, nano)):
+def test_less_to_spare_recommends_a_lighter_model(monkeypatch):
+    """Too little even for the Nano, or one core: what fits, the tiers
+    below it."""
+    for free in (16.0, 2.3, 1.2):
         _machine(monkeypatch, 8, 16, free=free)
         assert recommended_model("cuda12", parakeet=True, cohere=True) == \
-            wanted, free
+            backend_module.COHERE_NANO_MODEL, free
     _machine(monkeypatch, 8, 16, free=1.0)          # 0.75GB x 1.5 headroom
     assert recommended_model("cuda12", parakeet=True, cohere=True) == \
         "ggml-large-v3-turbo"
     assert recommended_model("cpu", parakeet=True, cohere=True) == \
         "ggml-small.en-q8_0"
     _machine(monkeypatch, 1, 16)
-    assert recommended_model("cpu", cohere=True) == "ggml-tiny.en-q8_0"
+    assert recommended_model("cpu", cohere=True) == "ggml-base.en-q8_0"
     _machine(monkeypatch, 8, 3)
-    assert recommended_model("cpu", cohere=True) == "ggml-tiny.en-q8_0"
+    assert recommended_model("cpu", cohere=True) == "ggml-base.en-q8_0"
 
 
 def test_the_running_models_memory_counts_as_free(monkeypatch):
     """Free memory is read with the app's model loaded; switching hands it
-    back. Cohere 2 running in 1.6GB on a machine with 1.5GB left is a
-    machine with room for Cohere 2."""
-    c = backend_module.COHERE_MODEL
-    _machine(monkeypatch, 8, 16, free=1.5)
-    assert recommended_model("cpu", cohere=True) != c
-    assert recommended_model("cpu", cohere=True, held_gb=1.59) == c
-    # Free memory it will not report stays "will not say", not 1.59GB.
+    back. The Nano running in 0.75GB on a machine with 0.7GB left is a
+    machine with room for the Nano."""
+    nano = backend_module.COHERE_NANO_MODEL
+    _machine(monkeypatch, 8, 16, free=0.7)
+    assert recommended_model("cpu", cohere=True) != nano
+    assert recommended_model("cpu", cohere=True, held_gb=0.75) == nano
+    # Free memory it will not report stays "will not say", not 0.75GB.
     _machine(monkeypatch, 8, 16, free=0.0)
     monkeypatch.setattr(backend_module, "available_ram_gb", lambda: 0.0)
-    assert recommended_model("cpu", cohere=True, held_gb=1.59) == c
+    assert recommended_model("cpu", cohere=True, held_gb=0.75) == nano
 
 
 def test_the_inventory_credits_the_running_models_memory(monkeypatch,
@@ -150,7 +140,23 @@ def test_a_busy_machine_steps_down_to_what_fits_in_free_memory(monkeypatch):
     _machine(monkeypatch, 8, 32, free=0.6)      # small needs ~0.8GB free
     assert recommended_model("cpu") == "ggml-base.en-q8_0"
     _machine(monkeypatch, 8, 32, free=0.2)
-    assert recommended_model("cpu") == "ggml-tiny.en-q8_0"
+    assert recommended_model("cpu") == "ggml-base.en-q8_0"
+
+
+def test_tiny_is_no_longer_offered_but_still_runs(tmp_path):
+    """Whoever chose it keeps it, by name, until they pick another."""
+    from whisper_flow import settings_def
+    tiny = "ggml-tiny.en-q8_0"
+    assert tiny not in MODELS
+    backend = LocalBackend(FakeConfig(tmp_path))
+    assert tiny not in [row["name"] for row in backend.model_inventory()]
+    path = backend.model_path(tiny)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x")
+    (tmp_path / ".env").write_text(f"WHISPER_FLOW_MODEL_NAME={tiny}\n")
+    row = backend.model_inventory()[0]
+    assert row["name"] == tiny and row["current"] and not row["recommended"]
+    assert settings_def.model_title(tiny) == "Tiny"
 
 
 def test_the_models_are_listed_in_tier_order():
@@ -178,9 +184,9 @@ def test_a_typical_laptop_gets_base(monkeypatch):
     assert recommended_model("cpu") == "ggml-base.en-q8_0"
 
 
-def test_a_thin_laptop_gets_tiny(monkeypatch):
+def test_a_thin_laptop_gets_base(monkeypatch):
     _machine(monkeypatch, 2, 8)
-    assert recommended_model("cpu") == "ggml-tiny.en-q8_0"
+    assert recommended_model("cpu") == "ggml-base.en-q8_0"
 
 
 def test_an_8gb_laptop_is_not_asked_to_hold_small_en(monkeypatch):
@@ -191,9 +197,9 @@ def test_an_8gb_laptop_is_not_asked_to_hold_small_en(monkeypatch):
     assert recommended_model("cpu") == "ggml-base.en-q8_0"
 
 
-def test_a_memory_starved_machine_gets_tiny_however_many_cores(monkeypatch):
+def test_a_memory_starved_machine_gets_base_however_many_cores(monkeypatch):
     _machine(monkeypatch, 16, 3)
-    assert recommended_model("cpu") == "ggml-tiny.en-q8_0"
+    assert recommended_model("cpu") == "ggml-base.en-q8_0"
 
 
 def test_the_bundled_model_runs_on_the_weakest_machine_we_target(monkeypatch):

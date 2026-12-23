@@ -71,7 +71,7 @@ def test_the_whisper_engines_are_never_handed_a_parakeet_model(linux_backend):
     stands in, the largest that does not need a GPU this machine lacks."""
     _have(linux_backend, PARAKEET_MODEL, "ggml-small.en-q8_0", "ggml-large-v3-turbo")
     assert linux_backend._for_whisper_engine(PARAKEET_MODEL) == "ggml-small.en-q8_0"
-    assert linux_backend._for_whisper_engine("ggml-tiny.en-q8_0") == "ggml-tiny.en-q8_0"
+    assert linux_backend._for_whisper_engine("ggml-base.en-q8_0") == "ggml-base.en-q8_0"
     assert linux_backend._for_whisper_engine(None) is None   # not parakeet: unchanged
 
 
@@ -118,8 +118,8 @@ def test_memory_is_named_ram_or_vram_per_model(linux_backend, tmp_path, monkeypa
     monkeypatch.setattr(linux_backend, "_server_engine", lambda: "cuda12")
     rows = {row["name"]: row for row in linux_backend.model_inventory()}
     # A GPU engine runs every Whisper model on the GPU, small ones included.
-    assert rows["ggml-tiny.en-q8_0"]["vram_mb"] and rows["ggml-tiny.en-q8_0"]["ram_mb"]
-    assert rows["ggml-tiny.en-q8_0"]["accelerated"]
+    assert rows["ggml-base.en-q8_0"]["vram_mb"] and rows["ggml-base.en-q8_0"]["ram_mb"]
+    assert rows["ggml-base.en-q8_0"]["accelerated"]
     # The Linux worker is a CPU build: Parakeet uses RAM even on a GPU machine.
     assert rows[PARAKEET_MODEL]["vram_mb"] is None
     assert not rows[PARAKEET_MODEL]["accelerated"]

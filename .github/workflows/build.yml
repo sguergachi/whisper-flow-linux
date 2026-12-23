@@ -633,8 +633,8 @@ jobs:
         # workstation, and a model too big for the CPU it lands on does not
         # transcribe slowly - it falls behind speech and is useless. base.en
         # keeps up everywhere and asks ~150MB of RAM. Machines that can do
-        # better are offered better in the setup window: small.en on a strong
-        # CPU, large-v3-turbo on an NVIDIA GPU. The CUDA engine and the large
+        # better are offered better in the setup window: the Cohere Nano on
+        # nearly any CPU, large-v3-turbo on an NVIDIA GPU. The CUDA engine and the large
         # model could not ship here anyway - together they are 2.2GB, past the
         # 2GB ceiling on a release asset.
         #

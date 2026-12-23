@@ -69,8 +69,8 @@ def test_parakeet_is_offered_only_where_the_worker_is(linux_backend, tmp_path, m
 def test_the_whisper_engines_are_never_handed_a_parakeet_model(linux_backend):
     """whisper-server and whisper-cli cannot load it; a Whisper model on disk
     stands in, the largest that does not need a GPU this machine lacks."""
-    _have(linux_backend, PARAKEET_MODEL, "ggml-small.en-q8_0", "ggml-large-v3-turbo")
-    assert linux_backend._for_whisper_engine(PARAKEET_MODEL) == "ggml-small.en-q8_0"
+    _have(linux_backend, PARAKEET_MODEL, "ggml-medium.en-q8_0", "ggml-large-v3-turbo")
+    assert linux_backend._for_whisper_engine(PARAKEET_MODEL) == "ggml-medium.en-q8_0"
     assert linux_backend._for_whisper_engine("ggml-base.en-q8_0") == "ggml-base.en-q8_0"
     assert linux_backend._for_whisper_engine(None) is None   # not parakeet: unchanged
 
@@ -134,8 +134,8 @@ def test_linux_whisper_rows_keep_the_gpu_badge_while_parakeet_is_chosen(
     _choose(linux_backend, PARAKEET_MODEL)
     monkeypatch.setattr(linux_backend, "_server_engine", lambda: "cuda12")
     rows = {row["name"]: row for row in linux_backend.model_inventory()}
-    assert rows["ggml-small.en-q8_0"]["accelerated"]
-    assert rows["ggml-small.en-q8_0"]["vram_mb"]
+    assert rows["ggml-medium.en-q8_0"]["accelerated"]
+    assert rows["ggml-medium.en-q8_0"]["vram_mb"]
     assert not rows[PARAKEET_MODEL]["accelerated"]
 
 

@@ -170,9 +170,9 @@ elif scenario == "gpu_model_fetches_engine":
     w.backend.install = lambda model, **kw: plain.append(model) or False
     w._start_download("ggml-large-v3-turbo")
     assert engine == ["ggml-large-v3-turbo"], engine
-    w._start_download("ggml-small.en-q8_0")
+    w._start_download("ggml-medium.en-q8_0")
     assert engine == ["ggml-large-v3-turbo"]
-    assert pump(lambda: plain == ["ggml-small.en-q8_0"]), plain
+    assert pump(lambda: plain == ["ggml-medium.en-q8_0"]), plain
     # Already on disk: selecting it is enough to start the engine fetch.
     check = Gtk.CheckButton()
     check.set_active(True)
@@ -553,16 +553,16 @@ elif scenario == "daemon_moved_on":
     w._rows["hotkey_transcribe"].set_text("ctrl+alt+k")   # an unsaved edit
     w._stack.set_visible_child_name("hotkeys")
     settings_gtk.restart.daemon_pid = lambda: 4242
-    w.backend.working_model = lambda: "ggml-small.en-q8_0"
-    assert before != "ggml-small.en-q8_0", "nothing would change"
+    w.backend.working_model = lambda: "ggml-medium.en-q8_0"
+    assert before != "ggml-medium.en-q8_0", "nothing would change"
 
     assert w._watch_the_daemon() is True
-    assert w._current_model == "ggml-small.en-q8_0"
+    assert w._current_model == "ggml-medium.en-q8_0"
     # Rebuild applies radio state via the main loop; without a turn, get_active
     # can still read the previous widget on a slow Windows runner.
     assert pump(lambda: (
-        "ggml-small.en-q8_0" in w._model_checks
-        and w._model_checks["ggml-small.en-q8_0"].get_active()
+        "ggml-medium.en-q8_0" in w._model_checks
+        and w._model_checks["ggml-medium.en-q8_0"].get_active()
     )), "the radio stayed on the model the daemon has stopped using"
     # Without dragging the user off the page they were on, and without
     # throwing away what they had typed on it.
@@ -602,9 +602,9 @@ elif scenario == "unsaved_model_choice":
     w._model_checks[other].set_active(True)
     assert w._selected_model() == other, "the choice never took"
 
-    w.backend.working_model = lambda: "ggml-small.en-q8_0"
+    w.backend.working_model = lambda: "ggml-medium.en-q8_0"
     w._watch_the_daemon()
-    assert w._current_model == "ggml-small.en-q8_0"
+    assert w._current_model == "ggml-medium.en-q8_0"
     assert w._model_checks[other].get_active(), (
         "a daemon restart took the model choice away from the user")
 elif scenario == "tab_order_after_rebuild":
@@ -960,8 +960,8 @@ elif scenario == "model_rows":
         return w._model_slots[name].get_visible_child_name()
     assert page("ggml-base.en-q8_0") == "chosen"
     assert page("ggml-large-v3-turbo") == "none"
-    assert page("ggml-small.en-q8_0") == "download"
-    assert not w._model_rows["ggml-small.en-q8_0"].get_activatable(), (
+    assert page("ggml-medium.en-q8_0") == "download"
+    assert not w._model_rows["ggml-medium.en-q8_0"].get_activatable(), (
         "a click anywhere on a row would start a download")
 
     # The whole row chooses a model that is here, and the check follows.
@@ -1020,22 +1020,22 @@ elif scenario == "model_rows":
         head = bounds(captions[caption])
         assert abs(head[0] + head[2] // 2 - centres.pop()) <= 1, (
             f"{caption} is not over its column")
-    small = w._model_rows["ggml-small.en-q8_0"]
-    before = (bounds(small), bounds(w._model_slots["ggml-small.en-q8_0"]))
+    small = w._model_rows["ggml-medium.en-q8_0"]
+    before = (bounds(small), bounds(w._model_slots["ggml-medium.en-q8_0"]))
     w._working = True
-    w._downloading_keys = {"ggml-small.en-q8_0"}
+    w._downloading_keys = {"ggml-medium.en-q8_0"}
     w._sync_model_slots()
     w._show_download_progress(0.42)
     pump(lambda: False, seconds=0.4)
-    assert page("ggml-small.en-q8_0") == "progress"
+    assert page("ggml-medium.en-q8_0") == "progress"
     # How far, on the row's second line in place of its facts - in the
     # same line, so the row keeps its height - and in the ring.
-    assert small.get_subtitle() == "Downloading · 110 MB of 264 MB", (
+    assert small.get_subtitle() == "Downloading · 345 MB of 823 MB", (
         small.get_subtitle())
-    stop = w._model_slots["ggml-small.en-q8_0"].get_child_by_name("progress")
+    stop = w._model_slots["ggml-medium.en-q8_0"].get_child_by_name("progress")
     assert "42%" in (stop.get_tooltip_text() or ""), stop.get_tooltip_text()
-    assert w._model_rings["ggml-small.en-q8_0"].get_fraction() == 0.42
-    after = (bounds(small), bounds(w._model_slots["ggml-small.en-q8_0"]))
+    assert w._model_rings["ggml-medium.en-q8_0"].get_fraction() == 0.42
+    after = (bounds(small), bounds(w._model_slots["ggml-medium.en-q8_0"]))
     assert before == after, f"the download moved the row: {before} -> {after}"
     # One download at a time, and the others say so.
     base = w._model_slots["ggml-base.en-q8_0"].get_child_by_name("download")

@@ -51,7 +51,7 @@ def _machine(monkeypatch, cores, ram, free=None, vram=8.0):
 def test_a_gpu_too_small_for_turbo_is_sized_as_a_cpu(monkeypatch):
     """2GB of video memory cannot hold turbo beside the desktop."""
     _machine(monkeypatch, 8, 32, vram=2.0)
-    assert recommended_model("cuda12") == "ggml-small.en-q8_0"
+    assert recommended_model("cuda12") == "ggml-base.en-q8_0"
     _machine(monkeypatch, 8, 32, vram=4.0)      # the A1000 laptop
     assert recommended_model("cuda12") == "ggml-large-v3-turbo"
     _machine(monkeypatch, 8, 32, vram=0.0)      # nvidia-smi would not say
@@ -70,7 +70,7 @@ def test_parakeet_is_recommended_on_a_cpu_where_the_worker_is(monkeypatch):
     assert recommended_model("cuda12", parakeet=True) == "ggml-large-v3-turbo"
     # Too little free memory right now, or too few cores: the Whisper tiers.
     _machine(monkeypatch, 8, 16, free=1.2)
-    assert recommended_model("cpu", parakeet=True) == "ggml-small.en-q8_0"
+    assert recommended_model("cpu", parakeet=True) == "ggml-base.en-q8_0"
     _machine(monkeypatch, 2, 16)
     assert recommended_model("cpu", parakeet=True) == "ggml-base.en-q8_0"
 
@@ -100,7 +100,7 @@ def test_less_to_spare_recommends_a_lighter_model(monkeypatch):
     assert recommended_model("cuda12", parakeet=True, cohere=True) == \
         "ggml-large-v3-turbo"
     assert recommended_model("cpu", parakeet=True, cohere=True) == \
-        "ggml-small.en-q8_0"
+        "ggml-base.en-q8_0"
     _machine(monkeypatch, 1, 16)
     assert recommended_model("cpu", cohere=True) == "ggml-base.en-q8_0"
     _machine(monkeypatch, 8, 3)
@@ -137,26 +137,28 @@ def test_the_inventory_credits_the_running_models_memory(monkeypatch,
 
 
 def test_a_busy_machine_steps_down_to_what_fits_in_free_memory(monkeypatch):
-    _machine(monkeypatch, 8, 32, free=0.6)      # small needs ~0.8GB free
+    _machine(monkeypatch, 8, 32, free=0.6)
     assert recommended_model("cpu") == "ggml-base.en-q8_0"
     _machine(monkeypatch, 8, 32, free=0.2)
     assert recommended_model("cpu") == "ggml-base.en-q8_0"
 
 
-def test_tiny_is_no_longer_offered_but_still_runs(tmp_path):
+@pytest.mark.parametrize(("dropped", "title"), [
+    ("ggml-tiny.en-q8_0", "Tiny"), ("ggml-small.en-q8_0", "Small")])
+def test_a_dropped_model_is_not_offered_but_still_runs(
+        tmp_path, dropped, title):
     """Whoever chose it keeps it, by name, until they pick another."""
     from whisper_flow import settings_def
-    tiny = "ggml-tiny.en-q8_0"
-    assert tiny not in MODELS
+    assert dropped not in MODELS
     backend = LocalBackend(FakeConfig(tmp_path))
-    assert tiny not in [row["name"] for row in backend.model_inventory()]
-    path = backend.model_path(tiny)
+    assert dropped not in [row["name"] for row in backend.model_inventory()]
+    path = backend.model_path(dropped)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"x")
-    (tmp_path / ".env").write_text(f"WHISPER_FLOW_MODEL_NAME={tiny}\n")
+    (tmp_path / ".env").write_text(f"WHISPER_FLOW_MODEL_NAME={dropped}\n")
     row = backend.model_inventory()[0]
-    assert row["name"] == tiny and row["current"] and not row["recommended"]
-    assert settings_def.model_title(tiny) == "Tiny"
+    assert row["name"] == dropped and row["current"] and not row["recommended"]
+    assert settings_def.model_title(dropped) == title
 
 
 def test_the_models_are_listed_in_tier_order():
@@ -173,27 +175,19 @@ def test_a_cuda_machine_gets_the_large_model(monkeypatch):
     assert recommended_model("cuda11") == "ggml-large-v3-turbo"
 
 
-def test_a_workstation_cpu_gets_small(monkeypatch):
+def test_a_workstation_cpu_without_our_workers_gets_base(monkeypatch):
     _machine(monkeypatch, 8, 32)
-    assert recommended_model("cpu") == "ggml-small.en-q8_0"
+    assert recommended_model("cpu") == "ggml-base.en-q8_0"
 
 
 def test_a_typical_laptop_gets_base(monkeypatch):
-    """The common case: four real cores, 16GB. small.en would fall behind."""
+    """The common case: four real cores, 16GB."""
     _machine(monkeypatch, 4, 16)
     assert recommended_model("cpu") == "ggml-base.en-q8_0"
 
 
 def test_a_thin_laptop_gets_base(monkeypatch):
     _machine(monkeypatch, 2, 8)
-    assert recommended_model("cpu") == "ggml-base.en-q8_0"
-
-
-def test_an_8gb_laptop_is_not_asked_to_hold_small_en(monkeypatch):
-    """350MB resident for as long as the daemon runs is a lot on 8GB."""
-    _machine(monkeypatch, 7, 8)
-    assert recommended_model("cpu") == "ggml-small.en-q8_0"
-    _machine(monkeypatch, 7, 6)
     assert recommended_model("cpu") == "ggml-base.en-q8_0"
 
 
@@ -216,7 +210,7 @@ def test_the_bundled_model_runs_on_the_weakest_machine_we_target(monkeypatch):
 def test_unknown_memory_does_not_force_the_smallest_model(monkeypatch):
     """A platform that will not report RAM should not be punished for it."""
     _machine(monkeypatch, 8, 0.0)
-    assert recommended_model("cpu") == "ggml-small.en-q8_0"
+    assert recommended_model("cpu") == "ggml-base.en-q8_0"
 
 
 def test_every_recommendation_is_a_model_we_can_actually_fetch(monkeypatch):
@@ -889,7 +883,8 @@ def test_the_two_recorded_versions_agree():
 # ------------------------------------------------------------ model inventory
 def test_inventory_marks_installed_current_and_recommended(
         config, local_backend, monkeypatch):
-    _install_engine(local_backend, config)   # writes ggml-small.en (the fixture model)
+    config.model_name = "ggml-medium.en-q8_0"
+    _install_engine(local_backend, config)   # writes the config's model
     monkeypatch.setattr(backend_module, "recommended_model",
                         lambda accelerator, **_: "ggml-base.en-q8_0")
     monkeypatch.setattr(backend_module, "detect_accelerator", lambda: "cpu")
@@ -899,8 +894,8 @@ def test_inventory_marks_installed_current_and_recommended(
     # Parakeet is offered only where our worker is installed; here it is not.
     assert set(rows) == {m for m in MODELS
                          if backend_module.model_kind(m) == "whisper"}
-    small = rows["ggml-small.en-q8_0"]
-    assert small["installed"] and small["current"] and not small["recommended"]
+    medium = rows["ggml-medium.en-q8_0"]
+    assert medium["installed"] and medium["current"] and not medium["recommended"]
     base = rows["ggml-base.en-q8_0"]
     assert not base["installed"] and not base["current"] and base["recommended"]
 

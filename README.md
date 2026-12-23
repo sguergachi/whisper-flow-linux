@@ -168,7 +168,6 @@ engine you are actually running, ordered most accurate first.
 | Parakeet v3 | 25 European | Several times faster than Large v3 Turbo on a CPU |
 | Large v3 Turbo | Multilingual | Needs the GPU engine |
 | Medium | English | |
-| Small | English | Keeps up on a desktop CPU |
 | Base | English | Bundled. The safe default everywhere |
 
 The Whisper models are the 8-bit builds. The 5-bit ones are smaller but
@@ -405,7 +404,7 @@ quantised builds, for size.
 
 | Model | Source |
 |---|---|
-| Whisper Large v3 Turbo, Medium, Small, Base | `ggerganov/whisper.cpp`, from OpenAI's Whisper |
+| Whisper Large v3 Turbo, Medium, Base | `ggerganov/whisper.cpp`, from OpenAI's Whisper |
 | Parakeet v3 (0.6B) | `ggml-org/parakeet-GGUF`, from NVIDIA |
 | Cohere Transcribe 2 and Nano | `handy-computer/cohere-transcribe-2.0-gguf`, from Cohere |
 

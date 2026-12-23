@@ -122,9 +122,9 @@ def test_the_list_recommends_the_cohere_nano_where_it_can_run(linux_backend, tmp
 
 
 def test_the_whisper_engines_are_never_handed_a_cohere_model(linux_backend):
-    _have(linux_backend, COHERE_MODEL, "ggml-small.en-q8_0")
-    assert linux_backend._for_whisper_engine(COHERE_MODEL) == "ggml-small.en-q8_0"
-    assert linux_backend._for_whisper_engine(COHERE_NANO_MODEL) == "ggml-small.en-q8_0"
+    _have(linux_backend, COHERE_MODEL, "ggml-medium.en-q8_0")
+    assert linux_backend._for_whisper_engine(COHERE_MODEL) == "ggml-medium.en-q8_0"
+    assert linux_backend._for_whisper_engine(COHERE_NANO_MODEL) == "ggml-medium.en-q8_0"
 
 
 def test_the_cohere_worker_is_started_for_a_cohere_model(linux_backend, tmp_path,

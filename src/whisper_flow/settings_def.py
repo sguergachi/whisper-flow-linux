@@ -337,15 +337,15 @@ _MODEL_NAMES = {
     "cohere-transcribe-2.0-nano-Q8_0": ("Cohere Transcribe 2 Nano", "14 languages"),
     "ggml-parakeet-tdt-0.6b-v3-q8_0": ("Parakeet v3", "25 languages"),
     "ggml-medium.en-q8_0": ("Medium", "English"),
-    "ggml-small.en-q8_0": ("Small", "English"),
     "ggml-base.en-q8_0": ("Base", "English"),
-    # No longer offered; named for whoever is still using it.
+    # No longer offered; named for whoever is still using them.
+    "ggml-small.en-q8_0": ("Small", "English"),
     "ggml-tiny.en-q8_0": ("Tiny", "English"),
 }
 
 
 def model_title(name: str) -> str:
-    """'Small' for ggml-small.en-q8_0; a model we do not know keeps its name."""
+    """'Base' for ggml-base.en-q8_0; a model we do not know keeps its name."""
     known = _MODEL_NAMES.get(name)
     return known[0] if known else name.replace("ggml-", "")
 
@@ -359,7 +359,7 @@ def model_title(name: str) -> str:
 # (6.38%) and Large v3 Turbo (Large v3: 7.84%) a step under it: the Nano
 # makes a fifth more errors than the 2B in English, half again as many in
 # other languages and twice as many when a speaker switches language. Then
-# Medium, Small and Base in that order. A short clean clip all of
+# Medium and Base in that order. A short clean clip all of
 # them get right says nothing here; that is how the Nano got a 5 at first. Speed depends on what runs the model, so it has two
 # ranks: on a GPU everything up to Medium keeps up with speech and Large v3
 # Turbo is close; on a processor the big Whisper models fall far behind,
@@ -372,7 +372,6 @@ _MODEL_TRAITS = {
     "ggml-large-v3-turbo":            (4, 1, 4),
     "ggml-parakeet-tdt-0.6b-v3-q8_0": (5, 4, 4),
     "ggml-medium.en-q8_0":            (3, 2, 4),
-    "ggml-small.en-q8_0":             (5, 3, 3),
     "ggml-base.en-q8_0":              (5, 4, 2),
 }
 SPEED_WORDS = ("Slowest", "Slow", "Steady", "Fast", "Fastest")
@@ -390,7 +389,6 @@ _MODEL_LOAD = {
     "ggml-large-v3-turbo":            (4, 5),
     "ggml-parakeet-tdt-0.6b-v3-q8_0": (3, 3),
     "ggml-medium.en-q8_0":            (3, 4),
-    "ggml-small.en-q8_0":             (2, 3),
     "ggml-base.en-q8_0":              (1, 2),
 }
 LOAD_WORDS = ("Very light", "Light", "Moderate", "Heavy", "Very heavy")
@@ -420,7 +418,6 @@ _ACCURACY_ORDER = (
     "ggml-parakeet-tdt-0.6b-v3-q8_0",
     "ggml-large-v3-turbo",
     "ggml-medium.en-q8_0",
-    "ggml-small.en-q8_0",
     "ggml-base.en-q8_0",
 )
 

@@ -81,7 +81,6 @@ MODELS = {
     PARAKEET_MODEL: (669, 980, (1150, 560)),
     COHERE_NANO_MODEL: (528, 750, (980, 560)),
     "ggml-medium.en-q8_0": (823, 1235, (1420, 565)),
-    "ggml-small.en-q8_0": (264, 545, (745, 560)),
     "ggml-base.en-q8_0": (82, 270, (500, 565)),
 }
 
@@ -741,7 +740,6 @@ def recommended_model(accelerator: str, parakeet: bool = False,
       large-v3-turbo  an NVIDIA GPU with GPU_MIN_VRAM_GB of video memory
       Parakeet        where our worker is installed (`parakeet`): 4+ cores,
                       8GB, and room for it in free memory
-      small.en        a full desktop or workstation CPU
       base.en         everything else, down to a thin or old laptop: bundled,
                       so always there, and the floor whatever is free
 
@@ -767,14 +765,6 @@ def recommended_model(accelerator: str, parakeet: bool = False,
     if (parakeet and cores >= 4 and (not ram or ram >= 8)
             and _fits_now(PARAKEET_MODEL, free)):
         return PARAKEET_MODEL
-    # small.en is resident for as long as the daemon runs, which is a lot to
-    # ask of an 8GB machine that is also running a browser.
-    #
-    # Seven physical cores: usable_cores() once held one back, and this is
-    # the same hardware the tier has always meant.
-    if (cores >= 7 and (not ram or ram >= 8)
-            and _fits_now("ggml-small.en-q8_0", free)):
-        return "ggml-small.en-q8_0"
     return "ggml-base.en-q8_0"
 
 

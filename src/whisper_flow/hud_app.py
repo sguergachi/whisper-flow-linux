@@ -160,12 +160,12 @@ _mark("imports done")
 # meet Windows. It keeps its squircle either way - the cap shape is its own
 # knob and not a function of the height.
 #
-# Windows is half that again. The 38 was judged while GTK drew the pill at 1x
+# Windows is two thirds of that. The 38 was judged while GTK drew the pill at 1x
 # on a 150% screen, two thirds of the size it asked for; drawn at the screen's
 # real scale it turned out big. "It's a little bit too big. Can we reduce the
-# size down by 0.5x."
+# size down by 0.5x." Half, 19, was then "a little bit too small": up 30%.
 BASE_WIDTH, BASE_HEIGHT = 268, 54
-DEFAULT_HEIGHT = 19 if IS_WINDOWS else 38
+DEFAULT_HEIGHT = 25 if IS_WINDOWS else 38
 HEIGHT = int(os.environ.get("WHISPER_FLOW_HUD_HEIGHT", str(DEFAULT_HEIGHT)))
 SIZE_SCALE = HEIGHT / BASE_HEIGHT
 WIDTH = round(BASE_WIDTH * SIZE_SCALE)
@@ -232,12 +232,12 @@ CANCEL_SUFFIX = ".cancel"
 # tucks under the pill; only the bottom corners are rounded, so the visible
 # bit is a curved lip grown out of the glass.
 _SMALL = HEIGHT < 30        # a tab for the full pill would be half as wide as it
-STOP_BTN_W = 34 if _SMALL else 52
-STOP_BTN_H = 17 if _SMALL else 24
-STOP_OVERLAP = 3 if _SMALL else 5
-STOP_BTN_R = 5.0 if _SMALL else 8.0
+STOP_BTN_W = 44 if _SMALL else 52
+STOP_BTN_H = 21 if _SMALL else 24
+STOP_OVERLAP = 4 if _SMALL else 5
+STOP_BTN_R = 6.5 if _SMALL else 8.0
 STOP_BTN_X = int((WIDTH - STOP_BTN_W) / 2)
-STOP_GLYPH = 5 if _SMALL else 7
+STOP_GLYPH = 6 if _SMALL else 7
 
 STROKE_W = 1.0              # outline width in surface-local units
 # The hairline every floating surface wears: white at 12% over #18181b,

@@ -249,8 +249,9 @@ def test_a_scaled_pill_is_drawn_large_not_in_a_corner():
     assert seen == [(H.WIDTH, pytest.approx(H.HEIGHT, abs=1), 1.5)]
 
 
-def test_the_windows_capsule_is_half_the_size_and_can_still_be_used():
-    """"It's a little bit too big. Can we reduce the size down by 0.5x"."""
+def test_the_windows_capsule_is_small_and_can_still_be_used():
+    """"It's a little bit too big. Can we reduce the size down by 0.5x".
+    Half was then "a little bit too small": up 30%."""
     import json
     import os
     import subprocess
@@ -259,15 +260,15 @@ def test_the_windows_capsule_is_half_the_size_and_can_still_be_used():
             "print('SIZES' + json.dumps([H.WIDTH, H.HEIGHT, H.CLOSE_HIT_W,"
             " H.CLOSE_R, H.STOP_BTN_W, H.STOP_BTN_H - H.STOP_OVERLAP,"
             " H.STOP_BTN_X]))")
-    env = {**os.environ, "WHISPER_FLOW_HUD_HEIGHT": "19"}
+    env = {**os.environ, "WHISPER_FLOW_HUD_HEIGHT": "25"}
     out = subprocess.run([sys.executable, "-c", code], env=env, timeout=60,
                          capture_output=True, text=True,
                          cwd=Path(__file__).resolve().parents[1]).stdout
     width, height, close_w, close_r, stop_w, stop_h, stop_x = json.loads(
         out.split("SIZES")[1])
-    assert (width, height) == (94, 19)
+    assert (width, height) == (124, 25)
     assert close_w >= 20 and close_r >= 2.4         # seen, and hit
     assert stop_w >= 30 and stop_h >= 14
     assert stop_x * 2 + stop_w == width             # centred under the pill
     if sys.platform == "win32" and "WHISPER_FLOW_HUD_HEIGHT" not in os.environ:
-        assert H.HEIGHT == 19
+        assert H.HEIGHT == 25

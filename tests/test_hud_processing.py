@@ -785,9 +785,9 @@ def test_the_stop_button_extrudes_from_an_intact_pill():
     assert "_squircle(cr, x, y, w, h)" in source
     # Round-rect tab, not a square blob and not a second full-width bar.
     assert "_bottom_round_rect(cr, x0, y0, bw, bh, STOP_BTN_R)" in source
-    assert "STOP_BTN_W = 34 if _SMALL else 52" in source
-    assert "STOP_BTN_H = 17 if _SMALL else 24" in source
-    assert "STOP_BTN_R = 5.0 if _SMALL else 8.0" in source
+    assert "STOP_BTN_W = 44 if _SMALL else 52" in source
+    assert "STOP_BTN_H = 21 if _SMALL else 24" in source
+    assert "STOP_BTN_R = 6.5 if _SMALL else 8.0" in source
 
 
 def test_the_blur_region_is_the_pill_plus_a_hanging_tab():

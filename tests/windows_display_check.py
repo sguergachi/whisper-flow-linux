@@ -179,7 +179,7 @@ def window_rect(hwnd):
     return (r.left, r.top, r.right, r.bottom)
 
 
-PILL = (94, 19)                     # its size at 100%
+PILL = (124, 25)                    # its size at 100%
 
 
 def painted(rect):

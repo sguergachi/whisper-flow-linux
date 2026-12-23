@@ -773,6 +773,7 @@ class AudioRecorder:
         # left alone (a muted mic unmutes, a wrong device does not fix
         # itself, and only the user can tell which it was).
         self._avoid_device: int | None = None
+        self._avoided_at = float("-inf")
         self._devices_logged = False
         self._warm_chunk = None
         # What the device is actually running at. Equal to the configured
@@ -1227,7 +1228,7 @@ class AudioRecorder:
                 # microphone, and lost that dictation, every other press.
                 # Tried again now and then, for one that was only muted.
                 if (used == avoided or time.monotonic() - getattr(
-                        self, "_avoided_at", 0.0) > AVOID_RETRY_S):
+                        self, "_avoided_at", float("-inf")) > AVOID_RETRY_S):
                     self._avoid_device = None
                     log("[AUDIO] configured device restored for the next "
                         "recording")

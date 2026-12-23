@@ -337,6 +337,12 @@ def _verify_model_file(model: str, path: Path) -> bool:
                 log(f"[BACKEND] model {model} file appears empty/corrupted (zero header)")
                 return False
         return True
+    except OSError as e:
+        # Locked by a scanner, no permission, too many open files: that says
+        # nothing against the file, and False gets it deleted and fetched
+        # again. A worker that cannot read it either says so itself.
+        log(f"[BACKEND] could not check model {model}: {e}")
+        return True
     except Exception as e:
         log(f"[BACKEND] model verify failed for {model}: {e}")
         return False
@@ -1575,6 +1581,10 @@ class LocalBackend:
         self._ready = False
         self._last_started_model = None
         self._lock = threading.RLock()
+        # Set for good by close(): nothing may be started after it.
+        self._closing = False
+        # The worker being loaded, which close() ends without the lock.
+        self._loading = None
         # Consecutive 0xC0000005 deaths of the same engine file, and when the
         # server last stayed up. Reset by any start that survives past a
         # minute; the reinstall below resets the count.
@@ -1669,10 +1679,18 @@ class LocalBackend:
             f"available here; using {fallback} instead")
         return fallback
 
+    def _adopt_worker(self, process) -> None:
+        self._loading = process
+        _adopt_into_job(self._job, process)
+        if self._closing:
+            process.kill()
+
     def _start_resident(self, model: str | None) -> str | None:
         from .resident import ReferenceDecodeError, ResidentWorker
 
         with self._lock:
+            if self._closing:
+                return None
             if self._resident and self._resident.alive:
                 return self.url
             self._stop_locked()
@@ -1685,7 +1703,10 @@ class LocalBackend:
                 # not downloaded and is fetched again; kept, it would fail
                 # every start from here on.
                 if path.parent == _model_dir(self.config.config_dir):
-                    path.unlink(missing_ok=True)
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError as e:
+                        log(f"[BACKEND] could not remove {path.name}: {e}")
                 return None
             # The Linux worker is a CPU build.
             gpu = (sys.platform == "win32"
@@ -1709,7 +1730,7 @@ class LocalBackend:
                         exe, self.model_path(model), self._thread_count(), gpu,
                         self._stderr_path,
                         creationflags=no_console_flags(),
-                        adopt=lambda proc: _adopt_into_job(self._job, proc), env=env,
+                        adopt=self._adopt_worker, env=env,
                         flash_attn=not standard_kernels, kind=model_kind(model),
                     )
                     try:
@@ -1738,6 +1759,8 @@ class LocalBackend:
             except Exception as e:
                 self._resident_failed = True
                 self._stop_locked()
+                if self._closing:
+                    return None         # we ended it; nothing is wrong
                 # Windows falls back to whisper-cli because endpoint security
                 # there kills server listeners. Linux has whisper-server and
                 # nothing against it, so it simply goes back to that.
@@ -3118,6 +3141,8 @@ class LocalBackend:
         if self._reconsider_cli_mode(model):
             return None
         with self._lock:
+            if self._closing:
+                return None
             if self._process and self._process.poll() is None:
                 return self.url
 
@@ -3493,6 +3518,28 @@ class LocalBackend:
         with self._lock:
             self._stop_locked()
 
+    def close(self) -> None:
+        """Stop for good, because this process is ending.
+
+        A model being loaded holds the lock for as long as the load takes,
+        and waiting for that kept a process with no icon alive - and the next
+        launch away. Ending the engine it is waiting for ends the wait.
+        """
+        self._closing = True
+        for process in (self._loading, self._process):
+            try:
+                if process is not None and process.poll() is None:
+                    process.kill()
+            except Exception as e:
+                log(f"[BACKEND] could not end the engine: {e}")
+        if not self._lock.acquire(timeout=5):
+            log("[BACKEND] a start is still going; leaving without it")
+            return
+        try:
+            self._stop_locked()
+        finally:
+            self._lock.release()
+
     def _stop_locked(self) -> None:
         """Reap the child while the caller owns the lifecycle lock."""
         self._ready = False
@@ -3537,6 +3584,8 @@ class LocalBackend:
             return False
 
     def set_cli_mode(self, enabled: bool) -> None:
+        if self._closing:
+            return              # an engine we ended ourselves proves nothing
         try:
             self._cli_mode_marker.parent.mkdir(parents=True, exist_ok=True)
             if enabled:

@@ -4,6 +4,7 @@ import os
 import platform
 import queue
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ import time
 import traceback
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from PIL import Image
 
@@ -51,6 +53,10 @@ PUSH_TO_TALK_MODES = ("transcribe",)
 # microphone open, which the watchdog's clock includes and the recorder's
 # does not.
 WEDGED_AFTER_S = 15.0
+
+# A tap to finish an auto-dictation that lands this soon after the pause
+# already finished it.
+LATE_TAP_S = 1.5
 
 # How long a Settings tray click suppresses the next one. Opening the tool
 # window holds the tray callback for the 0.4s liveness probe (and more if a
@@ -270,6 +276,12 @@ class WhisperFlowDaemon:
         # writes our own server's address into the same field.
         url = getattr(self.config, "local_whisper_url", None)
         self._external_server = bool(isinstance(url, str) and url.strip())
+        if self._external_server and self._is_our_own_address(url):
+            # The Linux installer wrote this address into every config, and
+            # our own engine listens there. Only an answer makes it theirs.
+            if not self._answers(url):
+                self._external_server = False
+                self.config.local_whisper_url = ""
 
         # Managed speech engine, so a fresh install has something to talk to
         self.backend = LocalBackend(self.config, notify=self.notify)
@@ -831,6 +843,14 @@ class WhisperFlowDaemon:
             self._stop_recording_if_active(self.current_mode)
             return
 
+        # "Pause or tap again to finish" - and the pause came first. The tap
+        # meant the recording that has just ended, not a new one after it.
+        if (mode == "auto_transcribe" and self.is_processing
+                and time.monotonic() - getattr(self, "_ended_itself_at", float("-inf"))
+                < LATE_TAP_S):
+            log("[DAEMON] tap landed just after the recording ended itself")
+            return
+
         if self.is_processing or self.is_recording:
             if mode in PUSH_TO_TALK_MODES:
                 # A held hotkey cannot be replayed later: by the time the queue
@@ -1343,9 +1363,17 @@ class WhisperFlowDaemon:
                 msg = str(e)
                 is_no_server = "No whisper server" in msg or "No whisper server configured" in msg
                 is_conn = "Cannot reach" in msg or "Connection" in msg or "Failed to connect" in msg
-                if (not (is_no_server or is_conn)
-                        or getattr(self, "_external_server", False)):
+                if not (is_no_server or is_conn):
                     raise
+                if getattr(self, "_external_server", False):
+                    if not self._is_our_own_address(
+                            app.transcription_service.local_url):
+                        raise
+                    # Whatever answered at our own address has gone, so it
+                    # is ours to run from here.
+                    log("[DAEMON] the server at our own address is gone; "
+                        "starting the managed engine")
+                    self._external_server = False
                 if live:
                     # Live passes are disposable. Waiting for model startup
                     # here stalls the streaming worker and its closing pass.
@@ -1440,6 +1468,10 @@ class WhisperFlowDaemon:
                     return
                 if self.is_recording:
                     self._say_if_cut_off()
+                    event = self.stop_recording_event
+                    if (mode == "auto_transcribe" and event is not None
+                            and not event.is_set()):
+                        self._ended_itself_at = time.monotonic()
                     self._stop_recording()
 
             orig_transcribe = app.transcription_service.transcribe_audio
@@ -1600,15 +1632,23 @@ class WhisperFlowDaemon:
         # Before the stop: the recorder looks at this once the stop lands, and
         # discards what it has instead of handing it on to be transcribed and
         # typed - which is what stopping alone did.
+        app = None
         try:
             app = self._get_app_for_mode(self.current_mode)
             app.audio_recorder.cancel_requested = True
-            app.abort()
+            app._aborted = app._discarded = True
         except Exception as e:
             log(f"[DAEMON] could not mark the recording cancelled: {e}")
         # Force-reset hotkey state to prevent stuck modifiers
         self.hotkey_manager.force_reset()
         self._stop_recording()
+        # Last: it waits for a live pass still being decoded, up to seconds,
+        # and the microphone must not stay open for that.
+        try:
+            if app is not None:
+                app.abort()
+        except Exception as e:
+            log(f"[DAEMON] could not stop live typing: {e}")
 
     def _say_if_cut_off(self) -> None:
         """Say so when the maximum length ended the recording, not the user."""
@@ -2431,6 +2471,24 @@ class WhisperFlowDaemon:
             except Exception as e:
                 log(f"[DAEMON] auto GPU install check failed: {e}")
 
+    def _is_our_own_address(self, url) -> bool:
+        """Whether `url` is where the engine we manage would listen."""
+        try:
+            parts = urlsplit(url)
+            return (parts.hostname in ("127.0.0.1", "localhost", "::1")
+                    and parts.port == self.config.local_server_port)
+        except (TypeError, ValueError):
+            return False
+
+    @staticmethod
+    def _answers(url: str) -> bool:
+        parts = urlsplit(url)
+        try:
+            with socket.create_connection((parts.hostname, parts.port), 0.5):
+                return True
+        except OSError:
+            return False
+
     def _cli_mode(self) -> bool:
         """Whether each clip is decoded by whisper-cli, no server at all.
 
@@ -2806,6 +2864,7 @@ class WhisperFlowDaemon:
 
     def _use_backend_url(self, url: str) -> None:
         """Point every mode's transcription service at the running server."""
+        self._external_server = False       # ours, from here on
         self.config.local_whisper_url = url
         for app in (self.transcribe_app, self.auto_transcribe_app):
             app.config.local_whisper_url = url
@@ -3385,18 +3444,19 @@ Use 'whisper-flow stop' to exit daemon
         except Exception as e:
             log(f"[DAEMON] Error stopping the settings window: {e}")
 
-        # Stop the managed speech server
-        try:
-            self.backend.stop()
-        except Exception as e:
-            log(f"[DAEMON] Error stopping backend: {e}")
-
-        # Stop hotkey manager
+        # Stop hotkey manager. Before the engine, whose stop can take seconds
+        # in which a press would open the microphone of an app that is going.
         try:
             log("[DAEMON] Stopping hotkey manager...")
             self.hotkey_manager.stop()
         except Exception as e:
             log(f"[DAEMON] Error stopping hotkey manager: {e}")
+
+        # Stop the managed speech server
+        try:
+            self.backend.close()
+        except Exception as e:
+            log(f"[DAEMON] Error stopping backend: {e}")
 
         # Stop tray icon
         if self.tray_icon:

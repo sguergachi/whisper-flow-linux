@@ -453,6 +453,10 @@ class Paster:
             if self._outstanding:
                 # Typed instead (None): typing leaves the clipboard alone,
                 # so the stale keystroke still finds nothing to paste.
+                if self._timer is None:
+                    # The restore that clears this ran out of tries.
+                    self._restore_tries = 0
+                    self._schedule_restore(RESTORE_RETRY_S)
                 log("[PASTE] an earlier paste was never read and its "
                     "keystroke may still arrive; typing this instead")
                 return None

@@ -1,6 +1,7 @@
 """One test for each fault found by reading the whole code base (Dec 2026).
 
-Each failed on the code as it was, bar the Windows half of the engine one. They share a file because they
+Each failed on the code as it was, or on the first attempt at mending it, bar
+the Windows half of the engine one. They share a file because they
 share an origin, not a module; the behaviour each one guards is in its name.
 """
 
@@ -223,6 +224,52 @@ def test_a_restart_works_without_systemd(daemon, monkeypatch):  # noqa: F811
     assert not daemon.is_running
 
 
+def test_a_leftover_address_of_our_own_does_not_stop_the_engine_healing(
+        daemon):  # noqa: F811
+    """The Linux installer used to write it into every config."""
+    daemon.config.local_server_port = 8082
+    daemon._external_server = True
+    app = daemon.transcribe_app
+    app.transcription_service.local_url = "http://127.0.0.1:8082"
+    answers = iter([RuntimeError("Cannot reach 127.0.0.1"), "words"])
+
+    def transcribe(*_args, **_kwargs):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    app.transcription_service.transcribe_audio = transcribe
+    daemon._ensure_backend_running = Mock(return_value=True)
+    assert daemon._healing_transcribe(app)("a.wav") == "words"
+    assert not daemon._external_server
+
+
+def test_escape_closes_the_microphone_before_waiting_for_live_typing(
+        daemon):  # noqa: F811
+    order = []
+    daemon.is_recording = True
+    daemon.current_mode = "transcribe"
+    daemon.transcribe_app.abort = lambda: order.append("live typing")
+    daemon._stop_recording = lambda: order.append("microphone")
+    daemon.cancel_recording()
+    assert order == ["microphone", "live typing"]
+    assert daemon.transcribe_app.audio_recorder.cancel_requested is True
+
+
+def test_a_tap_just_after_the_pause_does_not_start_another_recording(
+        daemon):  # noqa: F811
+    daemon.is_recording = False
+    daemon.is_processing = True
+    daemon._ended_itself_at = time.monotonic()
+    daemon._handle_hotkey_press("auto_transcribe")
+    assert daemon.request_queue.empty()
+    # A later one is a request for the next dictation.
+    daemon._ended_itself_at = time.monotonic() - 60
+    daemon._handle_hotkey_press("auto_transcribe")
+    assert daemon.request_queue.qsize() == 1
+
+
 # --- microphones -----------------------------------------------------------
 
 def test_a_dead_chosen_microphone_costs_one_dictation_not_every_other():
@@ -344,6 +391,19 @@ def test_a_busy_clipboard_does_not_lose_what_the_user_had_copied():
     assert api.SetClipboardData.called
 
 
+def test_pasting_recovers_after_a_restore_ran_out_of_tries():
+    from whisper_flow.clipboard_win import Paster
+    paster = Paster()
+    paster._start = lambda: True
+    paster._outstanding = True
+    paster._timer = None
+    paster._restore_tries = 99
+    paster._schedule_restore = Mock()
+    assert paster.paste("words", Mock()) is None
+    paster._schedule_restore.assert_called_once()
+    assert paster._restore_tries == 0
+
+
 # --- the engine ------------------------------------------------------------
 
 @pytest.mark.parametrize(("platform", "expected"),
@@ -358,6 +418,41 @@ def test_only_windows_falls_back_to_the_command_line_engine(
     monkeypatch.setattr(backend.sys, "platform", platform)
     engine.note_crash(1)
     assert engine.set_cli_mode.called is expected
+
+
+def test_an_unreadable_model_is_not_taken_for_a_broken_one():
+    from whisper_flow import backend
+    path = Mock()
+    path.exists.side_effect = PermissionError("in use")
+    assert backend._verify_model_file("ggml-base.en-q8_0", path)
+
+
+def test_exit_does_not_wait_for_a_model_that_is_still_loading(tmp_path):
+    from whisper_flow import backend
+    engine = backend.LocalBackend.__new__(backend.LocalBackend)
+    engine.config = Mock(config_dir=tmp_path)
+    engine._lock = threading.RLock()
+    engine._closing = False
+    engine._resident = engine._process = engine._active_port = None
+    ended, holding = threading.Event(), threading.Event()
+    engine._loading = Mock()
+    engine._loading.poll.return_value = None
+    engine._loading.kill.side_effect = ended.set
+
+    def load():
+        with engine._lock:
+            holding.set()
+            ended.wait(30)
+
+    loader = threading.Thread(target=load)
+    loader.start()
+    holding.wait(5)
+    began = time.monotonic()
+    engine.close()
+    loader.join(5)
+    assert time.monotonic() - began < 4
+    engine.resident_available = lambda: True
+    assert engine.start("ggml-base.en-q8_0") is None
 
 
 def test_a_sign_in_page_is_not_saved_as_a_model(tmp_path):

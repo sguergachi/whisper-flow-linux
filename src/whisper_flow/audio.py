@@ -1495,7 +1495,20 @@ class AudioRecorder:
                 getattr(self, "_capture_channels", 1))
 
     def _wants_native_echo(self) -> bool:
-        return (sys.platform == "win32"
+        """Whether to record through Windows' call processing (aec_win.py).
+
+        Not unless WHISPER_FLOW_WINDOWS_CALL_MIC=1 asks for it. It was the
+        way in for everyone with echo cancelling on, and people started
+        speaking to a flat waveform while the settings' level test, which
+        opens the same microphone plainly, followed their voice. The call
+        stream can hand back silence without an error - its processing is
+        tied to whichever output was the default when it was opened, and
+        reopening it only asked for the same again. Dictation now opens the
+        microphone the way the level test does, and echo.py takes the echo
+        out, as it already did behind Windows' canceller.
+        """
+        return (os.environ.get("WHISPER_FLOW_WINDOWS_CALL_MIC") == "1"
+                and sys.platform == "win32"
                 and getattr(self.config, "echo_cancellation", False) is True)
 
     def _open_native_echo(self, device, name: str, start: bool = True):

@@ -1,5 +1,9 @@
 """Windows' own echo cancelling: the microphone opened as a call would be.
 
+Off unless WHISPER_FLOW_WINDOWS_CALL_MIC=1: see
+AudioRecorder._wants_native_echo. The Bluetooth question at the end of the
+endpoints section is asked either way.
+
 What Teams and the rest do. A capture stream that declares itself
 AudioCategory_Communications gets the endpoint's communications processing,
 and on Windows 11 that processing cancels echo - in the audio engine, in

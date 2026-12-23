@@ -37,6 +37,7 @@ def recorder(monkeypatch):
     rec._stream_lock = threading.Lock()
     monkeypatch.setattr(audio_module, "pyaudio", Mock(paInt16=8))
     monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("WHISPER_FLOW_WINDOWS_CALL_MIC", "1")
     monkeypatch.setattr(rec, "log_input_devices", lambda: None)
     monkeypatch.setattr(rec, "_input_device_index", lambda: 7)
     monkeypatch.setattr(rec, "_native_rate", lambda device: 48000)
@@ -55,6 +56,23 @@ class _Comms:
         self.rate, self.wanted_name, self.start = rate, wanted_name, start
         self.leave_level = leave_level
         _Comms.made.append(self)
+
+
+def test_dictation_opens_the_microphone_as_the_level_test_does(
+        recorder, monkeypatch):
+    """"When I do the levels test it shows the levels correctly", and in a
+    dictation the waveform was flat: the test opened the microphone plainly,
+    the dictation as a call, which can be silent. With echo cancelling on it
+    is the plain one too, and the app's own canceller does the cancelling."""
+    monkeypatch.delenv("WHISPER_FLOW_WINDOWS_CALL_MIC")
+    monkeypatch.setattr(aec_win, "CommsCapture",
+                        Mock(side_effect=AssertionError("opened as a call")))
+    plain = recorder.pa.open.return_value = Mock()
+    assert recorder._open_fresh_stream(480) is plain
+    assert recorder.pa.open.call_args.kwargs["input_device_index"] == 7
+    monkeypatch.setattr(audio_module.echo, "start",
+                        lambda config, chunk: "session")
+    assert recorder._start_echo(480, plain) == "session"
 
 
 def test_on_windows_the_microphone_opens_as_a_call(recorder, monkeypatch):

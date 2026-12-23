@@ -168,16 +168,36 @@ def window_rect(hwnd):
     return (r.left, r.top, r.right, r.bottom)
 
 
-def dark_share(rect):
-    """How much of `rect` on the real screen is the pill's own #18181b."""
+PILL = (189, 38)                    # its size at 100%
+
+
+def painted(rect):
+    """Why the pill is not really drawn across `rect`, or None.
+
+    Two strips, above and below the waveform, from cap to cap: all of them
+    must be the pill's own #18181b, so one drawn small, clipped, or in a
+    corner of its window fails too.
+    """
     import numpy as np
     from PIL import ImageGrab
-    image = ImageGrab.grab(bbox=rect, all_screens=True).convert("RGB")
+    l, t, r, b = rect
+    image = ImageGrab.grab(bbox=(l - 40, t - 40, r + 40, b + 40),
+                           all_screens=True).convert("RGB")
     pixels = np.asarray(image).astype(int)
-    if not pixels.size:
-        return 0.0
-    near = (abs(pixels - np.array([24, 24, 27])) <= 6).all(axis=2)
-    return float(near.mean())
+    near = (abs(pixels - np.array([24, 24, 27])) <= 8).all(axis=2)
+    white = (pixels >= 250).all(axis=2)
+    w, h = r - l, b - t
+    left, right = 40 + int(w * .14), 40 + int(w * .86)
+    for name, y in (("top", .12), ("bottom", .86)):
+        row = 40 + int(h * y)
+        share = float(near[row:row + max(1, int(h * .03)), left:right].mean())
+        if share < 0.9:
+            # Whether the desktop itself was there to be photographed.
+            image.save(SHOTS / "last-unpainted.png")
+            return (f"only {share:.0%} of its {name} edge at {rect} is "
+                    f"painted; the backdrop round it is "
+                    f"{float(white[:30].mean()):.0%} white")
+    return None
 
 
 class Backdrop:
@@ -234,7 +254,6 @@ class Check:
         self.n = 0
         self.level = None
         self.results = []
-        self.base = None
 
     def press(self, point=None):
         self.n += 1
@@ -277,19 +296,14 @@ class Check:
             if on_a_screen:
                 return f"{rect} is on another screen than {self.point}"
         size = (r - l, b - t)
-        if self.base is None:
-            self.base = (size[0] / scale, size[1] / scale)
-        want = (self.base[0] * scale, self.base[1] * scale)
+        want = (PILL[0] * scale, PILL[1] * scale)
         if abs(size[0] - want[0]) > 3 or abs(size[1] - want[1]) > 3:
             return f"size {size}, wanted {want} at {scale:.0%}"
         if abs((l + r) - (work[0] + work[2])) > 8:
             return f"{rect} is not centred on {work}"
         if b > work[3] or work[3] - b > 60 * scale:
             return f"{rect} is not at the bottom of {work}"
-        share = dark_share(rect)
-        if share < 0.35:
-            return f"only {share:.0%} of {rect} is the pill's colour"
-        return None
+        return painted(rect)
 
     def expect(self, name, within=2.5, hold=0.6):
         """The pill must be right within `within` s and stay so for `hold`."""
@@ -326,11 +340,23 @@ class Check:
             try:
                 from PIL import ImageGrab
                 ImageGrab.grab(all_screens=True).save(
-                    SHOTS / f"{len(self.results):03d}.png")
+                    SHOTS / f"{len(self.results) + 1:03d}-screens.png")
             except Exception as e:
                 print(f"       no screenshot: {e}", flush=True)
         self.results.append((name, ok))
+        self.shoot(ok)
         return ok
+
+    def shoot(self, ok):
+        """The pill as it was, for a person to look at."""
+        try:
+            from PIL import ImageGrab
+            l, t, r, b = window_rect(self.find(self.hud._process.pid))
+            ImageGrab.grab(bbox=(l - 30, t - 20, r + 30, b + 20),
+                           all_screens=True).save(
+                SHOTS / f"{len(self.results):03d}-{'ok' if ok else 'fail'}.png")
+        except Exception:
+            pass
 
     def typing(self, name):
         """Dictating into a window on each screen, found as the app does."""
@@ -381,15 +407,39 @@ class Check:
         self.release()
 
 
-GROUPS = ("sides", "typing", "unplug", "docking", "scales")
+GROUPS = ("sides", "typing", "unplug", "docking", "scales",
+          "laptop_side", "laptop_above", "laptop_undock")
 
 
 def main(group):
     print("screens at start:", screens(), flush=True)
+    home = real()
+    if group.startswith("laptop"):
+        # A laptop's own screen, scaled, before the app is started: Windows
+        # gives a program one "system" scale, from the main screen, for life.
+        stage(home, 0, 0, 1920, 1080)
+        commit()
+        time.sleep(1)
+        set_scale(home, 150)
+        time.sleep(2)
+        print("laptop:", screens(), flush=True)
     backdrop = Backdrop()
     time.sleep(1)
     check = Check()
-    home = real()
+    hwnd = check.find(check.hud._process.pid)
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+    handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid.value)
+    user32.GetWindowDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    user32.GetWindowDpiAwarenessContext.restype = ctypes.c_void_p
+    user32.GetAwarenessFromDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    awareness = user32.GetAwarenessFromDpiAwarenessContext(
+        user32.GetWindowDpiAwarenessContext(hwnd))
+    print("screens: the overlay is",
+          {0: "unaware", 1: "SYSTEM aware", 2: "per-monitor aware"}.get(
+              awareness, awareness),
+          "with a system dpi of", user32.GetSystemDpiForProcess(handle),
+          flush=True)
 
     def arrange(where, w=1920, h=1080, primary=False):
         v = virtual()[0][0]
@@ -461,7 +511,41 @@ def main(group):
         check.during("resolution up", lambda: arrange("right"))
         check.during("resolution down", lambda: arrange("right", 1024, 768))
 
-    groups = {f.__name__: f for f in (sides, typing, unplug, docking, scales)}
+    def beside(*places):
+        plug(True)
+        time.sleep(1)
+        check.presses("laptop, monitor plugged in", (0.0, 1.0))
+        for where in places:
+            arrange(where)
+            time.sleep(1)
+            print("screens:", screens(), flush=True)
+            check.presses(f"laptop, monitor {where}", (0.0,))
+            check.typing(f"laptop, monitor {where}")
+            check.hud.toast("Mic: Microphone Array (Realtek(R) Audio)")
+            time.sleep(0.5)
+            check.press(centre_of(virtual()[0][0]))
+            check.expect(f"laptop, monitor {where}: over the label")
+            check.release()
+
+    def laptop_side():
+        beside("right", "left")
+
+    def laptop_above():
+        beside("above")
+        arrange("right", primary=True)
+        time.sleep(1)
+        check.presses("laptop, monitor made primary", (0.0,))
+        check.typing("laptop, monitor made primary")
+
+    def laptop_undock():
+        for n in range(3):
+            check.during(f"laptop docked {n}", lambda: plug(True))
+            point = centre_of(virtual()[0][0])
+            check.during(f"laptop undocked {n}", lambda: plug(False), point)
+
+    groups = {f.__name__: f for f in (
+        sides, typing, unplug, docking, scales,
+        laptop_side, laptop_above, laptop_undock)}
     try:
         check.press()
         if not check.expect("one screen"):

@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [sides, typing, unplug, docking, scales]
+        group: [sides, typing, unplug, docking, scales, laptop_side, laptop_above, laptop_undock]
     steps:
       - uses: actions/checkout@v4
       # The UI is GTK4, and PyGObject has no PyPI wheels for Windows: MSYS2's

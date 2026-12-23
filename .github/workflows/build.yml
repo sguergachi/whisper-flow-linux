@@ -82,7 +82,7 @@ jobs:
           import sys
           import xml.etree.ElementTree as ET
           cases = [c for c in ET.parse("results.xml").iter("testcase")
-                   if "test_settings_gtk" in (c.get("classname") or "")]
+                   if c.get("classname") == "tests.test_settings_gtk"]
           skipped = [c.get("name") for c in cases
                      if c.find("skipped") is not None]
           if not cases:

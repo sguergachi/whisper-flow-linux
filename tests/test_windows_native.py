@@ -589,13 +589,29 @@ def test_a_pill_hidden_behind_the_overlays_back_comes_back(overlay, tmp_path):
     assert overlay._ping(overlay._process, 10) == "ok", overlay.messages
     hwnd = _overlay_window(overlay._process.pid)
     user32.ShowWindow(ctypes.c_void_p(hwnd), 0)         # SW_HIDE, from outside
-    assert "hidden" in (overlay._ping(overlay._process, 10) or ""), (
-        "the check did not see the window had gone")
+    assert _until(lambda: _on_screen(hwnd), 3), "gone for the recording"
     overlay.hide()
     level = _recording(tmp_path, 1)
     overlay.show(level_file=level)
     assert overlay._ping(overlay._process, 10) == "ok", overlay.messages
     assert _on_screen(_overlay_window(overlay._process.pid))
+
+
+@pytest.mark.parametrize("how", [2, 6, 7, 11])
+def test_nothing_can_minimise_the_pill(overlay, tmp_path, how):
+    """Windows 11 minimises the windows of a monitor that is unplugged, and
+    GDK paints nothing in a minimised window."""
+    import ctypes
+    user32 = ctypes.windll.user32
+    user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    overlay.show(level_file=_recording(tmp_path, 0))
+    assert overlay._ping(overlay._process, 10) == "ok", overlay.messages
+    hwnd = _overlay_window(overlay._process.pid)
+    pill = _size(hwnd)
+    user32.ShowWindow(ctypes.c_void_p(hwnd), how)
+    assert _until(lambda: not user32.IsIconic(ctypes.c_void_p(hwnd))
+                  and _size(hwnd) == pill, 3)
+    assert overlay._ping(overlay._process, 10) == "ok", overlay.messages
 
 
 def test_a_frozen_overlay_is_replaced_and_the_pill_shown(overlay, tmp_path,

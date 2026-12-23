@@ -123,6 +123,8 @@ if IS_WINDOWS:
     _WNDPROC = ctypes.WINFUNCTYPE(
         ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint,
         ctypes.c_void_p, ctypes.c_void_p)
+    _HOOKPROC = ctypes.WINFUNCTYPE(
+        ctypes.c_ssize_t, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
 else:
     # Both names are used off the drawing path and on it: the blur is enabled
     # at realize and reshaped when the stop button appears or goes.
@@ -1457,6 +1459,7 @@ class HudWindow(Gtk.Window):
             WM_WINDOWPOSCHANGING = 0x0046
             SWP_NOSIZE, SWP_NOMOVE, SWP_STATECHANGED = 0x1, 0x2, 0x8000
             GWLP_WNDPROC = -4
+            WM_SIZE, SIZE_MINIMIZED = 0x0005, 1
 
             # WM_DISPLAYCHANGE, WM_SETTINGCHANGE (the taskbar), WM_DPICHANGED.
             SCREEN_MESSAGES = (0x007E, 0x001A, 0x02E0)
@@ -1469,6 +1472,8 @@ class HudWindow(Gtk.Window):
                     if msg in SCREEN_MESSAGES:
                         # After GDK has had the message, not during it.
                         self._screens_moved_win32()
+                    if msg == WM_SIZE and wparam == SIZE_MINIMIZED:
+                        GLib.idle_add(self._recover_win32)
                     if (msg == WM_WINDOWPOSCHANGING and self._pin is not None
                             and lparam):
                         # from_address, not cast: lparam arrives as a plain
@@ -1531,9 +1536,75 @@ class HudWindow(Gtk.Window):
             self._pin_previous = previous
             self._pin_hwnd = self._hwnd
             print("[HUD] window position pinned", flush=True)
+            self._refuse_minimise_win32()
         except Exception as e:
             self._pin_proc = None
             print(f"[HUD] could not pin the window's position: {e}", flush=True)
+
+    def _refuse_minimise_win32(self):
+        """Have Windows ask before minimising the pill, and say no.
+
+        Windows 11 minimises the windows of a monitor that is disconnected
+        (Settings, System, Display, Multiple displays), and the pill has no
+        button to come back by. GDK stops painting a minimised window
+        altogether, while Windows goes on calling it visible: the pill was
+        simply gone.
+
+        ShowWindow from another process does not pass through WM_SYSCOMMAND,
+        so the one place to refuse is this thread's own CBT hook, whose
+        HCBT_MINMAX comes before the change. _recover_win32 is for whatever
+        gets past it.
+        """
+        if getattr(self, "_cbt_hook", None):
+            return              # the thread's, so good for a new window too
+        try:
+            user32 = ctypes.windll.user32
+            WH_CBT, HCBT_MINMAX = 5, 1
+            # SHOWMINIMIZED, MINIMIZE, SHOWMINNOACTIVE, FORCEMINIMIZE
+            MINIMISING = (2, 6, 7, 11)
+            user32.CallNextHookEx.argtypes = [
+                ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+                ctypes.c_void_p]
+            user32.CallNextHookEx.restype = ctypes.c_ssize_t
+            user32.SetWindowsHookExW.argtypes = [
+                ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+            user32.SetWindowsHookExW.restype = ctypes.c_void_p
+
+            def asked(code, wparam, lparam):
+                if (code == HCBT_MINMAX and wparam == self._hwnd
+                        and (lparam or 0) & 0xFFFF in MINIMISING):
+                    return 1
+                return user32.CallNextHookEx(None, code, wparam, lparam)
+
+            # Held on the instance: see _pin_proc.
+            self._cbt_proc = _HOOKPROC(asked)
+            self._cbt_hook = user32.SetWindowsHookExW(
+                WH_CBT, ctypes.cast(self._cbt_proc, ctypes.c_void_p), None,
+                ctypes.windll.kernel32.GetCurrentThreadId())
+            if not self._cbt_hook:
+                print("[HUD] could not refuse to be minimised", flush=True)
+        except Exception as e:
+            print(f"[HUD] could not refuse to be minimised: {e}", flush=True)
+
+    def _recover_win32(self) -> bool:
+        """Undo a minimise or a hide that was not ours."""
+        self._keep_placed_win32()
+        return False
+
+    def _bring_back_win32(self) -> None:
+        """Show the pill if it is meant to be up and Windows has it
+        minimised or hidden."""
+        if not self._hwnd or not self._is_up():
+            return
+        user32 = ctypes.windll.user32
+        hwnd = ctypes.c_void_p(self._hwnd)
+        minimised = user32.IsIconic(hwnd)
+        if user32.IsWindowVisible(hwnd) and not minimised:
+            return
+        print(f"[HUD] brought back: Windows had the pill "
+              f"{'minimised' if minimised else 'hidden'}", flush=True)
+        SW_SHOWNOACTIVATE = 4
+        user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
 
     def quit(self):
         """Take the overlay down and end the process.
@@ -1994,6 +2065,7 @@ class HudWindow(Gtk.Window):
             return "the window was destroyed"
         if not self._is_up():
             return None
+        self._bring_back_win32()
         user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
         if not user32.IsWindowVisible(ctypes.c_void_p(hwnd)):
             return "Windows has the window hidden"
@@ -2167,6 +2239,7 @@ class HudWindow(Gtk.Window):
         """Put the window right if anything has moved it. What is still
         wrong afterwards, or None."""
         try:
+            self._bring_back_win32()
             wrong = self._misplaced_win32()
             if wrong is None:
                 return None

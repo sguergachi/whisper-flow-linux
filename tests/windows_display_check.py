@@ -222,16 +222,59 @@ class Backdrop:
         self.process.kill()
 
 
-def static_window(title, x, y, w, h):
+class Control:
+    """A plain window, made anew on demand: dark, then white, then dark.
+
+    For a second or more after a monitor comes or goes Windows itself draws
+    nothing new. No pill can be seen before this can, so the pill's time
+    runs from when this has.
+    """
+
+    def __init__(self):
+        import threading
+        self.turn = 0
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        made, hwnd = None, None
+        message = wintypes.MSG()
+        user32.DestroyWindow.argtypes = [ctypes.c_void_p]
+        while True:
+            if made != self.turn:
+                made, old = self.turn, hwnd
+                hwnd = plain_window("control", 8, 8, 24, 24,
+                                    0x4 if made % 2 else 0x6, topmost=True)
+                if old:
+                    user32.DestroyWindow(old)
+            while user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
+                user32.DispatchMessageW(ctypes.byref(message))
+            time.sleep(0.01)
+
+    def change(self):
+        self.turn += 1
+
+    def seen(self):
+        """Whether the latest one is what is on the screen."""
+        from PIL import ImageGrab
+        got = ImageGrab.grab(bbox=(20, 20, 21, 21), all_screens=True).convert(
+            "L").getpixel((0, 0))
+        return got < 150 if self.turn % 2 else got > 240
+
+
+def plain_window(title, x, y, w, h, look, topmost=False):
     user32.CreateWindowExW.restype = ctypes.c_void_p
     user32.CreateWindowExW.argtypes = [
         wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
         ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
-    # A STATIC control with SS_WHITERECT: a white window, no class needed.
-    hwnd = user32.CreateWindowExW(0x08000000 | 0x80, "STATIC", title,
-                                  0x80000000 | 0x10000000 | 0x6,
+    # A STATIC control, SS_WHITERECT or SS_BLACKRECT: no class needed.
+    return user32.CreateWindowExW(0x08000080 | (8 if topmost else 0),
+                                  "STATIC", title, 0x90000000 | look,
                                   x, y, w, h, None, None, None, None)
+
+
+def static_window(title, x, y, w, h):
+    hwnd = plain_window(title, x, y, w, h, 0x6)
     print(hwnd, flush=True)
     message = wintypes.MSG()
     while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
@@ -266,6 +309,7 @@ class Check:
         self.level = None
         self.results = []
         self.lost = 0
+        self.control = Control()
 
     def press(self, point=None):
         self.n += 1
@@ -274,6 +318,7 @@ class Check:
         self.level.write_bytes(b"")
         self.hud.prepare(level_file=str(self.level), point=point)
         self.hud.show(level_file=str(self.level), point=point)
+        self.control.change()
 
     def release(self):
         self.hud.hide()
@@ -293,6 +338,8 @@ class Check:
             return "LOST: there is no window"
         if not user32.IsWindowVisible(ctypes.c_void_p(hwnd)):
             return "LOST: the window is hidden"
+        if user32.IsIconic(ctypes.c_void_p(hwnd)):
+            return "LOST: the window is minimised"
         l, t, r, b = rect = window_rect(hwnd)
         home = [s for s in screens()
                 if s[1][0] <= l and r <= s[1][2]
@@ -321,8 +368,22 @@ class Check:
         return None
 
     def expect(self, name, within=2.5, hold=0.6):
-        """The pill must be right within `within` s and stay so for `hold`."""
+        """The pill must be right within `within` s and stay so for `hold`.
+        The time starts once Windows is drawing again: see Control."""
+        asked = time.time()
+        while time.time() - asked < 20:
+            try:
+                if self.control.seen():
+                    break
+            except OSError:
+                pass                # no desktop to photograph yet
+            time.sleep(0.02)
+        else:
+            print("       Windows drew nothing for 20s", flush=True)
         began = time.time()
+        if began - asked > 0.5:
+            print(f"       Windows itself drew nothing for "
+                  f"{began - asked:.2f}s", flush=True)
         good = None
         last = "?"
         seen = []
@@ -409,6 +470,7 @@ class Check:
         self.press(point)
         time.sleep(0.6)
         change()
+        self.control.change()
         self.expect(f"{name}, recording", within=4.0)
         self.release()
         self.presses(f"{name}, after")

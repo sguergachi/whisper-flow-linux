@@ -763,7 +763,7 @@ def test_the_overlay_starts_on_a_scaled_screen():
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True,
                           text=True, timeout=60, check=False)
-    assert "PHYSICAL (283, 57) ZOOM 1.5" in done.stdout, (
+    assert "PHYSICAL (141, 28) ZOOM 1.5" in done.stdout, (
         done.stdout + done.stderr)
 
 

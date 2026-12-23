@@ -614,6 +614,27 @@ def test_nothing_can_minimise_the_pill(overlay, tmp_path, how):
     assert overlay._ping(overlay._process, 10) == "ok", overlay.messages
 
 
+def test_a_pill_window_can_go_and_leave_the_process_well():
+    """The hook that refuses a minimise belongs to the thread. Collected with
+    the window that asked for it, it crashed the next window to open."""
+    code = (
+        "import gc;"
+        "from whisper_flow import hud_app as h;"
+        "from gi.repository import GLib;"
+        "h.Gtk.init();"
+        "turn = lambda: [GLib.MainContext.default().iteration(False)"
+        " for _ in range(200)];"
+        "win = h.HudWindow('', None, resident=True); win.realize();"
+        "turn(); win.destroy(); del win; gc.collect(); turn();"
+        "win = h.Gtk.Window(); win.present(); turn(); win.minimize(); turn();"
+        "win.destroy(); turn(); print('LIVED', len(h._CBT), flush=True)"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                          text=True, timeout=60, check=False)
+    assert "LIVED 1" in done.stdout and done.returncode == 0, (
+        f"{done.returncode:#x}\n{done.stdout}{done.stderr}")
+
+
 def test_a_frozen_overlay_is_replaced_and_the_pill_shown(overlay, tmp_path,
                                                         monkeypatch):
     """Suspended outright - main loop, pipe reader, everything - the way a

@@ -11,6 +11,7 @@ Three Wayland pieces do the work a normal toplevel cannot:
   * the audio level file drives the waveform.
 """
 
+import atexit
 import ctypes
 import math
 import os
@@ -125,6 +126,10 @@ if IS_WINDOWS:
         ctypes.c_void_p, ctypes.c_void_p)
     _HOOKPROC = ctypes.WINFUNCTYPE(
         ctypes.c_ssize_t, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+    # The pill windows, and the callback that refuses to minimise them. See
+    # HudWindow._refuse_minimise_win32.
+    _UNMINIMISABLE: set = set()
+    _CBT: list = []
 else:
     # Both names are used off the drawing path and on it: the blur is enabled
     # at realize and reshaped when the stop button appears or goes.
@@ -1555,7 +1560,8 @@ class HudWindow(Gtk.Window):
         HCBT_MINMAX comes before the change. _recover_win32 is for whatever
         gets past it.
         """
-        if getattr(self, "_cbt_hook", None):
+        _UNMINIMISABLE.add(self._hwnd)
+        if len(_CBT) > 0:
             return              # the thread's, so good for a new window too
         try:
             user32 = ctypes.windll.user32
@@ -1571,18 +1577,26 @@ class HudWindow(Gtk.Window):
             user32.SetWindowsHookExW.restype = ctypes.c_void_p
 
             def asked(code, wparam, lparam):
-                if (code == HCBT_MINMAX and wparam == self._hwnd
+                if (code == HCBT_MINMAX and wparam in _UNMINIMISABLE
                         and (lparam or 0) & 0xFFFF in MINIMISING):
                     return 1
                 return user32.CallNextHookEx(None, code, wparam, lparam)
 
-            # Held on the instance: see _pin_proc.
-            self._cbt_proc = _HOOKPROC(asked)
-            self._cbt_hook = user32.SetWindowsHookExW(
-                WH_CBT, ctypes.cast(self._cbt_proc, ctypes.c_void_p), None,
+            # The hook is the thread's, not this window's: Windows goes on
+            # calling it for every other window after this one is gone, and
+            # a callback collected with its window is a crash in the next.
+            # So it is the module's, and is taken off before Python goes.
+            proc = _HOOKPROC(asked)
+            _CBT.append(proc)
+            hook = user32.SetWindowsHookExW(
+                WH_CBT, ctypes.cast(proc, ctypes.c_void_p), None,
                 ctypes.windll.kernel32.GetCurrentThreadId())
-            if not self._cbt_hook:
+            if not hook:
+                _CBT.clear()
                 print("[HUD] could not refuse to be minimised", flush=True)
+                return
+            user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+            atexit.register(user32.UnhookWindowsHookEx, hook)
         except Exception as e:
             print(f"[HUD] could not refuse to be minimised: {e}", flush=True)
 

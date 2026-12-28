@@ -659,8 +659,14 @@ jobs:
           New-Item -ItemType Directory -Force "$dist/native-runtime" | Out-Null
           Copy-Item "$($crt.FullName)/*.dll" "$dist/native-runtime/"
           Copy-Item "$($crt.FullName)/*.dll" "$dist/engine/"
+          # GTK is C++ built with MSVC and loads these from beside itself. The
+          # runner has them installed, so the selftest cannot see them missing.
+          Copy-Item "$($crt.FullName)/msvcp140*.dll", "$($crt.FullName)/vcruntime140*.dll" `
+            "$dist/_internal/" -Force
           foreach ($name in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
-            if (-not (Test-Path "$dist/native-runtime/$name")) { throw "Missing $name" }
+            foreach ($where in 'native-runtime', '_internal') {
+              if (-not (Test-Path "$dist/$where/$name")) { throw "Missing $where/$name" }
+            }
           }
 
       - name: Verify resident inference with the bundled model

@@ -44,3 +44,7 @@ runs:
         python -m pip install --upgrade pip
         python -m pip install /c/gtk/wheels/pygobject-*.whl /c/gtk/wheels/pycairo-*.whl
         python -m pip install "pyaudio>=0.2.14"
+        # Python ignores PATH for an extension's DLLs. PyGObject adds GTK's
+        # folder itself, pycairo does not, and is sometimes imported first.
+        site=$(python -c "import sysconfig; print(sysconfig.get_path('purelib'))")
+        echo 'import os; os.add_dll_directory(r"C:\gtk\bin")' > "$site/gtk_dlls.pth"

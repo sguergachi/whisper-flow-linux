@@ -21,9 +21,9 @@ def main():
     if "--isolated-dlls" in sys.argv[4:]:
         assert sys.platform == "win32"
         # Keep the runner's compiler/runtime directories out of the child's
-        # search path. The helper must carry its own redistributable DLLs.
-        for dll in ("vulkan-1.dll", "libwinpthread-1.dll"):
-            assert (exe.parent / dll).is_file(), dll
+        # search path. The helper must carry its own DLLs.
+        # The Vulkan loader; the C++ runtime is linked into the helper.
+        assert (exe.parent / "vulkan-1.dll").is_file(), "vulkan-1.dll"
         os.environ["PATH"] = os.pathsep.join((str(exe.parent),
                                               str(Path(os.environ["SystemRoot"]) / "System32")))
     with tempfile.TemporaryDirectory() as directory:

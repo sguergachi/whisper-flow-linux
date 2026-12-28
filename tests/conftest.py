@@ -12,6 +12,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
+# xvfb-run only sets DISPLAY. On a Wayland desktop GTK still finds the real
+# session and opens every test window on the developer's screen.
+if "xvfb-run" in os.environ.get("XAUTHORITY", ""):
+    os.environ.pop("WAYLAND_DISPLAY", None)
+    os.environ["GDK_BACKEND"] = "x11"
+
 
 def pytest_configure(config):
     config.addinivalue_line(
@@ -39,11 +45,14 @@ def block_settings_prewarm(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def leave_the_running_app_its_pid_file(tmp_path_factory, monkeypatch):
-    """A daemon run by a test wrote its own number over the real app's."""
+    """A daemon run by a test wrote its own number over the real app's, and
+    one that finds the real app's lock would now stop it and take over."""
     from whisper_flow import daemon
 
     path = tmp_path_factory.mktemp("pid") / "daemon.pid"
     monkeypatch.setattr(daemon, "_pid_file", lambda: path)
+    monkeypatch.setattr(daemon, "_lock_file",
+                        lambda: path.with_name("daemon.lock"))
 
 
 @pytest.fixture(autouse=True)

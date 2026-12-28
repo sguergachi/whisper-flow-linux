@@ -112,6 +112,9 @@ cd whisper-flow-linux
 
 ## Using it
 
+Only one copy runs at a time. Opening a newer build, or running from a source
+checkout, stops the running one and takes its place.
+
 ### Hotkeys
 
 | Shortcut | Default | How it works |

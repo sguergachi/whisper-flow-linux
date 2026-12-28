@@ -18,7 +18,7 @@ from PIL import Image
 from . import audio as audio_module
 from . import backend as backend_module
 from . import icon, settings_single
-from . import updater
+from . import takeover, updater
 from .icon import ICON_IDLE, ICON_RECORDING
 from .app import WhisperFlow
 from .backend import LocalBackend
@@ -3090,7 +3090,7 @@ Use 'whisper-flow stop' to exit daemon
         sys.exit(0)
 
     def _acquire_single_instance(self) -> bool:
-        """Refuse to start if another copy is already running.
+        """Be the only copy running: take over an older one, or give up.
 
         Two daemons means two hotkey listeners. On Linux the second copy
         cannot grab the keyboards the first already holds, so it sits in
@@ -3105,6 +3105,7 @@ Use 'whisper-flow stop' to exit daemon
         # starts inherits it.
         replacing = os.environ.pop(REPLACING_ENV, None)
         if acquire():
+            takeover.record(_lock_file())
             return True
         # Started by a restart (restart.REPLACING_ENV) to take over from a
         # daemon that was just told to stop: that one holds the instance
@@ -3113,17 +3114,27 @@ Use 'whisper-flow stop' to exit daemon
         # settings window reported, with no daemon left running at all.
         # So wait for it to go - only then is a daemon still there really
         # another copy.
-        if not replacing:
-            return False
-        log(f"[DAEMON] waiting for the daemon being replaced ({replacing}) "
-            f"to finish going")
-        trace_stage("waiting for the daemon being replaced")
-        deadline = time.monotonic() + REPLACE_WAIT_S
-        while time.monotonic() < deadline:
-            time.sleep(0.2)
-            if acquire():
+        if replacing:
+            log(f"[DAEMON] waiting for the daemon being replaced "
+                f"({replacing}) to finish going")
+            trace_stage("waiting for the daemon being replaced")
+            if self._wait_for_instance(acquire, REPLACE_WAIT_S):
                 return True
+        if takeover.take_over(_lock_file()):
+            trace_stage("replaced an older daemon")
+            return self._wait_for_instance(acquire, takeover.KILL_S)
         return False
+
+    def _wait_for_instance(self, acquire, seconds: float) -> bool:
+        """Try for the instance until the daemon holding it has gone."""
+        deadline = time.monotonic() + seconds
+        while True:
+            if acquire():
+                takeover.record(_lock_file())
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.2)
 
     def _acquire_windows_instance(self) -> bool:
         try:
@@ -3177,19 +3188,11 @@ Use 'whisper-flow stop' to exit daemon
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             fd.close()
-            log("[DAEMON] Another instance is already running; exiting")
             return False
         except OSError as e:
             log(f"[DAEMON] Could not lock instance: {e}")
             fd.close()
             return True
-        try:
-            fd.seek(0)
-            fd.truncate()
-            fd.write(str(os.getpid()))
-            fd.flush()
-        except OSError:
-            pass
         self._instance_lock = fd
         return True
 
@@ -3224,7 +3227,9 @@ Use 'whisper-flow stop' to exit daemon
         if not self._acquire_single_instance():
             log("[DAEMON] Another instance is already running; exiting")
             trace_stage("exit: another instance is already running")
-            self.notify("Whisper Flow is already running")
+            running = takeover.running_build(_lock_file())
+            self.notify(f"Whisper Flow {running or ''}".rstrip()
+                        + " is already running")
             return
 
         unsupported = self._check_platform_support()

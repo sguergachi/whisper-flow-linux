@@ -273,8 +273,13 @@ def main() -> int:
     # venv installer's world and are left alone.
     try:
         from whisper_flow.desktop_install import ensure_desktop_integration
+        from whisper_flow.paths import lock_file
+        from whisper_flow.takeover import outranked
 
-        ensure_desktop_integration()
+        # An old download opened beside a newer running one must not become
+        # the app menu's and autostart's copy.
+        if not outranked(lock_file()):
+            ensure_desktop_integration()
     except Exception:
         pass
     try:

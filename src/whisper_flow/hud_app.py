@@ -1153,7 +1153,7 @@ class HudWindow(Gtk.Window):
     # ------------------------------------------------------------- Windows
     def _win32_hwnd(self):
         """The window's HWND, via GDK first and EnumWindows as a fallback."""
-        for dll in ("libgtk-4-1.dll", "libgtk-4.so.1"):
+        for dll in ("gtk-4-1.dll", "libgtk-4.so.1"):
             try:
                 lib = ctypes.CDLL(dll)
                 get = lib.gdk_win32_surface_get_handle

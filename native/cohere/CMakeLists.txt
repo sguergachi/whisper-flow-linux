@@ -4,6 +4,9 @@ project(whisper_flow_cohere_worker LANGUAGES C CXX)
 # Cohere Transcribe runs in transcribe.cpp, not whisper.cpp. Its own worker,
 # because transcribe.cpp vendors a patched ggml that cannot share a binary
 # with the one whisper.cpp brings. Same pipe protocol as ../worker.cpp.
+# The C++ runtime inside the worker, so it needs no redistributable.
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(TRANSCRIBE_BUILD_SHARED OFF CACHE BOOL "" FORCE)
 set(TRANSCRIBE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -31,6 +34,3 @@ endif()
 add_executable(whisper-flow-cohere-worker worker.cpp)
 target_compile_features(whisper-flow-cohere-worker PRIVATE cxx_std_17)
 target_link_libraries(whisper-flow-cohere-worker PRIVATE transcribe)
-if(MINGW)
-    target_link_options(whisper-flow-cohere-worker PRIVATE -municode -static-libgcc -static-libstdc++)
-endif()

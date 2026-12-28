@@ -119,8 +119,8 @@ static int run(const std::vector<std::string> & args) {
         }
         cp.gpu_device = selected;
     }
-    // MinGW's upstream file initializer uses a narrow ifstream path. Open
-    // with Windows' Unicode API so non-ASCII user names work as well.
+    // The upstream file initializer takes a narrow path. Open with Windows'
+    // Unicode API so non-ASCII user names work as well.
 #ifdef _WIN32
     FILE * file = _wfopen(std::filesystem::u8path(args[1]).c_str(), L"rb");
 #else

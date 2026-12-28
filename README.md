@@ -380,7 +380,7 @@ in the release: hatchling, PyInstaller (≥6.0), pytest (pinned 9.2.0), ruff
 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) v1.9.6 (ggml) | Whisper and Parakeet speech engine, compiled into the resident worker | Source, pinned to commit `96ec4d9` |
 | [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) v0.6.0 | Cohere Transcribe engine, in its own worker | Source, pinned to commit `fcdf11c` |
 | whisper.cpp prebuilt `whisper-server` | The engine for the Whisper models | Release `b5907`, bundled and downloaded |
-| Vulkan loader, SPIRV-Headers, shaderc | GPU engine on Windows | MSYS2 packages |
+| Vulkan loader, SPIRV-Headers, shaderc | GPU engine on Windows | LunarG's Vulkan SDK |
 | Microsoft Visual C++ runtime | Runs the worker on Windows | Bundled app-locally |
 | CUDA toolkit, cmake | Building the GPU engine on Linux | Your system, only if you want it |
 
@@ -391,15 +391,15 @@ from a pipe and write text to one.
 
 | Library | Used for | Platform |
 |---|---|---|
-| GTK 4, libadwaita, PyGObject, pycairo | Settings window and the pill | Windows: MSYS2, bundled. Linux: your distro |
+| GTK 4, libadwaita, PyGObject, pycairo | Settings window and the pill | Windows: [gvsbuild](https://github.com/wingtk/gvsbuild), bundled. Linux: your distro |
 | gtk4-layer-shell | The pill on Wayland | Linux, your distro |
 | ydotool, xdotool, kdotool, wtype | Typing and focus on Wayland and X11 | Linux, your distro |
 | xclip, xsel, wl-clipboard | Clipboard | Linux, your distro |
 | PulseAudio or PipeWire (`parec`) | Capturing system audio, for echo cancellation | Linux, your distro |
 | Python 3.11+ | Runtime | Bundled in the AppImage and the Windows build |
 
-GTK is not pinned: Windows takes MSYS2's newest GTK 4 and libadwaita on every
-build, and the AppImage uses the host's.
+GTK is not pinned: Windows takes gvsbuild's newest GTK 4 and libadwaita on
+every build, and the AppImage uses the host's.
 
 ### Speech models
 
@@ -419,7 +419,7 @@ are LGPL. Read each project's own licence before relying on any of them.
 
 GitHub Actions builds from this repository on every push. It uses
 `actions/checkout`, `setup-python`, `upload-artifact`, `download-artifact`,
-`msys2/setup-msys2` and the Velopack `vpk` tool, referenced by version tag
+and the Velopack `vpk` tool, referenced by version tag
 rather than commit hash. `anthropics/claude-code-action` runs the review
 workflows and uses a repository secret. It never runs in the release build.
 

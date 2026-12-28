@@ -11,6 +11,7 @@ on:
       - "src/whisper_flow/*_win.py"
       - "tests/windows_display_check.py"
       - ".github/workflows/displays.yml"
+      - ".github/actions/**"
   workflow_dispatch:
   schedule:
     - cron: "47 5 * * *"
@@ -31,67 +32,13 @@ jobs:
         group: [sides, typing, unplug, docking, scales, laptop_side, laptop_above, laptop_undock, laptop_lid, large]
     steps:
       - uses: actions/checkout@v4
-      # The UI is GTK4, and PyGObject has no PyPI wheels for Windows: MSYS2's
-      # UCRT64 Python plus its GTK4 stack is the supported route.
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            mingw-w64-ucrt-x86_64-python
-            mingw-w64-ucrt-x86_64-python-pip
-            mingw-w64-ucrt-x86_64-gtk4
-            mingw-w64-ucrt-x86_64-libadwaita
-            mingw-w64-ucrt-x86_64-python-gobject
-            mingw-w64-ucrt-x86_64-adwaita-icon-theme
-            mingw-w64-ucrt-x86_64-portaudio
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-python-pydantic
-            mingw-w64-ucrt-x86_64-python-pydantic-core
-            mingw-w64-ucrt-x86_64-python-numpy
-            mingw-w64-ucrt-x86_64-python-pillow
-            mingw-w64-ucrt-x86_64-python-pywin32
+      # The UI is GTK4 and PyGObject has no PyPI wheels for Windows; gvsbuild
+      # builds them, with GTK, using MSVC.
+      - uses: ./.github/actions/windows-python
 
       - name: Install
-        shell: msys2 {0}
-        run: |
-          # MSYS2's Python is PEP 668 externally managed. A venv with system
-          # site packages keeps pacman's python-gobject visible inside it.
-          python -m venv --system-site-packages .venv
-          source .venv/bin/activate
-          python -m pip install --upgrade pip
-          # No pyaudio wheel for MSYS2 python, and its setup.py passes the
-          # MSVC-only /MT to any compiler on win32: patch that out and build
-          # against the portaudio above.
-          work=$(mktemp -d)
-          # Its win32 branch links portaudio only when VCPKG_PATH is set;
-          # the UCRT64 prefix plays that role (include + lib are both there).
-          export VCPKG_PATH="$(cygpath -w /ucrt64)"
-          pip download --no-deps --no-binary pyaudio "pyaudio>=0.2.14" -d "$work"
-          mkdir "$work/src"
-          tar -C "$work/src" --strip-components=1 -xf "$work"/[Pp]y[Aa]udio-*.tar.gz
-          sed -i "s|[\"']/MT[\"']||g" "$work/src/setup.py"
-          pip install "$work/src"
-          # MSYS2 dropped mingw-w64-ucrt-x86_64-python-webrtcvad from the
-          # repo (pacman: target not found). PyPI has no mingw wheel, and
-          # the same 2.0.10 sources are what that package built with gcc.
-          pip install "webrtcvad==2.0.10"
-          # velopack has no MSYS2 wheel and is lazily imported and fully
-          # mocked in tests. The dev extra's linters are Rust builds PyPI
-          # cannot serve here either; pytest is all it needs.
-          sed -i -e "/velopack/d" pyproject.toml
-          # pydantic-core 2.46+ has no cp314-mingw wheel on PyPI; pip would try
-          # to build it with maturin which doesn't support mingw_x86_64_ucrt_gnu
-          # for 3.14. Use the pacman-provided pydantic and pin pip to it.
-          pyd_ver=$(pacman -Q mingw-w64-ucrt-x86_64-python-pydantic | awk '{print $2}' | cut -d- -f1)
-          core_ver=$(pacman -Q mingw-w64-ucrt-x86_64-python-pydantic-core | awk '{print $2}' | cut -d- -f1)
-          printf "pydantic==%s\npydantic-core==%s\n" "$pyd_ver" "$core_ver" > /tmp/c.txt
-          # pytest is pinned to the version the dev extra pins, and for the
-          # same reason: this job installs it fresh from PyPI on every run, so
-          # "the newest pytest" is not a stable thing to test against. The
-          # extra itself cannot be installed here (its linters do not build
-          # under MSYS2), so the pin is repeated rather than inherited.
-          pip install -c /tmp/c.txt -e . "pytest==9.2.0"
+        shell: bash
+        run: pip install -e . "pytest==9.2.0"
 
       # Kept between runs: ten machines at once, and the vendor's site stops
       # answering some of them.
@@ -118,9 +65,8 @@ jobs:
           $global:LASTEXITCODE = 0
 
       - name: Plug, unplug, rescale and rearrange under the pill
-        shell: msys2 {0}
+        shell: bash
         run: |
-          source .venv/bin/activate
           mkdir -p shots
           export SHOTS="$(cygpath -w "$PWD/shots")" PYTHONIOENCODING=utf-8
           python -u tests/windows_display_check.py ${{ matrix.group }}

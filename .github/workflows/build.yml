@@ -59,7 +59,7 @@ jobs:
         # interpreter cannot see. It is also PEP 668 externally managed, so a
         # venv with system site packages is the way to keep apt's gi visible
         # while still installing this package - the same shape as the Windows
-        # job's MSYS2 venv.
+        # job's setup-python.
         run: |
           python3 -m venv --system-site-packages .venv
           .venv/bin/python -m pip install --upgrade pip
@@ -100,67 +100,16 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      # The UI is GTK4, and PyGObject has no PyPI wheels for Windows: MSYS2's
-      # UCRT64 Python plus its GTK4 stack is the supported route.
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            mingw-w64-ucrt-x86_64-python
-            mingw-w64-ucrt-x86_64-python-pip
-            mingw-w64-ucrt-x86_64-gtk4
-            mingw-w64-ucrt-x86_64-libadwaita
-            mingw-w64-ucrt-x86_64-python-gobject
-            mingw-w64-ucrt-x86_64-adwaita-icon-theme
-            mingw-w64-ucrt-x86_64-portaudio
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-python-pydantic
-            mingw-w64-ucrt-x86_64-python-pydantic-core
-            mingw-w64-ucrt-x86_64-python-numpy
-            mingw-w64-ucrt-x86_64-python-pillow
-            mingw-w64-ucrt-x86_64-python-pywin32
+      # The UI is GTK4 and PyGObject has no PyPI wheels for Windows; gvsbuild
+      # builds them, with GTK, using MSVC.
+      - uses: ./.github/actions/windows-python
 
       - name: Install
-        shell: msys2 {0}
-        run: |
-          # MSYS2's Python is PEP 668 externally managed. A venv with system
-          # site packages keeps pacman's python-gobject visible inside it.
-          python -m venv --system-site-packages .venv
-          source .venv/bin/activate
-          python -m pip install --upgrade pip
-          # No pyaudio wheel for MSYS2 python, and its setup.py passes the
-          # MSVC-only /MT to any compiler on win32: patch that out and build
-          # against the portaudio above.
-          work=$(mktemp -d)
-          # Its win32 branch links portaudio only when VCPKG_PATH is set;
-          # the UCRT64 prefix plays that role (include + lib are both there).
-          export VCPKG_PATH="$(cygpath -w /ucrt64)"
-          pip download --no-deps --no-binary pyaudio "pyaudio>=0.2.14" -d "$work"
-          mkdir "$work/src"
-          tar -C "$work/src" --strip-components=1 -xf "$work"/[Pp]y[Aa]udio-*.tar.gz
-          sed -i "s|[\"']/MT[\"']||g" "$work/src/setup.py"
-          pip install "$work/src"
-          # MSYS2 dropped mingw-w64-ucrt-x86_64-python-webrtcvad from the
-          # repo (pacman: target not found). PyPI has no mingw wheel, and
-          # the same 2.0.10 sources are what that package built with gcc.
-          pip install "webrtcvad==2.0.10"
-          # velopack has no MSYS2 wheel and is lazily imported and fully
-          # mocked in tests. The dev extra's linters are Rust builds PyPI
-          # cannot serve here either; pytest is all it needs.
-          sed -i -e "/velopack/d" pyproject.toml
-          # pydantic-core 2.46+ has no cp314-mingw wheel on PyPI; pip would try
-          # to build it with maturin which doesn't support mingw_x86_64_ucrt_gnu
-          # for 3.14. Use the pacman-provided pydantic and pin pip to it.
-          pyd_ver=$(pacman -Q mingw-w64-ucrt-x86_64-python-pydantic | awk '{print $2}' | cut -d- -f1)
-          core_ver=$(pacman -Q mingw-w64-ucrt-x86_64-python-pydantic-core | awk '{print $2}' | cut -d- -f1)
-          printf "pydantic==%s\npydantic-core==%s\n" "$pyd_ver" "$core_ver" > /tmp/c.txt
-          # pytest is pinned to the version the dev extra pins, and for the
-          # same reason: this job installs it fresh from PyPI on every run, so
-          # "the newest pytest" is not a stable thing to test against. The
-          # extra itself cannot be installed here (its linters do not build
-          # under MSYS2), so the pin is repeated rather than inherited.
-          pip install -c /tmp/c.txt -e . "pytest==9.2.0"
+        shell: bash
+        # pytest is pinned to the version the dev extra pins, and for the
+        # same reason: this job installs it fresh from PyPI on every run, so
+        # "the newest pytest" is not a stable thing to test against.
+        run: pip install -e . "pytest==9.2.0"
 
       - name: Test
         # The whole suite, plus test_windows_native.py, which only does
@@ -168,19 +117,16 @@ jobs:
         # is the only job that proves the clipboard, the key-state polling
         # and the overlay actually work against the real API - the gap that
         # let a broken clipboard ship.
-        shell: msys2 {0}
-        run: |
-          source .venv/bin/activate
-          pytest -q -p no:cacheprovider
+        shell: bash
+        run: pytest -q -p no:cacheprovider
 
       - name: Confirm the Windows-only tests really ran
         # skipif on the wrong condition would make this job silently vacuous.
         # The count is parsed rather than pattern-matched: "0 tests collected"
         # is a substring of "10 tests collected", which failed this step on a
         # run where all ten had in fact passed.
-        shell: msys2 {0}
+        shell: bash
         run: |
-          source .venv/bin/activate
           out=$(pytest tests/test_windows_native.py -q -p no:cacheprovider --collect-only 2>&1)
           echo "$out"
           collected=$(echo "$out" | grep -oE '[0-9]+ tests? collected' | grep -oE '^[0-9]+' || true)
@@ -441,96 +387,30 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      # GTK4 UI in the frozen build means MSYS2's Python and GTK stack, and
-      # the spec collects the runtime from this prefix (GTK_PREFIX).
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            mingw-w64-ucrt-x86_64-python
-            mingw-w64-ucrt-x86_64-python-pip
-            mingw-w64-ucrt-x86_64-gtk4
-            mingw-w64-ucrt-x86_64-libadwaita
-            mingw-w64-ucrt-x86_64-python-gobject
-            mingw-w64-ucrt-x86_64-adwaita-icon-theme
-            mingw-w64-ucrt-x86_64-portaudio
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-python-pydantic
-            mingw-w64-ucrt-x86_64-python-pydantic-core
-            mingw-w64-ucrt-x86_64-python-numpy
-            mingw-w64-ucrt-x86_64-python-pillow
-            mingw-w64-ucrt-x86_64-python-pywin32
-            mingw-w64-ucrt-x86_64-rust
-            mingw-w64-ucrt-x86_64-pyinstaller
+      # The UI is GTK4 and PyGObject has no PyPI wheels for Windows; gvsbuild
+      # builds them, with GTK, using MSVC.
+      - uses: ./.github/actions/windows-python
 
       - name: Install
-        shell: msys2 {0}
-        run: |
-          # MSYS2's Python is PEP 668 externally managed. A venv with system
-          # site packages keeps pacman's python-gobject visible inside it.
-          python -m venv --system-site-packages .venv
-          source .venv/bin/activate
-          python -m pip install --upgrade pip
-          # pipwin-free: PyAudio publishes Windows wheels from 0.2.14.
-          # No pyaudio wheel for MSYS2 python, and its setup.py passes the
-          # MSVC-only /MT to any compiler on win32: patch that out and build
-          # against the portaudio above.
-          work=$(mktemp -d)
-          # Its win32 branch links portaudio only when VCPKG_PATH is set;
-          # the UCRT64 prefix plays that role (include + lib are both there).
-          export VCPKG_PATH="$(cygpath -w /ucrt64)"
-          # jiter is a Rust build whose link looks for libpython3.14.dll.a.
-          export RUSTFLAGS="-L native=$(cygpath -w /ucrt64)/lib"
-          pip download --no-deps --no-binary pyaudio "pyaudio>=0.2.14" -d "$work"
-          mkdir "$work/src"
-          tar -C "$work/src" --strip-components=1 -xf "$work"/[Pp]y[Aa]udio-*.tar.gz
-          sed -i "s|[\"']/MT[\"']||g" "$work/src/setup.py"
-          pip install "$work/src"
-          # MSYS2 dropped mingw-w64-ucrt-x86_64-python-webrtcvad from the
-          # repo (pacman: target not found). PyPI has no mingw wheel, and
-          # the same 2.0.10 sources are what that package built with gcc.
-          pip install "webrtcvad==2.0.10"
-          sed -i "/velopack/d" pyproject.toml
-          pyd_ver=$(pacman -Q mingw-w64-ucrt-x86_64-python-pydantic | awk '{print $2}' | cut -d- -f1)
-          core_ver=$(pacman -Q mingw-w64-ucrt-x86_64-python-pydantic-core | awk '{print $2}' | cut -d- -f1)
-          printf "pydantic==%s\npydantic-core==%s\n" "$pyd_ver" "$core_ver" > /tmp/c.txt
-          pip install -c /tmp/c.txt -e .
-          # velopack ships a stable-ABI extension: the win_amd64 wheel loads
-          # on MSYS2's CPython too; only pip's tag check disagrees.
-          vpdir=$(mktemp -d)
-          pip download --only-binary :all: --platform win_amd64 \
-              --python-version 312 --no-deps velopack -d "$vpdir"
-          python -c "import glob,site,sys,zipfile; w=glob.glob(sys.argv[1]+'/*.whl')[0]; zipfile.ZipFile(w).extractall(site.getsitepackages()[0]); print('velopack from', w)" "$vpdir"
+        shell: bash
+        run: pip install -e . pyinstaller
 
       - name: Confirm the package imports without the Linux modules
         # The whole point of the platform split. If this fails, the frozen
         # build would fail the same way on a user's machine.
-        shell: msys2 {0}
+        shell: bash
         run: |
-          source .venv/bin/activate
           python -c "import whisper_flow.system_win, whisper_flow.hotkey_win; print('windows modules OK')"
           python -c "import whisper_flow.hud_app, whisper_flow.blur_win; print('hud + blur OK')"
           python -c "import whisper_flow.blur_win as b; print('runner build', b.windows_build(), 'supported', b.is_supported())"
           python -c "from whisper_flow.daemon import WhisperFlowDaemon; print('daemon imports OK')"
 
       - name: Build
-        shell: msys2 {0}
+        shell: bash
         working-directory: packaging/windows
-        # UCRT64's Python is a native Windows build: it wants the prefix in
-        # Windows form (C:\msys64\ucrt64), not the MSYS form (/ucrt64).
-        #
-        # `python -m PyInstaller`, not the `pyinstaller` on PATH. PyInstaller
-        # comes from pacman, so that script is /ucrt64/bin/pyinstaller.exe and
-        # its shebang runs the *system* interpreter - which cannot see the
-        # editable whisper_flow in .venv, and would analyse a spec whose every
-        # hiddenimport is missing. The module form runs under the activated
-        # venv, which sees both it (via --system-site-packages) and us.
         run: |
-          source "$GITHUB_WORKSPACE/.venv/bin/activate"
           python -c "import PyInstaller; print('PyInstaller', PyInstaller.__version__)"
-          GTK_PREFIX="$(cygpath -w /ucrt64)" \
-            python -m PyInstaller --noconfirm --clean whisper-flow.spec
+          python -m PyInstaller --noconfirm --clean whisper-flow.spec
 
       - name: Prove the frozen app can open a GTK window
         # The build being green says nothing about the bundled GTK runtime:
@@ -672,20 +552,31 @@ jobs:
           "{0:N0}MB bundled" -f ((Get-ChildItem $dist -Recurse |
             Measure-Object Length -Sum).Sum / 1MB) | Write-Host
 
+      # LunarG's SDK has the headers, glslc and SPIRV-Headers; the loader the
+      # app ships comes from their runtime package.
       - name: Name the toolchain the speech workers are built with
         id: toolchain
-        shell: msys2 {0}
+        shell: pwsh
         run: |
-          set -euo pipefail
-          pacman -S --noconfirm --needed \
-            mingw-w64-ucrt-x86_64-cmake \
-            mingw-w64-ucrt-x86_64-ninja \
-            mingw-w64-ucrt-x86_64-vulkan-headers \
-            mingw-w64-ucrt-x86_64-vulkan-loader \
-            mingw-w64-ucrt-x86_64-shaderc \
-            mingw-w64-ucrt-x86_64-spirv-headers
-          pacman -Q | grep -E 'ucrt-x86_64-(gcc|crt|headers|binutils|winpthreads|cmake|vulkan|shaderc|spirv|glslang)' |
-            sha256sum | cut -c1-16 | sed 's/^/id=/' >> "$(cygpath -u "$GITHUB_OUTPUT")"
+          $ErrorActionPreference = "Stop"
+          $vulkan = (Invoke-RestMethod https://vulkan.lunarg.com/sdk/latest/windows.txt `
+                     -MaximumRetryCount 5 -RetryIntervalSec 10).Trim()
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -property installationVersion
+          "vulkan=$vulkan" >> $env:GITHUB_OUTPUT
+          "id=msvc$vs-vulkan$vulkan" >> $env:GITHUB_OUTPUT
+
+      - name: Fetch the Vulkan loader
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $retry = @{ MaximumRetryCount = 5; RetryIntervalSec = 10 }
+          $version = "${{ steps.toolchain.outputs.vulkan }}"
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$version/windows/vulkan-runtime-components.zip" `
+            -OutFile vulkan-rt.zip @retry
+          Expand-Archive vulkan-rt.zip -DestinationPath vulkan-rt
+          Invoke-WebRequest https://raw.githubusercontent.com/KhronosGroup/Vulkan-Loader/main/LICENSE.txt `
+            -OutFile vulkan-rt/LICENSE.txt @retry
 
       - name: Reuse the speech workers when nothing they are made of changed
         # Compiling them is most of this job, and they change a few times a
@@ -695,7 +586,7 @@ jobs:
         id: workers
         uses: actions/cache@v4
         with:
-          key: workers-1-windows-${{ steps.toolchain.outputs.id }}-${{ hashFiles('native/CMakeLists.txt', 'native/worker.cpp', 'native/cohere/**') }}
+          key: workers-2-windows-${{ steps.toolchain.outputs.id }}-${{ hashFiles('native/CMakeLists.txt', 'native/worker.cpp', 'native/cohere/**') }}
           path: |
             native-build/whisper-flow-worker.exe
             native-build/_deps/whisper-src/samples/jfk.wav
@@ -704,54 +595,54 @@ jobs:
             cohere-build/_deps/transcribe-src/LICENSE
             cohere-build/_deps/transcribe-src/THIRD-PARTY-LICENSES.md
 
-      - name: Build the resident Vulkan speech worker
-        shell: msys2 {0}
+      - name: Install the Vulkan SDK
+        if: steps.workers.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ steps.toolchain.outputs.vulkan }}"
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$version/windows/vulkan_sdk.exe" `
+            -OutFile vulkan-sdk.exe -MaximumRetryCount 5 -RetryIntervalSec 10
+          $p = Start-Process ./vulkan-sdk.exe -Wait -PassThru -ArgumentList `
+            "--root C:\VulkanSDK --accept-licenses --default-answer --confirm-command install"
+          if ($p.ExitCode -ne 0) { throw "the Vulkan SDK installer exited $($p.ExitCode)" }
+          "VULKAN_SDK=C:\VulkanSDK" >> $env:GITHUB_ENV
+          "C:\VulkanSDK\Bin" >> $env:GITHUB_PATH
+
+      # The second is Cohere Transcribe 2, which runs in transcribe.cpp: its
+      # patched ggml cannot share a binary with whisper.cpp's.
+      - name: Build the resident Vulkan speech workers
+        if: steps.workers.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -property installationPath
+          & "$vs/Common7/Tools/Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          cmake -S native -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$env:VULKAN_SDK"
+          cmake --build native-build --target whisper-flow-worker -j 4
+          cmake -S native/cohere -B cohere-build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$env:VULKAN_SDK"
+          cmake --build cohere-build --target whisper-flow-cohere-worker -j 4
+
+      - name: Put the speech workers in the app
+        shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ steps.workers.outputs.cache-hit }}" != true ]; then
-            cmake -S native -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release
-            cmake --build native-build --target whisper-flow-worker -j 4
-          fi
           target=packaging/windows/dist/whisper-flow/worker
           mkdir -p "$target"
           cp native-build/whisper-flow-worker.exe "$target/"
           cp native-build/_deps/whisper-src/samples/jfk.wav "$target/reference.wav"
           cp native-build/_deps/whisper-src/LICENSE "$target/whisper.cpp-LICENSE.txt"
-          cp /ucrt64/share/licenses/vulkan-loader/LICENSE* "$target/"
-          # Copy imports from the build prefix by name. ldd can resolve
-          # vulkan-1.dll to the runner's System32 driver installation and
-          # silently omit it from an app-local package.
-          objdump -p native-build/whisper-flow-worker.exe |
-            awk '/DLL Name:/ {print $3}' > native-build/dependencies.txt
-          while IFS= read -r dll; do
-            if [[ -f "/ucrt64/bin/$dll" ]]; then cp "/ucrt64/bin/$dll" "$target/"; fi
-          done < native-build/dependencies.txt
-          test -s "$target/vulkan-1.dll"
-          test -s "$target/libwinpthread-1.dll"
-          "$target/whisper-flow-worker.exe" --help
-
-      - name: Build the Cohere Vulkan speech worker
-        # Cohere Transcribe 2 runs in transcribe.cpp, whose patched ggml cannot
-        # share a binary with whisper.cpp's: its own worker, same protocol,
-        # same app-local DLLs as the one above.
-        shell: msys2 {0}
-        run: |
-          set -euo pipefail
-          if [ "${{ steps.workers.outputs.cache-hit }}" != true ]; then
-            cmake -S native/cohere -B cohere-build -G Ninja -DCMAKE_BUILD_TYPE=Release
-            cmake --build cohere-build --target whisper-flow-cohere-worker -j 4
-          fi
-          target=packaging/windows/dist/whisper-flow/worker
           cp cohere-build/whisper-flow-cohere-worker.exe "$target/"
           cp cohere-build/_deps/transcribe-src/LICENSE "$target/transcribe.cpp-LICENSE.txt"
           cp cohere-build/_deps/transcribe-src/THIRD-PARTY-LICENSES.md \
             "$target/transcribe.cpp-THIRD-PARTY-LICENSES.md"
-          objdump -p cohere-build/whisper-flow-cohere-worker.exe |
-            awk '/DLL Name:/ {print $3}' > cohere-build/dependencies.txt
-          cat cohere-build/dependencies.txt
-          while IFS= read -r dll; do
-            if [[ -f "/ucrt64/bin/$dll" ]]; then cp "/ucrt64/bin/$dll" "$target/"; fi
-          done < cohere-build/dependencies.txt
+          # By path: a lookup would find the runner's System32 copy and leave
+          # the package without one.
+          cp "$(find vulkan-rt -path '*x64/vulkan-1.dll' | head -1)" "$target/"
+          cp vulkan-rt/LICENSE.txt "$target/vulkan-loader-LICENSE.txt"
+          "$target/whisper-flow-worker.exe" --help
           "$target/whisper-flow-cohere-worker.exe" --help
 
       - name: Bundle the app-local Visual C++ runtime
@@ -773,9 +664,8 @@ jobs:
           }
 
       - name: Verify resident inference with the bundled model
-        shell: msys2 {0}
+        shell: bash
         run: |
-          source .venv/bin/activate
           python native/smoke.py \
             packaging/windows/dist/whisper-flow/worker/whisper-flow-worker.exe \
             packaging/windows/dist/whisper-flow/models/ggml-base.en-q8_0.bin \
@@ -854,7 +744,7 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zip = [System.IO.Compression.ZipFile]::OpenRead("$PWD/installer-out/WhisperFlow-win-Portable.zip")
           try {
-            foreach ($file in @('worker/whisper-flow-worker.exe', 'worker/whisper-flow-cohere-worker.exe', 'worker/reference.wav', 'worker/vulkan-1.dll', 'worker/libwinpthread-1.dll', 'native-runtime/vcruntime140_1.dll')) {
+            foreach ($file in @('worker/whisper-flow-worker.exe', 'worker/whisper-flow-cohere-worker.exe', 'worker/reference.wav', 'worker/vulkan-1.dll', 'native-runtime/vcruntime140_1.dll')) {
               if (-not ($zip.Entries | Where-Object { $_.FullName.EndsWith("/$file") -and $_.Length -gt 0 })) {
                 throw "Published portable package is missing $file"
               }

@@ -77,7 +77,7 @@ def test_resident_requests_reuse_process_and_forward_decode_options(tmp_path, au
         first = worker.transcribe(audio, config, prompt="Echo", temperature=0.4)
         decoder_pid, result = first.split(":", 1)
         assert result == "1:en:Echo:5:3"
-        # MSYS2's venv Python executable launches the real interpreter, so
+        # A Windows venv's Python executable launches the real interpreter, so
         # its Popen PID can differ from os.getpid() inside the test child.
         assert worker.transcribe(audio, config) == f"{decoder_pid}:2:en::5:3"
         assert worker.process.pid == pid

@@ -373,7 +373,7 @@ def set_window_icon(hwnd: int, path: str) -> bool:
 
 def surface_handle(surface_pointer: int) -> int | None:
     """The HWND behind a GdkSurface, given the surface's GObject address."""
-    for name in ("libgtk-4-1.dll", "libgtk-4.so.1"):
+    for name in ("gtk-4-1.dll", "libgtk-4.so.1"):
         try:
             lib = ctypes.CDLL(name)
             get = lib.gdk_win32_surface_get_handle

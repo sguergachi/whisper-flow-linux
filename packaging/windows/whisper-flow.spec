@@ -7,23 +7,21 @@
 #
 # The UI is GTK4 everywhere, so the GTK runtime has to ship too: typelibs,
 # schemas, icons and pixbuf loaders, none of which PyInstaller can find on
-# its own. They come from an MSYS2 UCRT64 prefix (CI installs it; GTK_PREFIX
-# overrides the default location).
+# its own. They come from gvsbuild's MSVC build of GTK (CI unpacks it to C:\gtk;
+# GTK_PREFIX overrides that).
 #
 # The genuinely Linux-only modules must not be pulled in: evdev and pynput
 # have no Windows wheels, and a hidden import would force exactly that.
 
 import glob
 import os
-import shutil
 import sys
-import tempfile
 
 from PyInstaller.utils.hooks import collect_submodules
 
 block_cipher = None
 
-GTK_PREFIX = os.environ.get("GTK_PREFIX", r"C:\msys64\ucrt64")
+GTK_PREFIX = os.environ.get("GTK_PREFIX", r"C:\gtk")
 
 EXCLUDES = ["evdev", "pynput"]
 
@@ -48,8 +46,8 @@ def gtk_runtime():
         # Building without the runtime produces a binary whose windows all
         # fail at once; say so loudly rather than shipping that.
         raise SystemExit(
-            f"GTK_PREFIX {GTK_PREFIX!r} does not exist - install MSYS2 with "
-            f"mingw-w64-ucrt-x86_64-gtk4 and libadwaita, or set GTK_PREFIX.")
+            f"GTK_PREFIX {GTK_PREFIX!r} does not exist - unpack gvsbuild's "
+            f"GTK4 release there, or set GTK_PREFIX.")
 
     datas = []
 
@@ -136,9 +134,9 @@ def gtk_runtime():
     # Roots of the DLL closure. _dll_closure skips anything that is not
     # there, so a root that gets renamed upstream drops its whole subtree in
     # silence and the build stays green - check them here instead.
-    roots = ["libgtk-4-1.dll", "libadwaita-1-0.dll", "libgobject-2.0-0.dll",
-             "libglib-2.0-0.dll", "libgio-2.0-0.dll", "libcairo-2.dll",
-             "libcairo-gobject-2.dll"]
+    roots = ["gtk-4-1.dll", "adwaita-1-0.dll", "gobject-2.0-0.dll",
+             "glib-2.0-0.dll", "gio-2.0-0.dll", "cairo-2.dll",
+             "cairo-gobject-2.dll"]
     missing = [name for name in roots
                if not os.path.exists(os.path.join(GTK_PREFIX, "bin", name))]
     if missing:
@@ -147,10 +145,10 @@ def gtk_runtime():
 
     # girepository was folded into GLib in 2.80 and versioned with it, so a
     # prefix carries one name or the other depending on its age. Pinning
-    # either one breaks on an MSYS2 update; accepting neither is how `import
+    # either one breaks on a GTK update; accepting neither is how `import
     # gi` starts failing on the user's machine.
     girepository = [
-        name for name in ("libgirepository-2.0-0.dll", "libgirepository-1.0-1.dll")
+        name for name in ("girepository-2.0-0.dll", "girepository-1.0-1.dll")
         if os.path.exists(os.path.join(GTK_PREFIX, "bin", name))]
     if not girepository:
         raise SystemExit(f"no libgirepository in {GTK_PREFIX}\\bin")
@@ -162,7 +160,7 @@ def gtk_runtime():
 
 
 def _dll_closure(roots):
-    """Every MSYS2 DLL the given DLLs import, recursively.
+    """Every GTK DLL the given DLLs import, recursively.
 
     Only DLLs that live in the prefix are followed; system DLLs (kernel32
     and friends) resolve on the user's machine as they do everywhere else.
@@ -196,37 +194,18 @@ def _abi3_forwarder() -> str:
 
     velopack.pyd is a cp37-abi3 wheel and its import table names python3.dll.
     No PyPI wheel carries the forwarder, and PyInstaller only collects the
-    interpreter - libpython3.14.dll here - so the frozen app had nothing that
-    answers to python3.dll: the lazy `import velopack` in
-    updater.available() died with "DLL load failed while importing velopack:
-    The specified module could not be found" and every update feature on
-    Windows was silently off (a 0.4.349 log is how this was found).
-
-    MSYS2 ships the forwarder under its own lib prefix as libpython3.dll; it
-    forwards every stable-ABI symbol to libpython3.14.dll, the interpreter
-    already in the bundle, so it is copied to a temporary file named what
-    the extension actually asks for.
+    interpreter's own DLL, so the frozen app had nothing that answers to
+    python3.dll: the lazy `import velopack` in updater.available() died with
+    "DLL load failed while importing velopack: The specified module could not
+    be found" and every update feature on Windows was silently off (a 0.4.349
+    log is how this was found).
     """
-    candidates = [
-        os.path.join(GTK_PREFIX, "bin", "python3.dll"),       # python.org
-        os.path.join(sys.base_prefix, "bin", "python3.dll"),
-        os.path.join(sys.base_prefix, "python3.dll"),
-        os.path.join(sys.prefix, "python3.dll"),
-        os.path.join(GTK_PREFIX, "bin", "libpython3.dll"),    # MSYS2 UCRT64
-        os.path.join(sys.base_prefix, "bin", "libpython3.dll"),
-    ]
-    found = next((path for path in candidates if os.path.exists(path)), None)
-    if not found:
+    found = os.path.join(sys.base_prefix, "python3.dll")
+    if not os.path.exists(found):
         raise SystemExit(
-            "python3.dll (or MSYS2's libpython3.dll) not found - abi3 "
-            "extensions such as velopack cannot load in the frozen app "
-            f"without it. Looked in: {candidates}")
-    if os.path.basename(found).lower() == "python3.dll":
-        return found
-    renamed = os.path.join(tempfile.mkdtemp(prefix="abi3-forwarder-"),
-                           "python3.dll")
-    shutil.copyfile(found, renamed)
-    return renamed
+            f"{found} not found - abi3 extensions such as velopack cannot "
+            "load in the frozen app without it")
+    return found
 
 
 def _cairo_bridge() -> str:
@@ -252,7 +231,7 @@ def _cairo_bridge() -> str:
         found = False       # no gi at all, which the typelib checks also catch
     if not found:
         raise SystemExit(
-            f"{name} is missing - is python-gobject built against pycairo? "
+            f"{name} is missing - is PyGObject built against pycairo? "
             f"Without it the overlay draws nothing.")
     return name
 

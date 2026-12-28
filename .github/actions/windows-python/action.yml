@@ -1,0 +1,46 @@
+name: Windows Python with GTK
+description: >-
+  python.org's Python, gvsbuild's MSVC build of GTK 4 and libadwaita, and the
+  packages that have no wheel without them.
+
+runs:
+  using: composite
+  steps:
+    # The newest release, deliberately: GTK is not pinned (see CLAUDE.md).
+    # Its PyGObject wheel is built for one Python, so that decides ours.
+    - name: Fetch GTK
+      id: gtk
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        gh release download -R wingtk/gvsbuild \
+          -p 'GTK4_Gvsbuild_*_x64.zip' -O "$RUNNER_TEMP/gtk.zip"
+        7z x -bso0 -bsp0 -o'C:\gtk' "$RUNNER_TEMP/gtk.zip"
+        wheel=$(basename /c/gtk/wheels/pygobject-*.whl)
+        [[ "$wheel" =~ -cp3([0-9]+)- ]]
+        echo "python=3.${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+        {
+          echo 'GTK_PREFIX=C:\gtk'
+          echo 'PYGI_DLL_PATH=C:\gtk\bin'
+          echo 'GI_TYPELIB_PATH=C:\gtk\lib\girepository-1.0'
+          echo 'XDG_DATA_DIRS=C:\gtk\share'
+        } >> "$GITHUB_ENV"
+        echo 'C:\gtk\bin' >> "$GITHUB_PATH"
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ steps.gtk.outputs.python }}
+
+    # PyAudio has no wheel for every new Python; built from source it links
+    # PortAudio statically, from vcpkg.
+    - name: Install PyGObject, pycairo and PyAudio
+      shell: bash
+      run: |
+        set -euo pipefail
+        "$VCPKG_INSTALLATION_ROOT/vcpkg" install portaudio:x64-windows-static
+        export VCPKG_PATH="$VCPKG_INSTALLATION_ROOT\\installed\\x64-windows-static"
+        python -m pip install --upgrade pip
+        python -m pip install /c/gtk/wheels/pygobject-*.whl /c/gtk/wheels/pycairo-*.whl
+        python -m pip install "pyaudio>=0.2.14"

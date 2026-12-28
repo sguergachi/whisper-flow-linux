@@ -20,8 +20,8 @@ Before handing work back:
 Anything the app draws follows `DESIGN.md`. Read it before changing the
 settings window, a toast, a dialog or the pill.
 
-GTK is deliberately unpinned: the Windows build takes MSYS2's newest GTK 4
-and libadwaita on every run, and the Linux AppImage uses the host's. Keep it
+GTK is deliberately unpinned: the Windows build takes gvsbuild's newest GTK 4
+and libadwaita release on every run (and the Python its wheels are built for), and the Linux AppImage uses the host's. Keep it
 that way. When a new GTK breaks something, fix the app, not the version.
 
 ## Tests
@@ -53,8 +53,8 @@ Windows-native tests.
 
 CI installs its test tools fresh on every run, so the versions in
 `pyproject.toml` (`pytest==9.2.0`, `ruff==0.16.4`) are the contract, and the
-Windows job repeats the pytest pin in `build.yml` because it cannot install
-the dev extra. Bump a pin deliberately, in a change that runs both CI jobs and
+Windows job repeats the pytest pin in `build.yml` because it installs no
+linters. Bump a pin deliberately, in a change that runs both CI jobs and
 fixes whatever the new version breaks. pytest 9.2 changed how `monkeypatch`
 restores an attribute, a suite that had passed the day before went red on a
 push that touched none of those tests, and master stayed red for a month.

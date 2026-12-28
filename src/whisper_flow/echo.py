@@ -44,8 +44,8 @@ Five parts:
 Behind Windows' own canceller as well (audio.py): Windows saying it cancels
 is not Windows cancelling.
 
-Pure numpy, like the rest of the audio path: the Windows build runs on
-MSYS2's Python, where a compiled echo canceller would have no wheel.
+Pure numpy, like the rest of the audio path: the Windows build takes each
+new Python early, where a compiled echo canceller would have no wheel.
 """
 
 from __future__ import annotations

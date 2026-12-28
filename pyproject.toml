@@ -49,8 +49,8 @@ dev = [
     # delattr), which turned a green suite red on a push that touched none
     # of the tests involved. A bump belongs in its own change, where both CI
     # jobs run and any test it breaks is that change's to fix.
-    # The Windows job cannot install this extra (its linters do not build
-    # under MSYS2) and pins pytest to the same version in build.yml.
+    # The Windows job installs no linters and pins pytest to the same
+    # version in build.yml.
     "pytest==9.2.0",
     "black>=23.0.0",
     "isort>=5.12.0",

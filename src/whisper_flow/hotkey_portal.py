@@ -27,6 +27,8 @@ import queue
 import threading
 import time
 
+from .logging import log as app_log
+
 _log = logging.getLogger(__name__)
 
 PORTAL_BUS = "org.freedesktop.portal.Desktop"
@@ -39,6 +41,14 @@ SESSION_IFACE = "org.freedesktop.portal.Session"
 DBUS_BUS = "org.freedesktop.DBus"
 DBUS_PATH = "/org/freedesktop/DBus"
 DBUS_IFACE = "org.freedesktop.DBus"
+KGLOBALACCEL_BUS = "org.kde.kglobalaccel"
+KGLOBALACCEL_PATH = "/kglobalaccel"
+KGLOBALACCEL_IFACE = "org.kde.KGlobalAccel"
+# KGlobalAccelD::SetShortcutFlag: NoAutoloading and SetPresent.
+# NoAutoloading is what makes the stored active chord replace KDE's cached
+# "none"; SetPresent marks the action active so its keys are grabbed.
+KGLOBALACCEL_NO_AUTOLOADING = 4
+KGLOBALACCEL_SET_PRESENT = 2
 
 RESPONSE_SUCCESS = 0
 RESPONSE_CANCELLED = 1
@@ -140,6 +150,71 @@ def config_to_trigger(hotkey: str) -> str | None:
     return "+".join(xkb_mods + [key])
 
 
+# Qt key codes and modifier bits used by KDE's KGlobalAccel D-Bus API. The
+# portal parses the shortcut-spec trigger into a QKeySequence before handing
+# it to KGlobalAccel; these tables let the repair path build the same integer
+# when the portal reports that the action has no active trigger.
+_QT_MOD_BITS = {
+    "SHIFT": 0x02000000,
+    "CTRL": 0x04000000,
+    "ALT": 0x08000000,
+    "LOGO": 0x10000000,
+}
+_QT_KEY_CODES = {
+    "Control_L": 0x01000021, "Control_R": 0x01000021,
+    "Alt_L": 0x01000023, "Alt_R": 0x01000023,
+    "Shift_L": 0x01000020, "Shift_R": 0x01000020,
+    "Super_L": 0x01000022, "Super_R": 0x01000022,
+    "space": 0x20,
+    "Return": 0x01000004,
+    "Tab": 0x01000001,
+    "Escape": 0x01000000,
+    "BackSpace": 0x01000003,
+    "Delete": 0x01000007,
+    "Insert": 0x01000006,
+    "Home": 0x01000010,
+    "End": 0x01000011,
+    "Page_Up": 0x01000016,
+    "Page_Down": 0x01000017,
+    "Up": 0x01000013,
+    "Down": 0x01000015,
+    "Left": 0x01000012,
+    "Right": 0x01000014,
+}
+
+
+def trigger_to_qt_key(trigger: str | None) -> int | None:
+    """Convert a shortcuts-spec trigger into KDE's Qt key sequence integer.
+
+    Only used to repair a shortcut KDE's portal reported as unbound. Returns
+    None for an empty or unrecognised trigger.
+    """
+    if not trigger:
+        return None
+    parts = trigger.split("+")
+    if not all(parts):
+        return None
+    mods = 0
+    for part in parts[:-1]:
+        bit = _QT_MOD_BITS.get(part.upper())
+        if bit is None:
+            return None
+        mods |= bit
+    key = parts[-1]
+    code = _QT_KEY_CODES.get(key)
+    if code is None:
+        if len(key) == 1 and (key.isalnum() or key == "_"):
+            code = ord(key.upper() if key.isalpha() else key)
+        elif key[:1].upper() == "F" and key[1:].isdigit():
+            number = int(key[1:])
+            if not 1 <= number <= 24:
+                return None
+            code = 0x01000030 + number - 1
+        else:
+            return None
+    return mods | code
+
+
 # ---------------------------------------------------------------------------
 # bind plan (pure, no D-Bus)
 
@@ -170,23 +245,14 @@ class PortalBindPlan:
             raise PortalBindError("portal CreateSession returned no session")
         return session_handle
 
-    def bind_response_ok(self, response: int, results: dict) -> dict[str, str]:
-        """Validate a BindShortcuts response.
+    def bind_response_reported(self, response: int, results: dict) -> dict[str, str]:
+        """Validate a BindShortcuts response and return its raw triggers.
 
-        Returns shortcut id -> trigger description. A shortcut the portal
-        did not mention at all fails the whole bind, so the manager falls
-        back to one uniform backend instead of a mix where some hotkeys
-        stream and others buffer.
-
-        An empty ``trigger_description`` is not a failure. KDE registers the
-        shortcut with KGlobalAccel and still reports it empty: its portal
-        calls ``setShortcut`` and serialises the reply before the action's
-        key list is populated. Treating that as "unbound" made every KDE
-        session fall back to the evdev observer - which sees nothing at all
-        when the keyboard is absent (remote desktop, unplugged USB, a
-        Bluetooth drop), so the hotkey died for good. The requested trigger
-        is the best label available, and the bind itself is proven by the
-        portal having returned the shortcut at all.
+        Every requested id must be answered; its trigger description may
+        still be empty, which per the portal spec means the shortcut has no
+        active chord. The listener tries to repair that on KDE and otherwise
+        rejects the bind, so a shortcut that never fires is never mistaken
+        for a working portal backend.
         """
         if response != RESPONSE_SUCCESS:
             raise PortalBindError(
@@ -200,14 +266,25 @@ class PortalBindPlan:
         if missing:
             raise PortalBindError(
                 "portal left shortcuts unbound: " + ", ".join(missing))
-        bound = {}
-        for shortcut_id, preferred, _description in self.bindings:
-            trigger = reported[shortcut_id] or preferred
-            if not trigger:
-                raise PortalBindError(
-                    "portal left shortcuts unbound: " + shortcut_id)
-            bound[shortcut_id] = trigger
-        return bound
+        return {sid: reported[sid] for sid, _t, _d in self.bindings}
+
+    def bind_response_ok(self, response: int, results: dict) -> dict[str, str]:
+        """Validate a BindShortcuts response with every trigger active.
+
+        An empty ``trigger_description`` is an unbound shortcut: KDE's portal
+        reports it when KGlobalAccel kept a stored active chord of ``none``
+        (for example after an earlier denial) and its ``Autoloading``
+        setter refused to overwrite it. The listener repairs that case via
+        KGlobalAccel before reaching this strict check; if it cannot, the
+        whole bind fails so the manager falls back to the observer instead
+        of logging a dead portal as bound.
+        """
+        reported = self.bind_response_reported(response, results)
+        unbound = [sid for sid, trigger in reported.items() if not trigger]
+        if unbound:
+            raise PortalBindError(
+                "portal left shortcuts unbound: " + ", ".join(unbound))
+        return dict(reported)
 
 
 # ---------------------------------------------------------------------------
@@ -338,6 +415,41 @@ class RealPortalIO:
                 session_handle, args, "", options)),
             self._GLib.VariantType.new("(o)"),
             self._Gio.DBusCallFlags.NONE, 10000, None)
+
+    def repair_shortcuts(self, conn, shortcuts):
+        """Set preferred triggers on KDE actions the portal left unbound.
+
+        ``shortcuts`` are (id, preferred trigger, description) entries whose
+        BindShortcuts reply had an empty trigger_description. KDE's portal
+        registers returning shortcuts through KGlobalAccel with Autoloading,
+        which returns the stored active chord and never overwrites a stored
+        ``none``; its reply is Success with no trigger while the key does
+        nothing. setShortcutKeys with NoAutoloading|SetPresent replaces that
+        stale chord and grabs it. Best effort: returns the ids accepted, and
+        every failure leaves the caller to reject the bind and fall back.
+        """
+        repaired = []
+        for shortcut_id, trigger, _description in shortcuts:
+            encoded = trigger_to_qt_key(trigger)
+            if encoded is None:
+                continue
+            action_id = [APP_ID, shortcut_id, "", ""]
+            variant = self._GLib.Variant(
+                "(asa(ai)u)", (action_id, [([encoded],)],
+                               KGLOBALACCEL_NO_AUTOLOADING
+                               | KGLOBALACCEL_SET_PRESENT))
+            try:
+                reply = conn.call_sync(
+                    KGLOBALACCEL_BUS, KGLOBALACCEL_PATH, KGLOBALACCEL_IFACE,
+                    "setShortcutKeys", variant,
+                    self._GLib.VariantType.new("(a(ai))"),
+                    self._Gio.DBusCallFlags.NONE, 3000, None)
+                active = reply.unpack()[0]
+            except Exception:
+                continue
+            if active:
+                repaired.append(shortcut_id)
+        return repaired
 
     def call_session_close(self, conn, session_handle):
         try:
@@ -611,24 +723,43 @@ class PortalHotkeyListener:
                 self._fail(f"portal bind call failed: {exc}")
         elif path == state["bind_path"]:
             try:
-                bound = plan.bind_response_ok(response, results)
+                reported = plan.bind_response_reported(response, results)
             except PortalBindError as exc:
                 self._fail(str(exc))
                 return
-            silent = [
-                sid for sid, info in ((results or {}).get("shortcuts") or [])
-                if not ((info or {}).get("trigger_description") or "").strip()
+            unbound = [
+                (sid, preferred, description)
+                for sid, preferred, description in plan.bindings
+                if not reported.get(sid)
             ]
-            if silent:
-                _log.info(
-                    "[HOTKEY] portal returned no trigger for %s; keeping the "
-                    "requested chord", ", ".join(silent))
+            repaired: set[str] = set()
+            if unbound:
+                repair = getattr(io, "repair_shortcuts", None)
+                if callable(repair):
+                    try:
+                        repaired = set(repair(self._conn, unbound))
+                    except Exception as exc:
+                        _log.info(f"[HOTKEY] shortcut repair failed: {exc}")
+                still = [sid for sid, preferred, _description in unbound
+                         if not preferred or sid not in repaired]
+                if still:
+                    self._fail(
+                        "portal left shortcuts unbound: " + ", ".join(still))
+                    return
+                app_log("[HOTKEY] portal returned no active trigger for "
+                        + ", ".join(sid for sid, _p, _d in unbound)
+                        + "; set the requested chord through KGlobalAccel")
+            bound = {
+                sid: reported[sid] or preferred
+                for sid, preferred, _description in plan.bindings
+            }
             state["done"] = True
             with self._lock:
                 self._bound = True
                 self._bound_triggers = dict(bound)
             _log.info(f"[HOTKEY] portal shortcuts bound: {sorted(bound)}")
-            self._report(True, f"bound {len(bound)} shortcut(s)")
+            extra = f", repaired {len(repaired)}" if repaired else ""
+            self._report(True, f"bound {len(bound)} shortcut(s){extra}")
 
     def _on_shortcut(self, signal: str, shortcut_id: str):
         binding = self._bindings.get(shortcut_id)

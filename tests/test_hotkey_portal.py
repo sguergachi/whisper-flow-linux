@@ -13,6 +13,7 @@ from whisper_flow.hotkey_portal import (
     PortalUnavailable,
     RealPortalIO,
     config_to_trigger,
+    trigger_to_qt_key,
 )
 
 
@@ -133,17 +134,25 @@ def test_bind_response_rejects_denial_and_partial_binds():
         ]})
 
 
-def test_bind_response_keeps_the_requested_trigger_when_none_is_reported():
-    """KDE registers the shortcut with KGlobalAccel and still reports an
-    empty description. Reading that as "unbound" sent the app to the evdev
-    observer, which sees nothing when no keyboard device is present (remote
-    desktop, unplugged USB), and hotkeys died for the whole session."""
-    bound = _plan().bind_response_ok(0, {"shortcuts": [
+def test_bind_response_keeps_empty_triggers_visible_to_the_repair_path():
+    """An empty trigger is an unbound shortcut, not a working bind.
+
+    KDE's portal returns Success with an empty trigger_description when
+    KGlobalAccel kept a stored active chord of "none" (an earlier denied
+    dialog) because its Autoloading setter never overwrites it. Accepting
+    that silently left the hotkey dead; bind_response_ok must reject it,
+    while the raw report lets the listener repair it first."""
+    results = {"shortcuts": [
         ("transcribe", {"trigger_description": "Meta+Alt"}),
         ("auto_transcribe", {"trigger_description": ""}),
-    ]})
-    assert bound["transcribe"] == "Meta+Alt"
-    assert bound["auto_transcribe"] == "CTRL+ALT+space"
+    ]}
+    reported = _plan().bind_response_reported(0, results)
+    assert reported == {
+        "transcribe": "Meta+Alt",
+        "auto_transcribe": "",
+    }
+    with pytest.raises(PortalBindError, match="auto_transcribe"):
+        _plan().bind_response_ok(0, results)
 
 
 def test_bind_response_rejects_a_shortcut_with_no_trigger_at_all():
@@ -152,6 +161,38 @@ def test_bind_response_rejects_a_shortcut_with_no_trigger_at_all():
         plan.bind_response_ok(0, {"shortcuts": [
             ("transcribe", {"trigger_description": ""}),
         ]})
+
+
+def test_trigger_to_qt_key_matches_kdes_key_sequence_values():
+    assert trigger_to_qt_key("LOGO+Alt_L") == 285212707  # Meta+Alt
+    assert trigger_to_qt_key("CTRL+LOGO+Alt_L") == 352321571
+    assert trigger_to_qt_key("CTRL+ALT+space") == 0x0C000020
+    assert trigger_to_qt_key("F9") == 0x01000038
+    assert trigger_to_qt_key("CTRL+ALT+a") == 0x0C000041
+    assert trigger_to_qt_key("Right") == 0x01000014
+    assert trigger_to_qt_key("") is None
+    assert trigger_to_qt_key("LOGO+banana") is None
+
+
+def test_real_transport_repairs_an_action_the_portal_left_unbound():
+    pytest.importorskip("gi")
+    from gi.repository import GLib
+
+    connection = Mock()
+    connection.call_sync.return_value = GLib.Variant(
+        "(a(ai))", ([([285212707, 0, 0, 0],)],))
+    transport = RealPortalIO()
+    repaired = transport.repair_shortcuts(
+        connection,
+        [("transcribe", "LOGO+Alt_L", "Push-to-talk transcription")])
+    assert repaired == ["transcribe"]
+    args = connection.call_sync.call_args.args
+    assert args[0] == "org.kde.kglobalaccel"
+    assert args[1] == "/kglobalaccel"
+    assert args[2] == "org.kde.KGlobalAccel"
+    assert args[3] == "setShortcutKeys"
+    assert args[4].unpack() == (
+        ["whisper-flow", "transcribe", "", ""], [([285212707],)], 6)
 
 
 # ------------------------------------------------------------------ fake transport
@@ -166,13 +207,15 @@ class _FakeParams:
 class FakePortalIO:
     """Drives the listener without D-Bus: tests fire signals by hand."""
 
-    def __init__(self, quick_error=None):
+    def __init__(self, quick_error=None, repair_result=()):
         self.quick_error = quick_error
         self.created = []
         self.bound_calls = []
         self.closed = []
         self.response_subs = {}
         self.signal_subs = {}
+        self.repair_calls = []
+        self.repair_result = set(repair_result)
         self._sub_id = 0
         self._quit = threading.Event()
         self.loops_run = 0
@@ -211,6 +254,11 @@ class FakePortalIO:
                             request_token):
         self.bound_calls.append(
             (session_handle, shortcuts, request_token))
+
+    def repair_shortcuts(self, conn, shortcuts):
+        self.repair_calls.append(list(shortcuts))
+        return [sid for sid, _trigger, _desc in shortcuts
+                if sid in self.repair_result]
 
     def call_session_close(self, conn, session_handle):
         self.closed.append(session_handle)
@@ -321,6 +369,66 @@ def test_portal_denial_fails_the_backend_once():
         assert listener.is_alive() is False
         assert outcomes and outcomes[-1][0] is False
         assert listener.status_snapshot()["failed"]
+    finally:
+        listener.stop()
+
+
+def test_portal_repairs_shortcuts_kde_reported_unbound():
+    io = FakePortalIO(repair_result={"transcribe", "auto_transcribe"})
+    outcomes = []
+    fired = []
+    listener = PortalHotkeyListener(
+        on_bind_complete=lambda ok, detail: outcomes.append((ok, detail)),
+        io_factory=lambda: io)
+    listener.register_hotkey(
+        "transcribe", "super+alt", lambda: fired.append("press"))
+    listener.register_hotkey(
+        "auto_transcribe", "ctrl+super+alt", lambda: fired.append("auto"))
+    listener.start()
+    try:
+        session = _bind(listener, io)
+        bind_path = [p for p in io.response_subs
+                     if p != io.created[0][0]][0]
+        io.emit_response(bind_path, 0, {"shortcuts": [
+            (sid, {"trigger_description": ""})
+            for sid, _entry in io.bound_calls[0][1]]})
+        assert _wait_for(lambda: listener.is_bound)
+        assert io.repair_calls == [[
+            ("transcribe", "LOGO+Alt_L",
+             "Push-to-talk transcription (hold to dictate)"),
+            ("auto_transcribe", "CTRL+LOGO+Alt_L",
+             "Auto-stop transcription (speak, pause to finish)"),
+        ]]
+        assert outcomes and outcomes[-1][0] is True
+        assert "repaired 2" in outcomes[-1][1]
+        io.emit_shortcut("Activated", session, "transcribe")
+        assert _wait_for(lambda: fired == ["press"])
+    finally:
+        listener.stop()
+
+
+def test_portal_fails_when_it_cannot_repair_unbound_shortcuts():
+    io = FakePortalIO(repair_result={"transcribe"})
+    outcomes = []
+    listener = PortalHotkeyListener(
+        on_bind_complete=lambda ok, detail: outcomes.append((ok, detail)),
+        io_factory=lambda: io)
+    listener.register_hotkey("transcribe", "super+alt", lambda: None)
+    listener.register_hotkey(
+        "auto_transcribe", "ctrl+super+alt", lambda: None)
+    listener.start()
+    try:
+        _bind(listener, io)
+        bind_path = [p for p in io.response_subs
+                     if p != io.created[0][0]][0]
+        io.emit_response(bind_path, 0, {"shortcuts": [
+            (sid, {"trigger_description": ""})
+            for sid, _entry in io.bound_calls[0][1]]})
+        assert _wait_for(lambda: listener.bind_failed)
+        assert listener.is_alive() is False
+        assert outcomes and outcomes[-1][0] is False
+        assert "auto_transcribe" in outcomes[-1][1]
+        assert listener.is_bound is False
     finally:
         listener.stop()
 

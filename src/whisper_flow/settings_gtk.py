@@ -154,7 +154,7 @@ SLOT_FADE_MS = 150
 # the 32px slot, the gap between a row's suffixes and the row's own end
 # padding. The column captions in the list's header stop this far short of
 # its edge, which puts each caption over its column of meters.
-SIDEBAR_WIDTH = 164
+SIDEBAR_WIDTH = 210
 MODEL_SLOT_TRAIL = 32 + 6 + 12 + 2   # and the list's 1px border, twice
 # The save bar comes up over 220ms and goes in 150: an exit is quicker than
 # an entrance. Gone at once when the keyboard put it away (Ctrl+S, Esc).
@@ -320,6 +320,11 @@ row.model-row .title { font-weight: 500; }
 row.model-row .subtitle { color: #a1a1aa; opacity: 1; font-size: 0.857em; }
 row.model-row.not-installed .title { color: alpha(#fafafa, 0.78); }
 .model-meters { color: #fafafa; }
+/* The meters' columns take the width of their caption, with a little air
+   between them: the header and every row share each column's width
+   through a size group. A single fixed width had to cover the widest
+   caption on every font, and on Linux fonts it ate the room the longest
+   model name needed. */
 .model-column {
     font-size: 0.857em;
     color: #a1a1aa;
@@ -1996,9 +2001,8 @@ class SettingsWindow(Adw.ApplicationWindow):
         split.set_collapsed(False)
         split.set_enable_hide_gesture(False)
         split.set_enable_show_gesture(False)
-        # Sized to what it holds - the app's name and four one-word pages -
-        # with room to breathe, not to a quarter of the window. At 210 more
-        # than a third of it was empty, and the pages paid for it.
+        # Wide enough to read as a sidebar rather than a strip beside the
+        # page: 164 looked tiny next to Windows' sidebar.
         split.set_min_sidebar_width(SIDEBAR_WIDTH)
         split.set_max_sidebar_width(SIDEBAR_WIDTH)
         self._toasts.set_child(split)
@@ -2642,6 +2646,13 @@ class SettingsWindow(Adw.ApplicationWindow):
         # captions at the far end, all on one baseline. As a title and a
         # suffix they sat at two heights, and the engine line read as a
         # third caption.
+        # Each meter column shares its width between the header's caption
+        # and every row's meter, so they stay over one another at any font
+        # without a fixed column width wider than the caption needs.
+        self._meter_groups = {
+            kind: Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+            for kind in ("speed", "accuracy", "load")
+        }
         group = Adw.PreferencesGroup()
         group.add_css_class("model-group")
         group.set_header_suffix(self._model_header())
@@ -2702,10 +2713,6 @@ class SettingsWindow(Adw.ApplicationWindow):
         self._add_field_groups(page, section)
         return self._even(page)
 
-    # The meters' columns: one width, so the bars line up down the list and
-    # under their captions in its header.
-    METER_COLUMN = 60
-
     def _model_meters(self, item: dict) -> Gtk.Box:
         """Speed, accuracy and load, as three meters in fixed columns.
 
@@ -2713,7 +2720,7 @@ class SettingsWindow(Adw.ApplicationWindow):
         machine the model holds while it works, so a fast, accurate model
         that would take a laptop's every core says so beside the others.
         """
-        box = Gtk.Box(spacing=0, valign=Gtk.Align.CENTER, hexpand=False)
+        box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER, hexpand=False)
         box.add_css_class("model-meters")
         traits = settings_def.model_traits(item)
         load = settings_def.model_load(item)
@@ -2724,7 +2731,8 @@ class SettingsWindow(Adw.ApplicationWindow):
                  else "on your processor")
         for kind in ("speed", "accuracy", "load"):
             column = Gtk.CenterBox(valign=Gtk.Align.CENTER, hexpand=False)
-            column.set_size_request(self.METER_COLUMN, -1)
+            column.add_css_class("model-meter")
+            self._meter_groups[kind].add_widget(column)
             level = levels[kind]
             if level is not None:
                 meter = _Meter(level)
@@ -2750,11 +2758,14 @@ class SettingsWindow(Adw.ApplicationWindow):
         baseline = getattr(Gtk.Align, "BASELINE_FILL", Gtk.Align.END)
         box = Gtk.Box(spacing=0, valign=baseline)
         box.add_css_class("model-columns")
-        for caption in ("Speed", "Accuracy", "Load"):
+        labels = Gtk.Box(spacing=6, valign=baseline)
+        for kind, caption in (("speed", "Speed"), ("accuracy", "Accuracy"),
+                              ("load", "Load")):
             label = Gtk.Label(label=caption, valign=baseline)
-            label.set_size_request(self.METER_COLUMN, -1)
             label.add_css_class("model-column")
-            box.append(label)
+            self._meter_groups[kind].add_widget(label)
+            labels.append(label)
+        box.append(labels)
         # The slot's 32px, the row's suffix gap and its end padding.
         spacer = Gtk.Box()
         spacer.set_size_request(MODEL_SLOT_TRAIL, -1)
@@ -2828,9 +2839,12 @@ class SettingsWindow(Adw.ApplicationWindow):
         title = escape(settings_def.model_title(name))
         if item.get("recommended"):
             # The small size of the type scale (see CSS), not Pango's
-            # "small", which is a step of its own at 83%.
-            title += ('<span size="85.7%" foreground="#a1a1aa">'
-                      '\u2002Recommended</span>')
+            # "small", which is a step of its own at 83%. Regular weight,
+            # like every explanatory word: the row's 500 belongs to the
+            # model name. A plain space, not an em space, so the longest
+            # name still fits its line whole.
+            title += ('<span size="85.7%" weight="normal" foreground="#a1a1aa">'
+                      ' Recommended</span>')
         row.set_title(title)
         self._model_facts[name] = self._facts_markup(item, any_gpu)
         if name not in (self._downloading_keys or ()):

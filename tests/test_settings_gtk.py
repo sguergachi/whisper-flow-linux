@@ -892,6 +892,66 @@ elif scenario == "mic_selected":
     # was replaced for in the first place.
     assert all(label.get_ellipsize() == Pango.EllipsizeMode.NONE
                for label, _ in rows())
+elif scenario == "model_layout_fits":
+    # Linux fonts are wider than Windows' Segoe UI: the longest model name,
+    # with "Recommended" beside it, was cut off to "Recommen..." even at the
+    # full 504px column. Every model row has to show its whole title and
+    # facts line, including the recommended Cohere Nano.
+    w.backend.worker_exe = lambda kind="whisper": "/bin/true"
+    real_inventory = w.backend.model_inventory
+
+    def inventory():
+        rows = real_inventory()
+        for item in rows:
+            item["recommended"] = (
+                item["name"] == "cohere-transcribe-2.0-nano-Q8_0")
+        return rows
+
+    w.backend.model_inventory = inventory
+    w._rebuild_speech_page()
+    w._load()
+    w._refresh_dirty()
+    w.present()
+    assert pump(lambda: w.get_visible() and w.get_width() > 0)
+    w._stack.set_visible_child_name("model")
+    longest = w._model_rows.get("cohere-transcribe-2.0-nano-Q8_0")
+    assert longest is not None and "Recommended" in longest.get_title()
+    assert pump(lambda: longest.get_mapped()
+                and longest.get_child().get_width() > 0), (
+        "the model rows never laid out")
+    pump(lambda: False, 0.4)
+    # xvfb's default screen is 640x480 and clamps the window narrower than
+    # the layout's 504px column; add back what the card lacks to judge the
+    # full-column width. Natural text width is what a label needs to draw
+    # whole; the allocated width is what it was given.
+    listed = next(x for x in _walk(w._model_group)
+                  if isinstance(x, Gtk.ListBox)
+                  and x.has_css_class("boxed-list"))
+    short = max(0, settings_gtk.COLUMN - listed.get_width())
+    for name, row in w._model_rows.items():
+        for label in _walk(row):
+            if not isinstance(label, Gtk.Label) or not label.get_mapped():
+                continue
+            if not (label.has_css_class("title")
+                    or label.has_css_class("subtitle")):
+                continue
+            text = label.get_text()
+            needed = label.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
+            available = label.get_width() + short
+            assert needed <= available + 1, (
+                f"{name} cuts {text!r} short at a full column: "
+                f"needs {needed}px, has {available}px")
+elif scenario == "sidebar_width":
+    split = next(x for x in _walk(w) if isinstance(x, Adw.OverlaySplitView))
+    assert split.get_min_sidebar_width() == settings_gtk.SIDEBAR_WIDTH
+    assert split.get_max_sidebar_width() == settings_gtk.SIDEBAR_WIDTH
+    assert settings_gtk.SIDEBAR_WIDTH >= 200, (
+        f"the sidebar shrank to a {settings_gtk.SIDEBAR_WIDTH}px strip")
+    w.present()
+    assert pump(lambda: w.get_visible() and w.get_width() > 0)
+    pane = split.get_sidebar()
+    assert pane.get_width() >= 200, (
+        f"the sidebar drew only {pane.get_width()}px wide")
 elif scenario == "model_rows":
     # A model row is a name, a line of facts to choose it by, a speed and
     # an accuracy meter in aligned columns, and one slot at its right edge.
@@ -1943,6 +2003,23 @@ def test_rebuild_keeps_section_tab_order(tmp_path):
     rebuilds Speech, so Windows always showed that wrong order.
     """
     result = _run(tmp_path, "tab_order_after_rebuild")
+    assert "OK" in result.stdout, result.stderr
+
+
+def test_every_model_row_shows_its_whole_title_and_facts(tmp_path):
+    """Wider Linux UI fonts must not cut a model's name or facts short.
+
+    "Cohere Transcribe 2 Nano Recommended" was ellipsized on Linux at the
+    504px column, which Windows' narrower Segoe UI hid. The longest row
+    now fits whole, with its recommendation beside its name.
+    """
+    result = _run(tmp_path, "model_layout_fits")
+    assert "OK" in result.stdout, result.stderr
+
+
+def test_the_sidebar_is_not_a_tiny_strip(tmp_path):
+    """164px looked tiny next to the Windows sidebar; 210 fits the window."""
+    result = _run(tmp_path, "sidebar_width")
     assert "OK" in result.stdout, result.stderr
 
 

@@ -248,3 +248,31 @@ def test_a_reader_without_a_window_is_not_refused(board):
     clip, paster, read_as = _readers(board)
     assert paster.paste("hello", lambda: read_as(None) == "hello",
                         timeout=0.05, readers={500}) is True
+
+
+def test_a_helper_process_of_the_target_app_is_allowed_to_read(board):
+    """Chromium/Electron reads the clipboard from a helper process (renderer,
+    utility, GPU) with another PID but the same executable name. The window's
+    PID alone must not refuse it and leave the transcript off the screen."""
+    clip, paster, read_as = _readers(board)
+    clip.pids[3] = 777
+    names = {500: "code.exe", 777: "code.exe", 999: "clipboard-manager.exe"}
+    clip.process_name = lambda pid: names.get(pid, "")
+    got = {}
+
+    def keystroke():
+        got["helper"] = read_as(3)
+        return True
+
+    assert paster.paste("hello", keystroke, timeout=0.05,
+                        readers={500}) is True
+    assert got == {"helper": "hello"}
+
+
+def test_a_helper_process_of_another_app_is_still_refused(board):
+    clip, paster, read_as = _readers(board)
+    clip.pids[8] = 888
+    names = {500: "code.exe", 888: "clipboard-manager.exe"}
+    clip.process_name = lambda pid: names.get(pid, "")
+    assert paster.paste("hello", lambda: read_as(8) is not None and True,
+                        timeout=0.01, readers={500}) is False

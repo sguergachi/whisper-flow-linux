@@ -167,6 +167,12 @@ class _Win32:
         self.GlobalUnlock = sig(k.GlobalUnlock, w.BOOL, w.HGLOBAL)
         self.GlobalSize = sig(k.GlobalSize, ctypes.c_size_t, w.HGLOBAL)
         self.GlobalFree = sig(k.GlobalFree, w.HGLOBAL, w.HGLOBAL)
+        self.OpenProcess = sig(k.OpenProcess, w.HANDLE, w.DWORD, w.BOOL,
+                               w.DWORD)
+        self.CloseHandle = sig(k.CloseHandle, w.BOOL, w.HANDLE)
+        self.QueryFullProcessImageNameW = sig(
+            k.QueryFullProcessImageNameW, w.BOOL, w.HANDLE, w.DWORD,
+            w.LPWSTR, ctypes.POINTER(w.DWORD))
 
     def to_global(self, data: bytes):
         handle = self.GlobalAlloc(GMEM_MOVEABLE, max(1, len(data)))
@@ -188,6 +194,26 @@ class _Win32:
         pid = w.DWORD()
         self.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         return int(pid.value)
+
+    def process_name(self, pid: int) -> str:
+        """Lowercased executable name of `pid`, or "" if it cannot be read."""
+        from ctypes import wintypes as w
+
+        if not pid:
+            return ""
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = self.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return ""
+        try:
+            buffer = ctypes.create_unicode_buffer(260)
+            size = w.DWORD(len(buffer))
+            if not self.QueryFullProcessImageNameW(
+                    handle, 0, buffer, ctypes.byref(size)):
+                return ""
+            return buffer.value.rsplit("\\", 1)[-1].lower()
+        finally:
+            self.CloseHandle(handle)
 
     def format_name(self, fmt: int) -> str:
         if fmt < 0xC000:                # only registered formats have names
@@ -241,6 +267,10 @@ class Paster:
         # The processes the paste keystroke goes to: the only readers given
         # the text. None when the caller could not say (anyone may read).
         self._readers: frozenset[int] | None = None
+        # Their executable names. A Chromium/Electron app reads the clipboard
+        # from a helper process (renderer, utility, GPU) with a different PID
+        # from the window's, so identity cannot be a PID match alone.
+        self._reader_names: frozenset[str] = frozenset()
 
     # -- the window thread ----------------------------------------------
 
@@ -340,7 +370,19 @@ class Paster:
             pid = self._api.window_pid(hwnd)
         except Exception:
             return True
-        return not pid or pid in readers
+        if not pid or pid in readers:
+            return True
+        # One app, several processes: Chromium/Electron helpers share the
+        # executable name with the window's process. A clipboard monitor is
+        # a different program, so it is still refused.
+        if not self._reader_names:
+            return False
+        try:
+            reader_name = getattr(self._api, "process_name", lambda _pid: "")(
+                pid)
+        except Exception:
+            reader_name = ""
+        return bool(reader_name and reader_name in self._reader_names)
 
     def _withdraw(self) -> bool:
         """Stop offering the text. True if it was read after all."""
@@ -445,6 +487,11 @@ class Paster:
                 self._timer = None
             self._text = text
             self._readers = frozenset(readers) if readers else None
+            self._reader_names = frozenset(
+                name for name in (
+                    getattr(self._api, "process_name", lambda _pid: "")(pid)
+                    for pid in (self._readers or ()))
+                if name)
             self._taken.clear()
             self._result = None
             self._api.SendMessageW(self._hwnd, WM_APP_TAKE, 0, 0)

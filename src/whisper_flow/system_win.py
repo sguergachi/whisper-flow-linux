@@ -1458,9 +1458,14 @@ def type_text(text: str) -> bool:
         return True
     if _pastes_better():
         pasted = _paste_via_clipboard(text)
-        if pasted is not None:
+        if pasted:
             raise_overlay()
-            return pasted
+            return True
+        if pasted is False:
+            # The paste timed out and was withdrawn, so a late Ctrl+V pastes
+            # nothing. Leaving the transcript only on the clipboard is the
+            # failure the user sees; type it into the focused field instead.
+            log("[WIN] the clipboard paste was not read; typing instead")
     ok = _type_via_sendinput(text)
     raise_overlay()
     return ok

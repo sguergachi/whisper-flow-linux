@@ -410,30 +410,6 @@ class SystemManager:
     def _kdotool_available(self) -> bool:
         return shutil.which("kdotool") is not None
 
-    def _is_overlay_window(self, window_id: str | None) -> bool:
-        """Whether a KWin window id is our own pill overlay.
-
-        The overlay is a keyboard-inert layer surface, but a compositor that
-        nonetheless makes it the active window must not receive a paste meant
-        for the field the user was typing in. Only a window that names itself
-        as the HUD counts; an unreadable name is just an ordinary app.
-        """
-        if not window_id or not self._kdotool_available():
-            return False
-        for command in ("getwindowname", "getwindowclassname"):
-            try:
-                result = subprocess.run(
-                    ["kdotool", command, window_id],
-                    check=False, capture_output=True, text=True, timeout=2,
-                )
-                if result.returncode == 0:
-                    name = result.stdout.strip().lower()
-                    if "whisper-flow-hud" in name or "hud_app" in name:
-                        return True
-            except Exception:
-                pass
-        return False
-
     def _active_target(self):
         """The window in front, as (tool, id), or None when none can tell.
 
@@ -673,31 +649,19 @@ class SystemManager:
     def _paste_linux(self, text: str) -> bool:
         """Paste into the focused window on Wayland or X11."""
         if self._is_wayland():
+            target_window = self._saved_window or self._get_active_window()
+
             sanitized = text.replace('\n', ' ')
 
-            # The field focused right now is the target. Without Lock to
-            # starting field the user may have moved to another field on
-            # purpose, and with it a moved focus never reaches this path
-            # (the AT-SPI delivery above handles it). The only window that
-            # must not receive the paste is our own overlay: when it has
-            # taken the compositor's active-window slot, put the saved window
-            # back in front first.
-            target_window = (self._get_active_window()
-                             if self._kdotool_available() else None)
-            if target_window and self._is_overlay_window(target_window):
-                if (not self._saved_window
-                        or not self._activate_window_and_wait(
-                            self._saved_window)):
-                    self.copy_to_clipboard(sanitized)
-                    return False
-                target_window = self._saved_window
-            if not target_window:
-                target_window = self._saved_window
+            if (target_window and self._kdotool_available()
+                    and not self._activate_window_and_wait(target_window)):
+                self.copy_to_clipboard(sanitized)
+                return False
 
             self._repair_modifier_only_alt_focus()
 
             # Preserve master's clipboard path for Electron/XWayland,
-            # after confirming that the focused target owns focus.
+            # after confirming that the saved target owns focus.
             if self.copy_to_clipboard(sanitized):
                 if self._xdotool_paste_if_target_is_x11(target_window):
                     log("[PASTE] clipboard paste keystroke sent with xdotool")
@@ -752,8 +716,12 @@ class SystemManager:
             locked = self._locked_delivery(sanitized, hop=final)
             if locked is not None:
                 return locked
-            if not self._restore_saved_focus() and only_where_it_started:
+            restored = self._restore_saved_focus()
+            if not restored and only_where_it_started and not final:
                 return False
+            if not restored and final:
+                log("[PASTE] the starting window did not come back; typing "
+                    "the closing transcript into the focused field")
             return system_win.type_text(sanitized)
         # Locked on and focus has moved: straight into the field over the
         # accessibility bus, or held. Focus is never moved to do it.
@@ -835,10 +803,9 @@ class SystemManager:
         if self._wtype_paste():
             log("[PASTE] clipboard paste keystroke sent with wtype")
             return True
-        # Ctrl+V is the same chord under every keyboard layout: unlike the
-        # scan-code typing path, it does not need the US-layout probe (which
-        # can also fail transiently). Gating it on that probe left the whole
-        # transcript on the clipboard whenever the probe was unconfirmed.
+        if not self._us_layout_active():
+            log("[PASTE] keyboard layout unknown or non-US; text remains on clipboard")
+            return False
         try:
             if type_inject.paste_clipboard():
                 log("[PASTE] clipboard paste keystroke sent with app injector")

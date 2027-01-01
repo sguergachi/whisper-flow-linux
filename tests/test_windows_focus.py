@@ -281,6 +281,22 @@ def test_a_live_pass_will_not_type_into_the_wrong_window(windows_manager,
     assert fake.typed == [], "it typed into the window it could not reach"
 
 
+def test_the_closing_tail_goes_into_the_focused_field_if_the_starting_window_is_gone(
+        windows_manager, monkeypatch):
+    """A live pass holds its words for another try; the closing tail is the
+    last chance and belongs in the field the user has focused now, not on the
+    clipboard."""
+    manager, fake = windows_manager
+    fake.foreground = 4321
+    manager.save_active_window()
+    fake.foreground = 9999
+    monkeypatch.setattr(fake, "focus_window", lambda hwnd: False)
+
+    assert manager.type_text("the rest", only_where_it_started=True,
+                             final=True) is True
+    assert fake.typed == [("the rest", 9999)]
+
+
 # ================================================================ locking on
 class _LockFake(_FakeWin):
     """system_win with the delivery calls the locked mode uses."""

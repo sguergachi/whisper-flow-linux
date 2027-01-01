@@ -1373,16 +1373,20 @@ def test_a_clipboard_that_cannot_be_borrowed_is_typed_instead(system_win,
             if event.union.ki.dwFlags & system_win.KEYEVENTF_UNICODE]
 
 
-def test_a_paste_nobody_read_is_reported_not_retyped(system_win, monkeypatch):
-    """Typing it as well could put the words in twice if the app reads late."""
+def test_a_paste_nobody_read_falls_back_to_typing(system_win, monkeypatch):
+    """An unread paste is withdrawn before it returns False, so a late Ctrl+V
+    pastes nothing. Typing the words instead puts them in the focused field
+    rather than leaving the transcript only on the clipboard."""
     _no_modifiers_held(system_win, monkeypatch)
     sent = _batches(system_win, monkeypatch)
     _browser(system_win, monkeypatch)
     _clipboard(monkeypatch, False)
 
-    assert system_win.type_text("hi") is False
-    assert not [event for batch in sent for event in batch
-                if event.union.ki.dwFlags & system_win.KEYEVENTF_UNICODE]
+    assert system_win.type_text("hi") is True
+    assert [event.union.ki.wScan for batch in sent for event in batch
+            if event.union.ki.dwFlags & system_win.KEYEVENTF_UNICODE
+            and not event.union.ki.dwFlags & system_win.KEYEVENTF_KEYUP] == [
+        ord("h"), ord("i")]
 
 
 def test_nothing_is_owed_when_the_paste_was_never_sent(system_win, monkeypatch):

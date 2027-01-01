@@ -177,7 +177,9 @@ def test_unconfirmed_layout_skips_scan_code_injectors(tmp_path, monkeypatch):
     ydotool = Mock()
     clipboard = Mock(return_value=True)
     monkeypatch.setattr(system.type_inject, "type_text", own)
+    monkeypatch.setattr(system.type_inject, "paste_clipboard", lambda: False)
     monkeypatch.setattr(manager, "_ydotool_type", ydotool)
+    monkeypatch.setattr(manager, "_ydotool_paste", lambda: False)
     monkeypatch.setattr(manager, "_wtype_type", lambda _: False)
     monkeypatch.setattr(manager, "_wtype_paste", lambda: False)
     monkeypatch.setattr(manager, "copy_to_clipboard", clipboard)
@@ -185,6 +187,22 @@ def test_unconfirmed_layout_skips_scan_code_injectors(tmp_path, monkeypatch):
     clipboard.assert_called_once_with("azerty")
     own.assert_not_called()
     ydotool.assert_not_called()
+
+
+def test_clipboard_paste_keystroke_does_not_need_a_us_layout(
+        tmp_path, monkeypatch):
+    from whisper_flow import system
+
+    manager = SystemManager(Config(config_dir=tmp_path))
+    monkeypatch.setattr(manager, "_us_layout_active", lambda: False)
+    monkeypatch.setattr(manager, "_wtype_paste", lambda: False)
+    monkeypatch.setattr(system.type_inject, "type_text", Mock())
+    paste = Mock(return_value=True)
+    monkeypatch.setattr(system.type_inject, "paste_clipboard", paste)
+    monkeypatch.setattr(manager, "copy_to_clipboard", lambda _text: True)
+
+    assert manager._type_wayland("bonjour") is True
+    paste.assert_called_once_with()
 
 
 def test_wayland_paste_waits_until_saved_window_is_really_active(
@@ -197,6 +215,8 @@ def test_wayland_paste_waits_until_saved_window_is_really_active(
     monkeypatch.setattr("whisper_flow.system.type_inject.type_text", lambda text: False)
     active = iter(("hud", "hud", "target"))
     monkeypatch.setattr(manager, "_get_active_window", lambda: next(active))
+    monkeypatch.setattr(manager, "_is_overlay_window",
+                        lambda window: window == "hud")
     activate = Mock(return_value=True)
     monkeypatch.setattr(manager, "_activate_window", activate)
     copied = Mock(return_value=True)
@@ -216,16 +236,17 @@ def test_wayland_paste_waits_until_saved_window_is_really_active(
 
 
 
-def test_wayland_paste_preserves_text_if_focus_never_reaches_target(
+def test_wayland_paste_preserves_text_if_the_overlay_keeps_focus(
         tmp_path, monkeypatch):
     monkeypatch.setattr("whisper_flow.system.IS_WINDOWS", False)
     manager = SystemManager(Config(config_dir=tmp_path))
     manager._saved_window = "target"
     monkeypatch.setattr(manager, "_is_wayland", lambda: True)
     monkeypatch.setattr(manager, "_kdotool_available", lambda: True)
+    monkeypatch.setattr(manager, "_get_active_window", lambda: "hud")
+    monkeypatch.setattr(manager, "_is_overlay_window", lambda _window: True)
     monkeypatch.setattr(
         manager, "_activate_window_and_wait", lambda _target: False)
-    monkeypatch.setattr("whisper_flow.system.type_inject.type_text", lambda text: False)
     typed = Mock(return_value=True)
     copied = Mock(return_value=True)
     monkeypatch.setattr(manager, "_ydotool_type", typed)
@@ -234,6 +255,32 @@ def test_wayland_paste_preserves_text_if_focus_never_reaches_target(
     assert manager.paste_text("do not lose me") is False
     typed.assert_not_called()
     copied.assert_called_once_with("do not lose me")
+
+
+def test_wayland_paste_follows_the_focused_field_not_the_saved_window(
+        tmp_path, monkeypatch):
+    """A moved focus is the user's choice without Lock to starting field."""
+    monkeypatch.setattr("whisper_flow.system.IS_WINDOWS", False)
+    manager = SystemManager(Config(config_dir=tmp_path))
+    manager._saved_window = "old"
+    monkeypatch.setattr(manager, "_is_wayland", lambda: True)
+    monkeypatch.setattr(manager, "_kdotool_available", lambda: True)
+    monkeypatch.setattr(manager, "_get_active_window", lambda: "focused")
+    monkeypatch.setattr(manager, "_is_overlay_window", lambda _window: False)
+    activate = Mock(return_value=True)
+    monkeypatch.setattr(manager, "_activate_window_and_wait", activate)
+    monkeypatch.setattr(manager, "_repair_modifier_only_alt_focus",
+                        lambda: False)
+    monkeypatch.setattr(manager, "copy_to_clipboard", lambda _text: True)
+    x11_paste = Mock(return_value=False)
+    paste = Mock(return_value=True)
+    monkeypatch.setattr(manager, "_xdotool_paste_if_target_is_x11", x11_paste)
+    monkeypatch.setattr(manager, "_send_paste_keystroke", paste)
+
+    assert manager.paste_text("into the focused field") is True
+    activate.assert_not_called()
+    x11_paste.assert_called_once_with("focused")
+    paste.assert_called_once_with()
 
 
 
@@ -281,6 +328,7 @@ def test_wayland_modifier_only_alt_repairs_focus_before_copy_and_paste(
     manager._saved_window = "electron"
     monkeypatch.setattr(manager, "_is_wayland", lambda: True)
     monkeypatch.setattr(manager, "_kdotool_available", lambda: True)
+    monkeypatch.setattr(manager, "_get_active_window", lambda: "electron")
     monkeypatch.setattr(manager, "_activate_window_and_wait", lambda _target: True)
     monkeypatch.setattr("whisper_flow.system.type_inject.type_text", lambda text: False)
 
@@ -322,6 +370,7 @@ def test_wayland_x11_target_prefers_xdotool_paste(
     manager._saved_window = "electron"
     monkeypatch.setattr(manager, "_is_wayland", lambda: True)
     monkeypatch.setattr(manager, "_kdotool_available", lambda: True)
+    monkeypatch.setattr(manager, "_get_active_window", lambda: "electron")
     monkeypatch.setattr(manager, "_activate_window_and_wait", lambda _target: True)
     monkeypatch.setattr(manager, "_repair_modifier_only_alt_focus", lambda: True)
     monkeypatch.setattr("whisper_flow.system.type_inject.type_text", lambda text: False)
